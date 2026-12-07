@@ -223,6 +223,9 @@ export function ProductModal() {
   };
 
   const selectionKey = `${staff?.id || ""}:${activeFloorId}:${product?.id || ""}:${selectedProduct?.id || ""}:${selectedProduct?.sku || ""}`;
+  const includesEmbeddedVariants = isTile && !embeddedVariant && product?.id === selectedProduct?.id && product?.variants?.some(
+    (variant) => variant.sku !== product.sku && (!variant.id || variant.id === product.id),
+  );
   activeSelectionRef.current = selectionKey;
   const productDeletion = useDeletionConfirmation(selectionKey, "confirm-delete-builder-product", deleteProduct, variantNameBusy);
 
@@ -402,7 +405,7 @@ export function ProductModal() {
                 {!isPhone ? <Text style={styles.editBtnLabel}>Edit product</Text> : null}
               </Pressable>
             ) : null}
-            {mayDeleteProduct ? <Pressable accessibilityRole="button" accessibilityLabel="Delete product" testID="product-modal-delete" onPress={() => productDeletion.prompt(undefined, `Delete ${selectedProduct.name}?`, selectedProduct.sku)} style={styles.editBtn} hitSlop={6}><Feather name="trash-2" size={16} color={colors.error} /></Pressable> : null}
+            {mayDeleteProduct ? <Pressable accessibilityRole="button" accessibilityLabel="Delete product" testID="product-modal-delete" onPress={() => productDeletion.prompt(undefined, `Delete ${selectedProduct.name}${includesEmbeddedVariants ? " and its embedded variants" : ""}?`, selectedProduct.sku)} style={styles.editBtn} hitSlop={6}><Feather name="trash-2" size={16} color={colors.error} /></Pressable> : null}
             <Pressable accessibilityRole="button" accessibilityLabel="Close product details" onPress={b.closeProductModal} style={styles.close} hitSlop={6}>
               <Feather name="x" size={18} color={colors.onSurface} />
             </Pressable>

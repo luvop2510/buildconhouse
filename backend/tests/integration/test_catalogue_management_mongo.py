@@ -211,6 +211,9 @@ async def test_tiles_price_unit_and_authorized_archive_preserve_history(tile_rep
             assert variant_edit.is_success, variant_edit.text
             assert variant_edit.json()["specs"] == {"finish_code": "MATTE", "price_unit": "piece"}
             assert (await api.get(f"/api/products/{area_id}")).json()["price"] == 220
+            await database.products.update_one({"id": area_id}, {"$push": {"variants": embedded}})
+            assert (await api.delete(variants_path, params={"sku": embedded["sku"]})).status_code == 409
+            await database.products.update_one({"id": area_id}, {"$pop": {"variants": 1}})
             assert (await api.delete(variants_path, params={"sku": embedded["sku"]})).is_success
             parent = await database.products.find_one({"id": area_id})
             assert parent["active"] and parent["variants"] == []

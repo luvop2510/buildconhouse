@@ -637,6 +637,8 @@ async def delete_product_variant(product_id: str, sku: str = Query(min_length=1,
     if sku == parent.get("sku"):
         return await delete_product(product_id, user)
     matches = [variant for variant in parent.get("variants", []) if isinstance(variant, dict) and variant.get("sku") == sku]
+    if floor_id == "ground-floor" and len(matches) > 1:
+        raise HTTPException(409, "More than one product variant uses this SKU")
     if not matches:
         if floor_id == "ground-floor" and not any(variant.get("sku") == sku for variant in parent.get("catalog_archived_variants", [])):
             raise HTTPException(404, "Product variant not found")
@@ -648,8 +650,8 @@ async def delete_product_variant(product_id: str, sku: str = Query(min_length=1,
     async def remove(session):
         if floor_id == "ground-floor":
             await db.products.update_one({"id": product_id, "floor_id": floor_id, "variants.sku": sku}, {"$push": {
-                "catalog_archived_variants": {"$each": [{**variant, "catalog_deleted_at": datetime.now(timezone.utc).isoformat(),
-                    "catalog_deleted_by": user.id} for variant in matches]},
+                "catalog_archived_variants": {**matches[0], "catalog_deleted_at": datetime.now(timezone.utc).isoformat(),
+                                              "catalog_deleted_by": user.id},
             }}, session=session)
         await db.products.update_many({"floor_id": floor_id, "brand_id": parent.get("brand_id"), "variants.sku": sku},
             {"$pull": {"variants": {"sku": sku}}}, session=session)

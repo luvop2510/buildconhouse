@@ -101,6 +101,8 @@ export function ProductEditor({
   const [categories, setCategories] = useState<LookupItem[]>([]);
   const [original, setOriginal] = useState<EditableProduct | null>(null);
   const [form, setForm] = useState<EditableProduct | null>(null);
+  const [includesEmbeddedVariants, setIncludesEmbeddedVariants] = useState(false);
+  const deleteSelectedVariant = deletesVariant && !includesEmbeddedVariants;
   const [uploadingKind, setUploadingKind] = useState<"dimension" | "seat_cover" | null>(null);
   const productDeletion = useDeletionConfirmation(
     JSON.stringify([visible, actorId, selectedFloorId, productId, embeddedVariantSku]),
@@ -128,6 +130,9 @@ export function ProductEditor({
           ? prod.variants?.find((entry: Record<string, unknown>) => entry.sku === embeddedVariantSku)
           : null;
         if (embeddedVariantSku && !variant) throw new Error("This variant is no longer available");
+        setIncludesEmbeddedVariants(isTile && !embeddedVariantSku && !!prod.variants?.some(
+          (entry: Record<string, unknown>) => entry.sku !== prod.sku && (!entry.id || entry.id === prod.id),
+        ));
         const editable = editableProduct(variant ? { ...variant, id: productId } : prod);
         setOriginal(editable);
         setForm(editable);
@@ -138,7 +143,7 @@ export function ProductEditor({
         if (!controller.signal.aborted) setLoading(false);
       }
     })();
-  }, [visible, productId, embeddedVariantSku, selectedFloorId, actorId]);
+  }, [visible, productId, embeddedVariantSku, isTile, selectedFloorId, actorId]);
 
   const dirty = useMemo(() => {
     if (!original || !form) return {} as Record<string, unknown>;
@@ -398,9 +403,10 @@ export function ProductEditor({
             </>
           )}
           {onDelete && original ? <View style={{ alignItems: "flex-start", marginTop: spacing.lg }}>
-            <Button label={deletesVariant ? "Delete Variant" : "Delete Product"} variant="danger" icon="trash-2"
+            <Button label={deleteSelectedVariant ? "Delete Variant" : "Delete Product"} variant="danger" icon="trash-2"
               disabled={saving || !!uploadingKind || !!deleteBlocked || productDeletion.deleting}
-              onPress={() => productDeletion.prompt(undefined, deletesVariant ? "Delete this variant?" : "Delete this product?",
+              onPress={() => productDeletion.prompt(undefined, includesEmbeddedVariants ? "Delete this product and its embedded variants?"
+                : deleteSelectedVariant ? "Delete this variant?" : "Delete this product?",
                 [original.name, original.sku, original.size, original.finish].filter(Boolean).join(" · "))}
               testID="edit-delete-product" />
           </View> : null}

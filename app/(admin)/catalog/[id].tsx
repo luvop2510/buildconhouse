@@ -57,6 +57,7 @@ type Product = {
   finish_code?: string | null; colour?: string | null;
   image_quality?: string | null;
   compatible_ids?: string[];
+  variants?: { sku: string; id?: string | null }[];
   must_buy_concealed?: boolean;
   concealed_sku?: string | null;
   concealed_skus?: string[];
@@ -140,6 +141,7 @@ function ProductDetailWorkspace({ floorId }: { floorId: string }) {
   const [editorTab, setEditorTab] = useState<"General" | "Pricing" | "Media">("General");
 
   const [p, setP] = useState<Product | null>(null);
+  const includesEmbeddedVariants = isTile && p?.variants?.some(variant => variant.sku !== p.sku && (!variant.id || variant.id === p.id));
   const deleteProduct = async (productId: string) => {
     if (!canDeleteProduct || p?.id !== productId || deletingProduct.current) return false;
     deletingProduct.current = true;
@@ -838,12 +840,12 @@ function ProductDetailWorkspace({ floorId }: { floorId: string }) {
             accessibilityLabel="Edit product" testID="manage-images-btn"
           />
         ) : null}
-        {canDeleteProduct ? <IconButton icon="trash-2" onPress={() => productDeletion.prompt(p.id, `Delete ${p.name}?`, p.sku)} size={36} tone="surface" disabled={deletePending} accessibilityLabel="Delete product" testID="delete-catalog-product" /> : null}
+        {canDeleteProduct ? <IconButton icon="trash-2" onPress={() => productDeletion.prompt(p.id, `Delete ${p.name}${includesEmbeddedVariants ? " and its embedded variants" : ""}?`, p.sku)} size={36} tone="surface" disabled={deletePending} accessibilityLabel="Delete product" testID="delete-catalog-product" /> : null}
         <IconButton icon="share-2" onPress={shareProduct} size={36} tone="surface" accessibilityLabel="Share" testID="share-product-top" />
       </SafeAreaView>
 
       {deletePending ? <View accessibilityRole="progressbar" accessibilityLabel="Deleting product" accessibilityState={{ busy: true }} testID="delete-catalog-progress" style={{ flexDirection: "row", alignItems: "center", gap: spacing.sm, paddingHorizontal: spacing.lg, paddingVertical: spacing.sm }}><ActivityIndicator size="small" color={colors.brand} /><Text style={type.body}>Deleting product…</Text></View> : null}
-      {deleteError ? <View accessibilityRole="alert" style={{ flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: spacing.sm, paddingHorizontal: spacing.lg, paddingVertical: spacing.sm }}><Text style={type.body}>{deleteError}</Text><Button label="Try again" size="sm" variant="secondary" onPress={() => productDeletion.prompt(p.id, `Delete ${p.name}?`, p.sku)} testID="retry-delete-catalog-product" /></View> : null}
+      {deleteError ? <View accessibilityRole="alert" style={{ flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: spacing.sm, paddingHorizontal: spacing.lg, paddingVertical: spacing.sm }}><Text style={type.body}>{deleteError}</Text><Button label="Try again" size="sm" variant="secondary" onPress={() => productDeletion.prompt(p.id, `Delete ${p.name}${includesEmbeddedVariants ? " and its embedded variants" : ""}?`, p.sku)} testID="retry-delete-catalog-product" /></View> : null}
       {productDeletion.dialog}
 
       <ScrollView

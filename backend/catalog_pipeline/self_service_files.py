@@ -344,13 +344,6 @@ def _mixed_tiles_workbook(data, worksheet, *, brand, operation, include_images):
     brand_key = _header(brand).replace("_", "")
     source_brand = MIXED_TILE_BRAND_LABELS.get(brand_key, brand_key)
     result = CatalogueExtraction()
-    anchors = defaultdict(list)
-    if include_images:
-        for _, row_number, _, image in extract_images_from_xlsx_ex(
-            data, optimize=False, selected_sheet=worksheet.title, selected_column=2,
-        ):
-            anchors[row_number].append(image.data_url)
-    total = [0]
     for number, (serial, name, _, size, rate, company) in enumerate(worksheet.values, 1):
         if number == 1 or all(_blank(value) for value in (serial, name, size, rate, company)):
             continue
@@ -358,6 +351,8 @@ def _mixed_tiles_workbook(data, worksheet, *, brand, operation, include_images):
             raise ValueError(f"{worksheet.title} row {number} has no company name.")
         if _header(company).replace("_", "") != source_brand:
             continue
+        if len(result.rows) >= MAX_ROWS:
+            raise ValueError("Catalogue row limit exceeded. Split the source file.")
         row = {"sku": "", "row": number, "sheet": worksheet.title, "fields": {}, "errors": [], "image_hashes": []}
         try:
             name, size = _text(name, "name"), _text(size, "size")
@@ -378,15 +373,24 @@ def _mixed_tiles_workbook(data, worksheet, *, brand, operation, include_images):
                                  "mrp": amount, "price": amount, "specs": specs}
         except ValueError as exc:
             row["errors"].append(str(exc))
-        if include_images:
-            photos = anchors.get(number, [])
-            if len(photos) == 1:
-                _stage_image(result, row, photos[0], image_bytes=total)
-            else:
-                row["errors"].append("Expected one image anchored to this source row.")
         result.rows.append(row)
     if not result.rows:
         raise ValueError(f"No rows for {brand!r} in the selected supplier worksheet.")
+    if include_images:
+        anchors = defaultdict(list)
+        invalid = set()
+        for _, row_number, _, image in extract_images_from_xlsx_ex(
+            data, optimize=False, selected_sheet=worksheet.title, selected_rows={row["row"] for row in result.rows},
+            selected_column=2, invalid_rows=invalid,
+        ):
+            anchors[row_number].append(image.data_url)
+        total = [0]
+        for row in result.rows:
+            photos = anchors[row["row"]]
+            if len(photos) == 1 and row["row"] not in invalid:
+                _stage_image(result, row, photos[0], image_bytes=total)
+            else:
+                row["errors"].append("Expected one image anchored to this source row.")
     return result
 
 

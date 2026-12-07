@@ -17,6 +17,19 @@ async function select(page: Page, testId: string, label: string) {
   await page.getByRole("menuitem", { name: label, exact: true }).click();
 }
 
+async function downloadWorkbook(page: Page, button: string) {
+  const mobile = await page.evaluate(() => /iPhone|iPad|iPod|Android/i.test(navigator.userAgent)
+    || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1));
+  const [download] = await Promise.all([
+    page.waitForEvent("download"),
+    (async () => {
+      await page.getByRole("button", { name: button, exact: true }).click();
+      if (mobile) await page.getByTestId("mobile-file-download").click();
+    })(),
+  ]);
+  expect(download.suggestedFilename()).toMatch(/\.xlsx$/);
+}
+
 test("critical catalogue owner previews chunked price updates, confirms once and reverses from history", async ({ page }) => {
   await mockSession(page, "/settings", false, { floorId: "second-floor" });
   const source = Buffer.alloc(dimensions.part_bytes + 23, 17);
@@ -95,12 +108,8 @@ test("critical catalogue owner previews chunked price updates, confirms once and
   await select(page, "catalogue-operation", "Update prices only");
   await select(page, "catalogue-workbook-brand", brand.name);
 
-  const template = page.waitForEvent("download");
-  await page.getByRole("button", { name: "Download Excel template" }).click();
-  expect((await template).suggestedFilename()).toMatch(/\.xlsx$/);
-  const exported = page.waitForEvent("download");
-  await page.getByRole("button", { name: "Export brand price workbook" }).click();
-  expect((await exported).suggestedFilename()).toMatch(/\.xlsx$/);
+  await downloadWorkbook(page, "Download Excel template");
+  await downloadWorkbook(page, "Export brand price workbook");
 
   const chooser = page.waitForEvent("filechooser");
   await page.getByRole("button", { name: "Choose workbook" }).click();
@@ -116,9 +125,7 @@ test("critical catalogue owner previews chunked price updates, confirms once and
   await page.getByTestId("catalogue-confirm-confirm").click();
   await expect(page.getByText("Import complete", { exact: true })).toBeVisible();
   expect(applying).toBe(1);
-  const errors = page.waitForEvent("download");
-  await page.getByRole("button", { name: "Download error report" }).click();
-  expect((await errors).suggestedFilename()).toMatch(/\.xlsx$/);
+  await downloadWorkbook(page, "Download error report");
   await page.getByRole("button", { name: "View import history" }).click();
   await page.getByRole("button", { name: "Open brand-prices.xlsx" }).click();
   await page.getByRole("button", { name: "Reverse import", exact: true }).click();
