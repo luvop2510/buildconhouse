@@ -32,7 +32,7 @@ type PreviewItem = {
   room?: string | null;
   qty: number;
   unit_cost: number;
-  quantity_unit?: "Box" | "Pieces";
+  quantity_unit?: "Box" | "Pieces" | "Sq. Ft.";
   size?: string | null;
   pcs_per_box?: string | number | null;
 };
@@ -286,7 +286,7 @@ export default function PlaceOrderReview() {
                       {it.room ? <Text style={type.caption}>{it.room}</Text> : null}
                     </View>
                     <View style={styles.itemAmounts}>
-                      <Text style={[type.mono, styles.itemQty]}>{it.qty} {it.quantity_unit === "Pieces" ? "pieces" : "boxes"}</Text>
+                      <Text style={[type.mono, styles.itemQty]}>{it.qty} {it.quantity_unit === "Pieces" ? "pieces" : it.quantity_unit === "Sq. Ft." ? "sq. ft." : "boxes"}</Text>
                       {it.size || it.pcs_per_box ? <Text style={type.caption}>{[it.size, it.pcs_per_box ? `${it.pcs_per_box} per box` : null].filter(Boolean).join(" · ")}</Text> : null}
                       <Text style={[type.mono, styles.itemAmount]} numberOfLines={1}>{money(it.unit_cost * it.qty)}</Text>
                     </View>

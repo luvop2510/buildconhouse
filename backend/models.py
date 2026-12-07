@@ -561,6 +561,9 @@ class Product(TimestampedModel):
     price_status: Optional[Literal["known", "existing", "unspecified"]] = None
 
 
+TilePriceUnit = Literal["piece", "box", "sqft"]
+
+
 class ProductCreate(BaseModel):
     model_config = ConfigDict(allow_inf_nan=False)
 
@@ -587,6 +590,7 @@ class ProductCreate(BaseModel):
     warranty: Optional[str] = None
     mrp: float = Field(ge=0)
     price: float = Field(ge=0)
+    price_unit: Optional[TilePriceUnit] = None
     stock: int = 0
     images: list[str] = []
     tags: list[str] = []
@@ -625,13 +629,14 @@ class ProductPatch(BaseModel):
     seat_cover_image_urls: Optional[list[str]] = None
     mrp: Optional[float] = Field(default=None, ge=0)
     price: Optional[float] = Field(default=None, ge=0)
+    price_unit: Optional[TilePriceUnit] = None
     specs: Optional[dict] = None
     must_buy_concealed: Optional[bool] = None
     concealed_sku: Optional[str] = None
     concealed_skus: Optional[list[str]] = None
     concealed_part: Optional[ConcealedPart] = None
 
-    @field_validator("name", "sku", "brand_id", "category_id", "mrp", "price")
+    @field_validator("name", "sku", "brand_id", "category_id", "mrp", "price", "price_unit")
     @classmethod
     def required_product_fields_cannot_be_cleared(cls, value):
         # An omitted PATCH field is unchanged. Explicit null would persist an
@@ -704,7 +709,7 @@ class QuotationLineItem(BaseModel):
     sort_order: int = 0
     # Tiles document fields (Ground Floor → Tiles Selection / Quotation).
     # On tiles docs `room` doubles as the free-text AREA cell, `unit_price` is
-    # the derived rate per box and `qty` the quantity — so existing totals math holds.
+    # the rate for the saved quantity unit and `qty` the billable quantity.
     size: Optional[str] = None             # e.g. "1200X1800"
     rate_sqft: Optional[float] = Field(default=None, ge=0)
     rate_box: Optional[float] = Field(default=None, ge=0)
@@ -712,7 +717,7 @@ class QuotationLineItem(BaseModel):
     box_sqft: Optional[float] = Field(default=None, ge=0)  # sqft covered by one box — effective per-sqft price x box_sqft derives unit_price (rate/box)
     price_basis: Optional[str] = None  # Explicit source price basis for tile lines.
     offer_rate: Optional[float] = Field(default=None, ge=0)  # final selling price per SQ.FT; defaults to rate_sqft and drives totals
-    quantity_unit: Literal["Box", "Pieces"] = "Box"
+    quantity_unit: Literal["Box", "Pieces", "Sq. Ft."] = "Box"
     # When a line is fulfilled from returned/declined material in BuildCon's
     # godown, retain immutable provenance on the quotation itself.  This is
     # deliberately a snapshot (not a join) so PDFs and historic quotations
@@ -727,18 +732,14 @@ class QuotationLineItem(BaseModel):
     @field_validator("quantity_unit", mode="before")
     @classmethod
     def normalize_quantity_unit(cls, value: object) -> object:
-        """Store the two supported display units in their canonical form.
-
-        The Tiles UI writes ``Box`` and ``Pieces``.  Normalizing historic and
-        API-client spellings here means an existing ``piece`` quotation can be
-        loaded, enriched, and printed instead of failing before PDF creation.
-        Unknown values remain invalid under the Literal contract.
-        """
+        """Keep historic box and piece aliases readable."""
         normalized = str(value or "Box").strip().lower()
         if normalized in {"piece", "pieces", "pc", "pcs"}:
             return "Pieces"
         if normalized in {"box", "boxes"}:
             return "Box"
+        if normalized in {"sqft", "sq ft", "sq. ft."}:
+            return "Sq. Ft."
         return value
 
     @property

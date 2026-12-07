@@ -8,7 +8,7 @@ import { useCallback, useEffect, useState } from "react";
 
 import { api } from "@/src/api/client";
 import { useAuth } from "@/src/state/auth";
-import { PROFILE_MODULES } from "@/src/access-profiles";
+import { isCatalogueWorkspaceGrant, PROFILE_MODULES } from "@/src/access-profiles";
 import { useFloorAccess } from "@/src/hooks/use-floor-access";
 import { GrantAction, hasGrantAccess } from "@/src/team-delegation";
 import { KITCHEN_OWNER_ONLY } from "@/src/design/navigation";
@@ -95,7 +95,7 @@ export function useModuleAccess() {
       if (!staff) return true;
       if (staff.role === "owner") return true;
       if (moduleKey === "catalogue-management") {
-        return Boolean(staff.access_grants?.some(grant => grant.floor_id && grant.resource.startsWith("catalogue_")));
+        return Boolean(staff.access_grants?.some(grant => grant.floor_id && isCatalogueWorkspaceGrant(grant.resource)));
       }
       if (moduleKey === "team") return false;
       if (staff.custom_access) {
@@ -121,6 +121,10 @@ export function useActionAccess(resource: string, action: GrantAction, legacyAll
   const { selectedFloorId } = useFloorAccess(!!staff);
   if (resource === "sales_data") return staff?.role === "owner";
   if (staff?.role === "owner") return true;
+  if (resource.startsWith("catalogue_")) {
+    return Boolean(selectedFloorId && staff?.access_grants?.some(grant =>
+      grant.resource === resource && grant.floor_id === selectedFloorId && grant.actions.includes(action)));
+  }
   if (!staff?.custom_access) return legacyAllowed;
   return hasGrantAccess(staff.access_grants, selectedFloorId, resource, action) || resource === "kitchen_order" && hasGrantAccess(staff.access_grants, selectedFloorId, "kitchen_production", action);
 }

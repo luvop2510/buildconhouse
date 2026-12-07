@@ -12,20 +12,45 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from pydantic import BaseModel, Field, ValidationError
 from pymongo.errors import DuplicateKeyError
 
-from auth import floor_for_write, floor_inherit, floor_query, floor_scope_ids, get_current_user, get_floor_scoped_or_404, require_min_role
+from auth import ROLE_HIERARCHY, floor_for_write, floor_inherit, floor_query, floor_scope_ids, get_current_user, get_floor_scoped_or_404, require_min_role
 from db import db, strip_ids
 from pymongo.read_concern import ReadConcern
 from pymongo.write_concern import WriteConcern
 from catalog_policy import MANUAL_CATALOG_SOURCE, removed_brand_document
-from models import Brand, BrandCreate, Category, CategoryCreate, ConcealedPart, Product, ProductCreate, ProductPatch, SizeVariantResolution, UserPublic
+from models import Brand, BrandCreate, Category, CategoryCreate, ConcealedPart, Product, ProductCreate, ProductPatch, ProductVariant, SizeVariantResolution, TilePriceUnit, UserPublic
 from services import catalog_service, media_service
 from services import catalog_product_order as product_order
 from services.activity_log import log_event
 from services.catalogue_changes import new_product
+from services.catalogue_permissions import require_capabilities
 from services.pagination import MAX_PAGE_LIMIT, normalize_pagination
 
 router = APIRouter(tags=["catalog"])
 FamilySort = Literal["source", "popular", "recent", "price_asc", "price_desc", "name", "custom", "default"]
+
+
+async def _require_product_write(user: UserPublic, floor_id: str, capability: str) -> None:
+    if floor_id == "ground-floor" and capability == "catalogue_products_delete":
+        await require_capabilities(db, user.id, floor_id, capability)
+    elif not user.custom_access and ROLE_HIERARCHY.get(user.role, 0) < ROLE_HIERARCHY["purchase"]:
+        if floor_id != "ground-floor":
+            raise HTTPException(403, "Insufficient role")
+        await require_capabilities(db, user.id, floor_id, capability)
+
+
+def _set_new_tile_unit(payload: dict, floor_id: str) -> None:
+    unit = payload.pop("price_unit", None)
+    if unit is not None:
+        if floor_id != "ground-floor":
+            raise HTTPException(422, "Pricing Unit is available on the Ground Floor")
+        payload["specs"] = {"price_unit": unit}
+
+
+def _require_tile_rate_review(floor_id: str, updates: dict) -> None:
+    if floor_id != "ground-floor":
+        raise HTTPException(422, "Pricing Unit is available on the Ground Floor")
+    if "price" not in updates:
+        raise HTTPException(422, "Review and include the rate when changing Pricing Unit")
 
 
 async def _validate_diagram_media_urls(product_id: str, updates: dict) -> None:
@@ -572,11 +597,12 @@ async def get_product(product_id: str, user: UserPublic = Depends(get_current_us
 
 
 @router.delete("/products/{product_id}")
-async def delete_product(product_id: str, user: UserPublic = Depends(require_min_role("purchase"))):
+async def delete_product(product_id: str, user: UserPublic = Depends(get_current_user)):
     """Remove a product from this floor's catalog while retaining order history."""
     floor_id = floor_for_write(user)
     if floor_id not in {"ground-floor", "first-floor"}:
         raise HTTPException(403, "Product deletion is available on the Ground and Sanitary floors")
+    await _require_product_write(user, floor_id, "catalogue_products_delete")
     source = await get_floor_scoped_or_404(db.products, product_id, user, not_found="Product not found", projection={"_id": 0})
     if source.get("floor_id") != floor_id:
         raise HTTPException(404, "Product not found")
@@ -600,22 +626,31 @@ async def delete_product(product_id: str, user: UserPublic = Depends(require_min
 
 
 @router.delete("/products/{product_id}/variants")
-async def delete_product_variant(product_id: str, sku: str = Query(min_length=1, max_length=200), user: UserPublic = Depends(require_min_role("purchase"))):
+async def delete_product_variant(product_id: str, sku: str = Query(min_length=1, max_length=200), user: UserPublic = Depends(get_current_user)):
     floor_id = floor_for_write(user)
     if floor_id not in {"ground-floor", "first-floor"}:
         raise HTTPException(403, "Product deletion is available on the Ground and Sanitary floors")
+    await _require_product_write(user, floor_id, "catalogue_products_delete")
     parent = await get_floor_scoped_or_404(db.products, product_id, user, not_found="Product not found", projection={"_id": 0})
     if parent.get("floor_id") != floor_id or parent.get("catalog_deleted_at"):
         raise HTTPException(404, "Product not found")
     if sku == parent.get("sku"):
         return await delete_product(product_id, user)
-    if not any(variant.get("sku") == sku for variant in parent.get("variants", []) if isinstance(variant, dict)):
+    matches = [variant for variant in parent.get("variants", []) if isinstance(variant, dict) and variant.get("sku") == sku]
+    if not matches:
+        if floor_id == "ground-floor" and not any(variant.get("sku") == sku for variant in parent.get("catalog_archived_variants", [])):
+            raise HTTPException(404, "Product variant not found")
         await catalog_service.refresh_catalog_snapshot()
         return {"ok": True}
     separate = await db.products.find_one({"floor_id": floor_id, "brand_id": parent.get("brand_id"), "sku": sku, "active": True}, {"_id": 0, "id": 1})
     if separate:
         return await delete_product(separate["id"], user)
     async def remove(session):
+        if floor_id == "ground-floor":
+            await db.products.update_one({"id": product_id, "floor_id": floor_id, "variants.sku": sku}, {"$push": {
+                "catalog_archived_variants": {"$each": [{**variant, "catalog_deleted_at": datetime.now(timezone.utc).isoformat(),
+                    "catalog_deleted_by": user.id} for variant in matches]},
+            }}, session=session)
         await db.products.update_many({"floor_id": floor_id, "brand_id": parent.get("brand_id"), "variants.sku": sku},
             {"$pull": {"variants": {"sku": sku}}}, session=session)
     async with await db.client.start_session() as session:
@@ -688,6 +723,7 @@ class CatalogCustomProductInput(BaseModel):
     sku: str = Field(default="", max_length=100)
     price: float = Field(ge=0)
     mrp: float = Field(ge=0)
+    price_unit: Optional[TilePriceUnit] = None
     brand_id: str = ""
     category_id: str = ""
     size: Optional[str] = Field(default=None, max_length=200)
@@ -724,12 +760,13 @@ async def _catalog_custom_body(body: CatalogCustomProductInput, user: UserPublic
     return ProductCreate(
         name=name, sku=body.sku.strip(), brand_id=brand_id, category_id=category_id,
         price=body.price, mrp=body.mrp, size=(body.size or "").strip() or None,
-        finish=(body.finish or "").strip() or None, is_custom=True, request_id=body.request_id,
+        finish=(body.finish or "").strip() or None, price_unit=body.price_unit, is_custom=True, request_id=body.request_id,
     )
 
 
 @router.post("/products/catalog-custom", response_model=Product)
-async def create_catalog_custom_product(body: CatalogCustomProductInput, user: UserPublic = Depends(require_min_role("purchase"))):
+async def create_catalog_custom_product(body: CatalogCustomProductInput, user: UserPublic = Depends(get_current_user)):
+    await _require_product_write(user, floor_for_write(user), "catalogue_products_add")
     product = await _create_custom_record(await _catalog_custom_body(body, user), user)
     await catalog_service.refresh_after_product_creation()
     return Product(**product)
@@ -751,6 +788,7 @@ async def _create_custom_record(body: ProductCreate, user: UserPublic, *, keep_i
             if relation_id and not await collection.find_one({"id": relation_id, "floor_id": floor_id}, {"_id": 0, "id": 1}):
                 raise HTTPException(status_code=400, detail="Custom product references must belong to the selected floor")
     payload = body.model_dump()
+    _set_new_tile_unit(payload, floor_id)
     request_id = payload.pop("request_id", None)
     payload.pop("keep_in_catalog", None)
     fingerprint = hashlib.sha256(json.dumps({"product": payload, "keep_in_catalog": keep_in_catalog,
@@ -801,13 +839,15 @@ async def _create_custom_record(body: ProductCreate, user: UserPublic, *, keep_i
 @router.post("/products", response_model=Product)
 async def create_product(
     body: ProductCreate,
-    user: UserPublic = Depends(require_min_role("purchase")),
+    user: UserPublic = Depends(get_current_user),
 ):
     floor_id = floor_for_write(user)
+    await _require_product_write(user, floor_id, "catalogue_products_add")
     await _require_product_relations_on_floor(body.brand_id, body.category_id, floor_id)
     if await db.products.find_one({"sku": body.sku, "floor_id": floor_id, "brand_id": body.brand_id}):
         raise HTTPException(status_code=409, detail="SKU already exists")
     payload = body.model_dump(exclude={"sku", "brand_id", "category_id", "request_id", "keep_in_catalog"})
+    _set_new_tile_unit(payload, floor_id)
     record = new_product(floor_id, body.brand_id, body.category_id, body.sku, payload)
     try:
         await db.products.insert_one(dict(record))
@@ -821,7 +861,7 @@ async def create_product(
 async def update_product(
     product_id: str,
     body: ProductPatch,
-    user: UserPublic = Depends(require_min_role("purchase")),
+    user: UserPublic = Depends(get_current_user),
 ):
     """The single write path for the "single source of truth" product
     editor — used identically from Catalog, the Quotation Builder's product
@@ -840,12 +880,60 @@ async def update_product(
     existing = await db.products.find_one(floor_query(user, {"id": product_id}), {"_id": 0})
     if not existing:
         raise HTTPException(status_code=404, detail="Product not found")
+    if existing.get("floor_id") == "ground-floor" and existing.get("catalog_deleted_at"):
+        raise HTTPException(404, "Product not found")
+    await _require_product_write(user, existing.get("floor_id"), "catalogue_products_edit")
 
     return await _apply_product_updates(product_id, body, user, existing)
 
 
+class TileVariantPricing(BaseModel):
+    model_config = {"allow_inf_nan": False}
+    price_unit: Optional[TilePriceUnit] = None
+    price: float = Field(ge=0)
+    mrp: Optional[float] = Field(default=None, ge=0)
+
+
+@router.patch("/products/{product_id}/variants", response_model=ProductVariant)
+async def update_tile_variant_pricing(product_id: str, body: TileVariantPricing, sku: str = Query(min_length=1, max_length=200),
+                                      user: UserPublic = Depends(get_current_user)):
+    floor_id = floor_for_write(user)
+    if floor_id != "ground-floor":
+        raise HTTPException(403, "Tile variant pricing is available on the Ground Floor")
+    await _require_product_write(user, floor_id, "catalogue_products_edit")
+    parent = await db.products.find_one({"id": product_id, "floor_id": floor_id, "catalog_deleted_at": None}, {"_id": 0})
+    if not parent or sku == parent.get("sku"):
+        raise HTTPException(404, "Product variant not found")
+    matches = [variant for variant in parent.get("variants", []) if isinstance(variant, dict) and variant.get("sku") == sku]
+    if len(matches) != 1:
+        raise HTTPException(409 if matches else 404, "Product variant is ambiguous" if matches else "Product variant not found")
+    changes = body.model_dump(exclude_none=True)
+    separate = await db.products.find_one({"floor_id": floor_id, "brand_id": parent.get("brand_id"), "sku": sku,
+                                           "active": True, "catalog_deleted_at": None}, {"_id": 0})
+    if separate:
+        updated = await _apply_product_updates(separate["id"], ProductPatch(**changes), user, separate)
+        return ProductVariant(**updated.model_dump())
+    variant = matches[0]
+    if unit := changes.pop("price_unit", None):
+        changes["specs"] = {**(variant.get("specs") or {}), "price_unit": unit}
+    result = ProductVariant(**{**variant, **changes})
+    write = await db.products.update_one({"id": product_id, "floor_id": floor_id, "catalog_deleted_at": None, "variants.sku": sku}, {
+        "$set": {**{f"variants.$.{key}": value for key, value in changes.items()},
+                  "updated_at": datetime.now(timezone.utc).isoformat(), "catalog_updated_by": user.id},
+        "$inc": {"catalog_version": 1},
+    })
+    if not write.matched_count:
+        raise HTTPException(409, "The product variant changed. Refresh and try again.")
+    await catalog_service.refresh_catalog_snapshot()
+    return result
+
+
 async def _apply_product_updates(product_id: str, body: ProductPatch, user: UserPublic, existing: dict):
     updates = body.model_dump(exclude_unset=True)
+    price_unit = updates.pop("price_unit", None)
+    if price_unit is not None:
+        _require_tile_rate_review(existing.get("floor_id"), updates)
+        updates["specs"] = {**(existing.get("specs") or {}), **(updates.get("specs") or {}), "price_unit": price_unit}
     if not updates:
         return Product(**existing)
     if "variant_label" in updates and updates["variant_label"] is not None:
@@ -930,7 +1018,11 @@ async def _apply_product_updates(product_id: str, body: ProductPatch, user: User
     updates["catalog_updated_by"] = user.id
     if any(key in updates and updates[key] != existing.get(key) for key in ("price", "mrp")):
         updates["catalog_price_updated_at"] = updates["updated_at"]
-    await db.products.update_one(floor_query(user, {"id": product_id}), {"$set": updates})
+    stored_updates = updates
+    if price_unit is not None and "specs" not in body.model_fields_set and isinstance(existing.get("specs"), dict):
+        stored_updates = {key: value for key, value in updates.items() if key != "specs"}
+        stored_updates["specs.price_unit"] = price_unit
+    await db.products.update_one(floor_query(user, {"id": product_id}), {"$set": stored_updates})
 
     catalog_service.patch_product_in_snapshot(product_id, updates)
 

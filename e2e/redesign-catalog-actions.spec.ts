@@ -25,8 +25,8 @@ test('empty category can be found and deleted from the catalog', async ({ page }
   await expect(page.getByTestId('manage-delete-category-custom-category')).toHaveCount(0);
 });
 
-for (const floor of ['first-floor', 'ground-floor']) {
-  test(`critical custom catalog product is addable on ${floor}`, async ({ page }) => {
+for (const [floor, unit] of [['first-floor', undefined], ['ground-floor', 'piece'], ['ground-floor', 'sqft']] as const) {
+  test(`critical custom catalog product is addable on ${floor}${unit ? ` with ${unit} pricing` : ''}`, async ({ page }) => {
     await mockSession(page, '/catalog', false, { floorId: floor });
     await page.route('**/api/brands**', route => route.fulfill({ json: [] }));
     await page.route('**/api/categories**', route => route.fulfill({ json: [] }));
@@ -45,6 +45,7 @@ for (const floor of ['first-floor', 'ground-floor']) {
       const body = route.request().postDataJSON();
       expect(body.name).toBe('Synthetic product');
       expect(body.price).toBe(120);
+      expect(body.price_unit).toBe(unit);
       expect(route.request().headers()['x-floor-id']).toBe(floor);
       attempts.push(body.request_id);
       if (attempts.length === 1) return route.fulfill({ status: 503, json: { detail: 'Product save is temporarily unavailable' } });
@@ -55,6 +56,13 @@ for (const floor of ['first-floor', 'ground-floor']) {
     await page.getByTestId('catalog-search').fill('Previously searched SKU');
     await page.getByTestId('add-catalog-product').click();
     await page.getByTestId('custom-catalog-name').fill('Synthetic product');
+    if (floor === 'ground-floor') {
+      await expect(page.getByTestId('custom-catalog-pricing-unit')).toContainText('Per Piece');
+      if (unit === 'sqft') {
+        await page.getByTestId('custom-catalog-pricing-unit').click();
+        await page.getByRole('menuitem', { name: 'Per Sq. Ft.' }).click();
+      }
+    }
     await page.getByTestId('custom-catalog-price').fill('120');
     await page.getByTestId('save-catalog-custom-product').click();
     await expect(page.getByRole('alert')).toHaveText('Product save is temporarily unavailable');
@@ -104,6 +112,59 @@ test('catalog deletion shows progress and permits retry after failure', async ({
   await confirmation.click();
   await expect(page).toHaveURL(/\/catalog$/);
   expect(attempts).toBe(2);
+});
+
+test('critical tile edit saves a variant rate and confirms removal inside the editor', async ({ page }) => {
+  await mockSession(page, '/catalog/tile-variant', false, { floorId: 'ground-floor' });
+  let removed = false;
+  let saved = {
+    id: 'tile-variant', sku: 'PANDA-OC-220', name: 'RIABITA OCRA', size: '220 × 250', brand_id: 'panda',
+    category_id: 'tiles', floor_id: 'ground-floor', price: 220, mrp: 220, stock: 0, specs: { price_unit: 'piece' },
+    images: [], variants: [], family_key: 'panda-riabita-ocra',
+  };
+  const sibling = { ...saved, id: 'tile-sibling', sku: 'PANDA-OC-500', size: '500 × 500' };
+  await page.route('**/api/brands**', route => route.fulfill({ json: [{ id: 'panda', name: 'PANDA' }] }));
+  await page.route('**/api/categories**', route => route.fulfill({ json: [{ id: 'tiles', name: 'Tiles' }] }));
+  await page.route(/\/api\/products\?[^/]+/, route => route.fulfill({ json: { items: [sibling], total: 1 } }));
+  await page.route('**/api/products/**', route => {
+    const { pathname } = new URL(route.request().url());
+    const method = route.request().method();
+    if (pathname === '/api/products/tile-variant' && method === 'PATCH') {
+      const body = route.request().postDataJSON();
+      expect(body).toEqual({ price: 221.5, price_unit: 'sqft' });
+      saved = { ...saved, price: body.price, specs: { price_unit: body.price_unit } };
+    }
+    if (pathname === '/api/products/tile-variant' && method === 'DELETE') {
+      expect(route.request().headers()['x-floor-id']).toBe('ground-floor');
+      removed = true;
+      return route.fulfill({ json: { ok: true } });
+    }
+    if (pathname === '/api/products/tile-variant') return route.fulfill({ json: saved });
+    if (pathname === '/api/products/tile-sibling') return route.fulfill({ json: sibling });
+    return route.fulfill({ json: { total: 0, items: [] } });
+  });
+  await page.goto('/catalog/tile-variant');
+  await page.getByTestId('manage-images-btn').click();
+  await page.getByTestId('product-editor-tab-pricing').click();
+  await page.getByTestId('edit-pricing-unit').click();
+  await page.getByRole('menuitem', { name: 'Per Sq. Ft.' }).click();
+  await page.getByTestId('edit-price').fill('221.50');
+  await page.getByTestId('product-editor-save').click();
+  await expect(page.getByTestId('product-editor-save')).toHaveText('Saved');
+  await page.getByTestId('product-editor-cancel').click();
+  await page.reload();
+  await expect(page.getByText('per sq.ft', { exact: true })).toBeVisible();
+  await expect(page.getByText('2 variants', { exact: true })).toBeVisible();
+  await page.getByTestId('manage-images-btn').click();
+  await page.getByTestId('edit-delete-product').click();
+  expect(removed).toBe(false);
+  const confirm = page.getByTestId('confirm-delete-edited-product');
+  await expect(confirm).toContainText('Delete this variant?');
+  await expect(confirm).toContainText('PANDA-OC-220');
+  await expect(confirm).toContainText('220 × 250');
+  await page.getByTestId('confirm-delete-edited-product-confirm').click();
+  await expect(page).toHaveURL(/\/catalog$/);
+  expect(removed).toBe(true);
 });
 
 for (const floor of ['second-floor', 'third-floor']) {

@@ -21,6 +21,7 @@ import { useDeletionConfirmation } from "@/src/components/useDeletionConfirmatio
 import { useAuth } from "@/src/state/auth";
 import { useFloorAccess } from "@/src/hooks/use-floor-access";
 import { useActionAccess } from "@/src/hooks/use-permissions";
+import { TILES_FLOOR_ID } from "@/src/constants/floors";
 import { colors, money, PRODUCT_IMAGE_ASPECT_RATIO, radius, shadow, spacing } from "@/src/theme/tokens";
 import { color as ds } from "@/src/design/tokens";
 import { useBp } from "@/src/design/responsive";
@@ -56,14 +57,19 @@ function productAsVariant(product: Product): ProductVariant {
 export function ProductModal() {
   const b = useBuilder();
   const { staff } = useAuth();
-  const canEditProduct = useActionAccess("catalog", "update", !!staff && ["owner", "admin", "manager", "accounts", "purchase"].includes(staff.role));
-  const mayDeleteProduct = useActionAccess("catalog", "delete", !!staff && ["owner", "admin", "manager", "accounts", "purchase"].includes(staff.role));
+  const canEditCatalogProduct = useActionAccess("catalog", "update", !!staff && ["owner", "admin", "manager", "accounts", "purchase"].includes(staff.role));
+  const canDeleteSanitary = useActionAccess("catalog", "delete", !!staff && ["owner", "admin", "manager", "accounts", "purchase"].includes(staff.role));
+  const canEditTiles = useActionAccess("catalogue_products_edit", "update", false);
+  const canDeleteTiles = useActionAccess("catalogue_products_delete", "delete", false);
   const canCreateQuotation = useActionAccess("quotations", "create", !!staff && ["owner", "admin", "manager", "accounts", "purchase", "sales"].includes(staff.role));
   const canUpdateQuotation = useActionAccess("quotations", "update", !!staff && ["owner", "admin", "manager", "accounts", "purchase", "sales"].includes(staff.role));
   const canAddGodownStock = useActionAccess("godown_stock", "create", true);
-  const canSaveConcealedPart = canEditProduct || canCreateQuotation || canUpdateQuotation;
+  const canSaveConcealedPart = canEditCatalogProduct || canCreateQuotation || canUpdateQuotation;
   const { selectedFloorId, floors } = useFloorAccess();
   const activeFloorId = selectedFloorId || floors[0]?.id || "";
+  const isTile = activeFloorId === TILES_FLOOR_ID;
+  const canEditProduct = canEditCatalogProduct || isTile && canEditTiles;
+  const mayDeleteProduct = isTile ? canDeleteTiles : activeFloorId === "first-floor" && canDeleteSanitary;
   const [commitBusy, setCommitBusy] = useState(false);
   const commitBusyRef = useRef(false);
   const resetProductIdRef = useRef<string | null>(null);
@@ -96,6 +102,7 @@ export function ProductModal() {
 
   const [chosenVariant, setSelectedVariant] = useState<ProductVariant | null>(null);
   const selectedVariant = chosenVariant ? product?.variants?.find((variant) => variant.id === chosenVariant.id && variant.sku === chosenVariant.sku) ?? chosenVariant : null;
+  const embeddedVariant = selectedVariant && selectedVariant.sku !== product?.sku && (!selectedVariant.id || selectedVariant.id === product?.id) ? selectedVariant : null;
   const [qty, setQty] = useState(1);
   const [priceOverride, setPriceOverride] = useState<string>("");
   const [excludeDimension, setExcludeDimension] = useState(false);
@@ -150,19 +157,23 @@ export function ProductModal() {
   }, [product, selectedVariant]);
 
   const deleteProduct = async () => {
-    if (!selectedProduct || !product || !mayDeleteProduct || !["first-floor", "ground-floor"].includes(activeFloorId) || deletingProduct.current) return false;
+    if (!selectedProduct || !product || !mayDeleteProduct || deletingProduct.current) return false;
     const selection = activeSelectionRef.current;
     deletingProduct.current = true;
     try {
-      const path = selectedVariant && !selectedVariant.id && selectedVariant.sku !== product.sku
-        ? `/products/${encodeURIComponent(product.id)}/variants?sku=${encodeURIComponent(selectedVariant.sku)}`
+      const path = embeddedVariant
+        ? `/products/${encodeURIComponent(product.id)}/variants?sku=${encodeURIComponent(embeddedVariant.sku)}`
         : `/products/${encodeURIComponent(selectedProduct.id)}`;
-      await api.delete(path, { floorId: activeFloorId });
+      const result = await api.delete<{ ok: boolean }>(path, { floorId: activeFloorId });
+      if (result?.ok !== true) throw new Error("The server did not confirm the deletion. Try again.");
       b.retryProducts();
-      if (selection === activeSelectionRef.current) b.closeProductModal();
+      if (selection === activeSelectionRef.current) {
+        setEditorOpen(false);
+        b.closeProductModal();
+      }
       return true;
     } catch (error: any) {
-      if (selection === activeSelectionRef.current) toast.error(error?.detail || "Could not delete product");
+      if (selection === activeSelectionRef.current) toast.error(error?.detail || error?.message || "Could not delete product");
       return false;
     } finally { deletingProduct.current = false; }
   };
@@ -177,7 +188,7 @@ export function ProductModal() {
   }, [selectedProduct?.id, selectedProduct?.variant_label, selectedProduct?.colour, selectedProduct?.finish, variantNameEditing, variantNameBusy, variantWorkspace]);
 
   const saveVariantName = async () => {
-    if (!mounted.current || !selectedProduct || !canEditProduct || pendingVariantSave.current) return;
+    if (!mounted.current || !selectedProduct || !canEditProduct || isTile && embeddedVariant || pendingVariantSave.current) return;
     const label = variantName.trim();
     if (!label || label.length > 80) { toast.error("Enter a color variant name of 1–80 characters"); return; }
     const identity = activeSelectionRef.current;
@@ -391,7 +402,7 @@ export function ProductModal() {
                 {!isPhone ? <Text style={styles.editBtnLabel}>Edit product</Text> : null}
               </Pressable>
             ) : null}
-            {mayDeleteProduct && ["first-floor", "ground-floor"].includes(activeFloorId) ? <Pressable accessibilityRole="button" accessibilityLabel="Delete product" testID="product-modal-delete" onPress={() => productDeletion.prompt(undefined, `Delete ${selectedProduct.name}?`, selectedProduct.sku)} style={styles.editBtn} hitSlop={6}><Feather name="trash-2" size={16} color={colors.error} /></Pressable> : null}
+            {mayDeleteProduct ? <Pressable accessibilityRole="button" accessibilityLabel="Delete product" testID="product-modal-delete" onPress={() => productDeletion.prompt(undefined, `Delete ${selectedProduct.name}?`, selectedProduct.sku)} style={styles.editBtn} hitSlop={6}><Feather name="trash-2" size={16} color={colors.error} /></Pressable> : null}
             <Pressable accessibilityRole="button" accessibilityLabel="Close product details" onPress={b.closeProductModal} style={styles.close} hitSlop={6}>
               <Feather name="x" size={18} color={colors.onSurface} />
             </Pressable>
@@ -455,7 +466,7 @@ export function ProductModal() {
                 {selectableVariants.length > 1 ? (
                   <View style={{ gap: 6 }}>
                     <Text style={styles.sectionLabel}>Color variants</Text>
-                    {canEditProduct ? <View style={{ flexDirection: "row", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                    {canEditProduct && !(isTile && embeddedVariant) ? <View style={{ flexDirection: "row", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
                       {variantNameEditing ? <>
                         <TextInput accessibilityLabel="Color variant name" testID="pm-color-variant-name" value={variantName} onChangeText={setVariantName} maxLength={80} style={{ flex: 1, minWidth: 140, minHeight: 44, borderWidth: 1, borderColor: colors.border, borderRadius: 8, paddingHorizontal: 10, color: colors.onSurface }} />
                         <Pressable accessibilityRole="button" accessibilityLabel="Save color variant name" disabled={variantNameBusy} onPress={saveVariantName} style={{ padding: 12 }} testID="pm-save-color-variant-name"><Text>{variantNameBusy ? "Saving…" : "Save"}</Text></Pressable>
@@ -569,7 +580,7 @@ export function ProductModal() {
                 ) : null}
                 <View style={{ gap: 8 }}>
                   <Text style={styles.sectionLabel}>Dimension diagrams in PDF</Text>
-                  {canEditProduct ? <Pressable
+                  {canEditCatalogProduct && !(isTile && embeddedVariant) ? <Pressable
                     accessibilityRole="button"
                     accessibilityLabel="Add dimension diagram"
                     testID="pm-add-dimension-diagram"
@@ -784,7 +795,19 @@ export function ProductModal() {
       visible={editorOpen}
       initialTab={editorTab}
       onClose={() => setEditorOpen(false)}
-      onSaved={(updated) => { if (updated.id === selectedProduct.id) b.patchProduct(selectedProduct.id, updated); }}
+      embeddedVariantSku={isTile ? embeddedVariant?.sku : undefined}
+      onDelete={isTile && mayDeleteProduct ? deleteProduct : undefined}
+      deletesVariant={selectableVariants.length > 1}
+      deleteBlocked={variantNameBusy}
+      onSaved={(updated) => {
+        if (isTile && embeddedVariant && updated.sku === embeddedVariant.sku) {
+          b.openProductModal({ ...product, variants: (product.variants || []).map(variant =>
+            variant.sku === embeddedVariant.sku ? { ...variant, ...updated } : variant) });
+          b.retryProducts();
+        } else if (updated.id === selectedProduct.id) {
+          b.patchProduct(selectedProduct.id, updated);
+        }
+      }}
     />
 
     </>

@@ -86,3 +86,16 @@ def test_excel_does_not_invent_missing_amounts():
     assert products[0]["RATE / BOX"] is None
     assert products[0]["AMOUNT"] is None
     assert sheet.max_row == 5
+
+
+def test_excel_prints_billed_square_feet_without_a_box_rate():
+    sheet, products = workbook_rows({"items": [{
+        "name": "Loose tile", "quantity_unit": "Sq. Ft.", "price_basis": "sqft",
+        "rate_sqft": 220, "offer_rate": 200, "unit_price": 200, "qty": 12.5, "net_amount": 2500,
+    }]})
+    assert products[0]["UNIT"] == "Sq. Ft."
+    assert products[0]["QUANTITY"] == 12.5
+    assert products[0]["RATE / BOX"] is None
+    assert products[0]["SQ. FT. / BOX"] is None
+    assert products[0]["AMOUNT"] == 2500
+    assert 'sq. ft.' in sheet["H5"].number_format

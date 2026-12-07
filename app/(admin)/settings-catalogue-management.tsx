@@ -12,6 +12,7 @@ import { SettingsPage } from "@/src/components/settings/SettingsPage";
 import { FURNITURE_FLOOR_ID, KITCHEN_FLOOR_ID, SANITARY_FLOOR_ID, TILES_FLOOR_ID } from "@/src/constants/floors";
 import { useFloorAccess } from "@/src/hooks/use-floor-access";
 import { useAuth } from "@/src/state/auth";
+import { isCatalogueWorkspaceGrant } from "@/src/access-profiles";
 
 const DEPARTMENTS: Record<string, string> = {
   [TILES_FLOOR_ID]: "Ground Floor — Tiles",
@@ -26,7 +27,7 @@ export default function CatalogueManagementScreen() {
   const { floors, selectedFloorId, loading, error, retry } = useFloorAccess(Boolean(staff));
   const [selection, setSelection] = useState<{ actor: string; floor: string } | null>(null);
   const allowed = floors.filter(floor => floor.id in DEPARTMENTS && (
-    staff?.role === "owner" || staff?.access_grants?.some(grant => grant.floor_id === floor.id && grant.resource.startsWith("catalogue_"))
+    staff?.role === "owner" || staff?.access_grants?.some(grant => grant.floor_id === floor.id && isCatalogueWorkspaceGrant(grant.resource))
   ));
   const selected = selection?.actor === staff?.id ? allowed.find(floor => floor.id === selection?.floor) : undefined;
   const department = selected || allowed.find(floor => floor.id === selectedFloorId) || allowed[0];

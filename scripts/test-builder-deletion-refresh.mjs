@@ -31,7 +31,7 @@ function fixture(kind) {
   vm.runInNewContext(ts.transpileModule(`exports.focus = ${body}`, {
     compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS },
   }).outputText, {
-    exports, AbortController, activeFloorId: 'first-floor',
+    exports, AbortController, activeFloorId: 'first-floor', initialReady: true,
     recentRequest: { current: 0 },
     api: { get: pending },
     setRecentQuotations: value => { recent = value; },

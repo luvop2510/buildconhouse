@@ -50,6 +50,7 @@ CATALOGUE_CAPABILITIES = {
 }
 for _resource, (_label, _action) in CATALOGUE_CAPABILITIES.items():
     RESOURCE_REGISTRY[_resource] = {"label": _label, "actions": list(dict.fromkeys(("view", _action))), "floor_ids": list(CATALOGUE_FLOORS)}
+RESOURCE_REGISTRY["catalogue_products_delete"] = {"label": "Delete Tile Products", "actions": ["view", "delete"], "floor_ids": ["ground-floor"]}
 RESOURCE_REGISTRY["catalog_product_reorder"] = {"label": "Reorder catalog products", "floor_ids": ["ground-floor", "first-floor"],
     "actions": ["view", "update"], "description": "Set the shared product order for a brand and category without changing catalog products."}
 RESOURCE_REGISTRY["orders"].update(floor_ids=["ground-floor"], description="Manage tile purchase orders, dispatches, and delivery stages.")
@@ -233,6 +234,11 @@ def granted_floor_ids(grants, *, user_id: str, path: str, action: str, resource:
         # Ground-floor tile grants cannot widen the shared quotations API to
         # another floor, including when the stored grant is organization-wide.
         resources = (resource,) if resource else resource_candidates_for_api_path(path, floor)
+        if floor == "ground-floor" and not resource:
+            if method == "POST" and path in {"/api/products", "/api/products/catalog-custom"}:
+                resources = (*resources, "catalogue_products_add")
+            elif method == "PATCH" and fullmatch(r"/api/products/[^/]+(?:/variants)?", path):
+                resources = (*resources, "catalogue_products_edit")
         if resource in KITCHEN_STAGE_RESOURCES.values():
             resources = (*resources, "kitchen_projects")
         if grant.get("resource") == "tiles" and floor is None:

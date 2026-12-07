@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import base64
 import binascii
+from collections import defaultdict
 import csv
 from dataclasses import dataclass, field
 from decimal import Decimal
@@ -52,6 +53,8 @@ PRICE_NUMBER = re.compile(
 )
 PRINTED_NUMBER = re.compile(r"(?:page\s+)?([0-9]{1,5})(?:\s+(?:of\s+|/\s*)[0-9]{1,5})?\Z", re.IGNORECASE)
 PDF_PRICE = re.compile(r"(?P<sku>[A-Za-z0-9][A-Za-z0-9./_+-]{1,199})\s+(?P<price>.+)\Z")
+MIXED_TILE_HEADERS = ("SR.", "NAME", "IMAGE", "SIZE", "RATE PER PCS", "COMPANY NAME")
+MIXED_TILE_BRAND_LABELS = {"sanit": "sanitdesign", "orbitimpex": "obit"}
 
 
 @dataclass(frozen=True)
@@ -181,7 +184,7 @@ def new_product_issues(fields: dict, floor_id: str) -> list[str]:
         unit = specs.get("price_unit")
         if not unit:
             absent.append("Price Unit")
-        elif unit in {"box", "sqft"}:
+        elif unit == "box" or unit == "sqft" and {"pcs_per_box", "sqft_per_box"} & specs.keys():
             for key in ("pcs_per_box", "sqft_per_box") if unit == "sqft" else ("pcs_per_box",):
                 if not specs.get(key):
                     absent.append(TILE_COLUMNS[key])
@@ -332,6 +335,61 @@ def _stage_image(result: CatalogueExtraction, row: dict, url: str, *, role: str 
     return digest
 
 
+def _mixed_tiles_workbook(data, worksheet, *, brand, operation, include_images):
+    from .adapters.tile_catalog_2026 import CATEGORY, RATE_RE, tile_internal_sku
+    from .image_extractor import extract_images_from_xlsx_ex
+
+    if not brand or operation == "prices":
+        raise ValueError("Select one workbook brand for a product import. Price-only updates require catalogue article numbers.")
+    brand_key = _header(brand).replace("_", "")
+    source_brand = MIXED_TILE_BRAND_LABELS.get(brand_key, brand_key)
+    result = CatalogueExtraction()
+    anchors = defaultdict(list)
+    if include_images:
+        for _, row_number, _, image in extract_images_from_xlsx_ex(
+            data, optimize=False, selected_sheet=worksheet.title, selected_column=2,
+        ):
+            anchors[row_number].append(image.data_url)
+    total = [0]
+    for number, (serial, name, _, size, rate, company) in enumerate(worksheet.values, 1):
+        if number == 1 or all(_blank(value) for value in (serial, name, size, rate, company)):
+            continue
+        if _blank(company):
+            raise ValueError(f"{worksheet.title} row {number} has no company name.")
+        if _header(company).replace("_", "") != source_brand:
+            continue
+        row = {"sku": "", "row": number, "sheet": worksheet.title, "fields": {}, "errors": [], "image_hashes": []}
+        try:
+            name, size = _text(name, "name"), _text(size, "size")
+            if not serial or not name or not size:
+                raise ValueError("Source serial, product name and size are required.")
+            row["sku"] = tile_internal_sku(brand, name, size)
+            row["legacy_identity"] = {"name": name, "size": size}
+            if operation != "images":
+                money = RATE_RE.fullmatch(str(rate))
+                if not money or money[2].upper() not in {"PCS", "SQFT"}:
+                    raise ValueError("Enter the supplier rate with its explicit PCS or SQFT unit.")
+                amount = _number(money[1])
+                unit = "piece" if money[2].upper() == "PCS" else "sqft"
+                specs = {"price_unit": unit}
+                if unit == "sqft":
+                    specs["rate_per_sqft"] = amount
+                row["fields"] = {"name": name, "category": CATEGORY, "size": size,
+                                 "mrp": amount, "price": amount, "specs": specs}
+        except ValueError as exc:
+            row["errors"].append(str(exc))
+        if include_images:
+            photos = anchors.get(number, [])
+            if len(photos) == 1:
+                _stage_image(result, row, photos[0], image_bytes=total)
+            else:
+                row["errors"].append("Expected one image anchored to this source row.")
+        result.rows.append(row)
+    if not result.rows:
+        raise ValueError(f"No rows for {brand!r} in the selected supplier worksheet.")
+    return result
+
+
 def _reviewed_workbook(path, data, *, floor_id, brand, operation, worksheet, headers, include_images):
     """Use the existing reviewed BIANA and MCM source geometry."""
     recognized = _identity(brand or "")
@@ -420,6 +478,9 @@ def _xlsx(path: Path, floor_id: str, operation: str, brand: str | None, sheet: s
                 if worksheet is None:
                     raise ValueError("The workbook has no worksheet.")
                 headers = tuple(next(worksheet.values, ()))
+                if floor_id == "ground-floor" and headers == MIXED_TILE_HEADERS:
+                    return _mixed_tiles_workbook(data, worksheet, brand=brand, operation=operation,
+                                                 include_images=include_images)
                 reviewed = _reviewed_workbook(path, data, floor_id=floor_id, brand=brand, operation=operation,
                     worksheet=worksheet.title, headers=headers, include_images=include_images)
                 if reviewed is not None:

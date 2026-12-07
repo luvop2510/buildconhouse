@@ -5,7 +5,7 @@ import vm from 'node:vm';
 import ts from 'typescript';
 
 const source = readFileSync(new URL('../src/components/catalog/ProductEditor.tsx', import.meta.url), 'utf8');
-const marker = '  return (\n    <Sheet';
+const marker = '  return (\n    <>\n    <Sheet';
 assert.ok(source.includes(marker));
 const compiled = ts.transpileModule(source.replace(marker,
   '  return { save, set, form, original, saving, hasChanges };\n' + marker), {
@@ -41,6 +41,11 @@ function fixture() {
     '@/src/design/responsive': { useBp: () => ({ isPhone: false }) },
     '@/src/hooks/use-floor-access': { useFloorAccess: () => ({ selectedFloorId: floor }) },
     '@/src/state/auth': { useAuth: () => ({ staff: { id: actorId } }) },
+    '@/src/constants/floors': { TILES_FLOOR_ID: 'ground-floor' },
+    '@/src/components/catalog/TilePricingUnitField': {
+      editableTilePricingUnit: specs => specs?.price_unit || 'piece',
+    },
+    '@/src/components/useDeletionConfirmation': { useDeletionConfirmation: () => ({}) },
     '@/src/theme/tokens': { colors: {}, radius: {}, spacing: {}, type: {} },
     '@/src/components/Toast': { toast: { success: text => notices.push(text), error: text => notices.push(text) } },
     '@/src/api/client': { api: {
@@ -57,8 +62,8 @@ function fixture() {
     navigate(next = {}, nextFloor = floor, nextActor = actorId) { props = { ...props, ...next }; floor = nextFloor; actorId = nextActor; render(); },
     unmount() { hooks.forEach(hook => hook.cleanup?.()); },
     async settle() { for (let pass = 0; pass < 12; pass++) { await Promise.resolve(); if (dirty) render(); } },
-    async load(id = 'p1') {
-      requests.filter(row => row.method === 'GET').forEach(row => row.resolve(row.path.startsWith('/products/') ? product(id) : []));
+    async load(id = 'p1', fields = {}) {
+      requests.filter(row => row.method === 'GET').forEach(row => row.resolve(row.path.startsWith('/products/') ? product(id, fields) : []));
       await this.settle();
     },
   };
@@ -86,6 +91,49 @@ test('metadata preview is immediate, duplicate taps coalesce, and server normali
   assert.equal(view.state.original.price, 200);
   assert.equal(view.state.hasChanges, true);
   assert.equal(view.updates.at(-1).price, 200);
+  view.unmount();
+});
+
+test('changing a tile pricing unit writes the reviewed rate, even when the rate stays the same', async () => {
+  const view = fixture();
+  view.navigate({}, 'ground-floor');
+  await view.load();
+  view.state.set('price_unit', 'sqft');
+  await view.settle();
+  const save = view.state.save();
+  const request = view.requests.at(-1);
+  assert.equal(JSON.stringify(request.body), '{"price_unit":"sqft","price":100}');
+  assert.equal(request.options.floorId, 'ground-floor');
+  assert.equal(view.updates.length, 0);
+  request.resolve(product('p1', { specs: { price_unit: 'sqft' } }));
+  await save;
+  await view.settle();
+  assert.equal(view.state.form.price_unit, 'sqft');
+  assert.equal(view.state.hasChanges, false);
+  view.unmount();
+});
+
+test('an embedded tile variant pricing edit uses its exact SKU and rejects an empty rate', async () => {
+  const view = fixture();
+  view.navigate({ embeddedVariantSku: 'Variant / 2' }, 'ground-floor');
+  await view.load('p1', { variants: [{ sku: 'Variant / 2', name: 'Selected variant', price: 220 }] });
+  assert.equal(view.state.form.name, 'Selected variant');
+  view.state.set('price_unit', 'sqft');
+  view.state.set('price', '');
+  await view.settle();
+  await view.state.save();
+  assert.equal(view.requests.filter(row => row.method === 'PATCH').length, 0);
+  view.state.set('price', '220.50');
+  await view.settle();
+  const save = view.state.save();
+  const request = view.requests.at(-1);
+  assert.equal(request.path, '/products/p1/variants?sku=Variant%20%2F%202');
+  assert.equal(JSON.stringify(request.body), '{"price":220.5,"price_unit":"sqft"}');
+  request.resolve({ sku: 'Variant / 2', name: 'Selected variant', price: 220.5, specs: { price_unit: 'sqft' } });
+  await save;
+  await view.settle();
+  assert.equal(view.state.form.price, 220.5);
+  assert.equal(view.state.hasChanges, false);
   view.unmount();
 });
 

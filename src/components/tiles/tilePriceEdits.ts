@@ -1,3 +1,5 @@
+import type { TileQuantityUnit } from "./tileQuantityUnit";
+
 /** A price or quantity edit replaces an earlier manually entered line total. */
 export function clearsManualTileTotal(patch: Record<string, unknown>): boolean {
   return ["offerRate", "rateSqft", "rateBox", "boxSqft", "totalBox", "quantityUnit"].some(key => key in patch);
@@ -5,7 +7,7 @@ export function clearsManualTileTotal(patch: Record<string, unknown>): boolean {
 
 export type TilePriceRow = {
   offerRate: string; rateSqft: string; rateBox: string; boxSqft: string; totalBox: string;
-  total: string; totalEdited: boolean; quantityUnit: "Box" | "Pieces"; priceBasis?: "box" | "sqft" | "piece";
+  total: string; totalEdited: boolean; quantityUnit: TileQuantityUnit; priceBasis?: "box" | "sqft" | "piece";
   inferredCoverage?: number;
   savedUnitRate?: number;
   savedLineTotal?: number;
@@ -15,9 +17,16 @@ const number = (value: string) => {
   const parsed = Number.parseFloat(value.replace(/,/g, ""));
   return Number.isFinite(parsed) ? parsed : 0;
 };
+export function tileBoxesForArea(area: number, coverage: number): number {
+  const ratio = area / coverage;
+  // Treat floating-point noise at a whole box as an exact fit.
+  return Math.ceil(ratio - Math.abs(ratio) * Number.EPSILON);
+}
+
 export function tileUnitRate(row: TilePriceRow): number {
   if (row.savedUnitRate != null) return row.savedUnitRate;
   const offer = row.offerRate.trim() ? number(row.offerRate) : number(row.rateSqft);
+  if (row.quantityUnit === "Sq. Ft.") return offer;
   const coverage = number(row.boxSqft);
   if (row.quantityUnit === "Box" && row.priceBasis !== "box" && coverage > 0) return Math.round(offer * coverage * 100) / 100;
   return number(row.rateBox) || offer;

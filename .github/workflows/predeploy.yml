@@ -46,7 +46,7 @@ jobs:
           ENVIRONMENT: production
         run: |
           python -m pip install --upgrade pip==26.2.2
-          pip install -r requirements-prod.txt pip-audit pytest pytest-asyncio
+          pip install -r requirements-prod.txt pip-audit pytest pytest-asyncio pymupdf==1.28.0
           pip-audit -r requirements-prod.txt
           python -m pytest tests/unit -q
       - name: Frontend checks, tests, build and bundle budget

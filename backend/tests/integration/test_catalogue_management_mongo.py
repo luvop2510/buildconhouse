@@ -151,6 +151,93 @@ async def test_price_cli_job_replay_conflict_rollback_and_employee_denial(tile_r
 
 
 @pytest.mark.asyncio
+async def test_tiles_price_unit_and_authorized_archive_preserve_history(tile_replica, monkeypatch):
+    import auth
+    import db as connection
+    from routes import catalog_routes
+    from services import activity_log, media_service
+    from services.mutation_admission import KEY, MutationAdmissionMiddleware
+
+    client = AsyncIOMotorClient(tile_replica)
+    database = client[f"catalogue_{uuid4().hex}"]
+    floor = "ground-floor"
+    actors = {
+        name: UserPublic(id=name, email=f"{name}@example.test", full_name=name, role=role,
+                         floor_ids=[floor], active_floor_id=floor, custom_access=(name == "delegate"))
+        for name, role in [("owner", "owner"), ("delegate", "worker"), ("purchase", "purchase")]
+    }
+    for module in (auth, connection, catalog_routes, catalog_service, catalog_database, activity_log, media_service):
+        monkeypatch.setattr(module, "db", database)
+    monkeypatch.setattr(catalog_service, "_snapshot", None)
+    monkeypatch.setattr(catalog_service, "_background_refresh", None)
+    app = FastAPI()
+    app.include_router(catalog_routes.router, prefix="/api")
+    app.add_middleware(MutationAdmissionMiddleware)
+
+    async def actor(request: Request):
+        return await auth.authorize_staff_request(actors[request.headers["x-test-actor"]].model_copy(), request)
+
+    app.dependency_overrides[get_current_user] = actor
+    try:
+        await database.users.insert_many([account.model_dump() for account in actors.values()])
+        await database.brands.insert_one({**BRAND, "floor_id": floor})
+        await database.categories.insert_one({**CATEGORY, "floor_id": floor})
+        await database.settings.insert_one({"_id": KEY, "writers": ["unrelated-old-write"], "exclusive": None,
+            "writer_info": {"unrelated-old-write": {"scope": {"quotations": "different-quotation"}}}})
+        payload = {"name": "QA Floor Tile", "sku": "FIXTURE-A", "brand_id": BRAND["id"], "category_id": CATEGORY["id"],
+                   "size": "220x250", "price": 220, "mrp": 220, "images": ["https://fixture.example.test/tile.png"]}
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test",
+                                     headers={"x-test-actor": "owner"}) as api:
+            piece = await api.post("/api/products", json={**payload, "price_unit": "piece"})
+            area = await api.post("/api/products", json={**payload, "sku": "FIXTURE-B", "price_unit": "sqft"})
+            assert piece.is_success, piece.text
+            assert area.is_success, area.text
+            piece_id, area_id = piece.json()["id"], area.json()["id"]
+            product = f"/api/products/{piece_id}"
+            saved = {"id": "historic", "floor_id": floor, "items": [{"product_id": piece_id, "unit_price": 220,
+                      "quantity": 2, "quantity_unit": "Pieces", "line_total": 440, "image": payload["images"][0]}]}
+            await database.quotations.insert_one(dict(saved))
+
+            assert (await api.patch(product, json={"price_unit": "sqft"})).status_code == 422
+            edit = await api.patch(product, json={"price_unit": "sqft", "price": 215})
+            assert edit.is_success, edit.text
+            assert (await api.get(product)).json()["specs"]["price_unit"] == "sqft"
+            assert (await api.get(product)).json()["price"] == 215
+
+            embedded = {"sku": "LEGACY-FINISH", "price": 80, "mrp": 80, "specs": {"finish_code": "MATTE"}}
+            await database.products.update_one({"id": area_id}, {"$set": {"variants": [embedded]}})
+            variants_path = f"/api/products/{area_id}/variants"
+            variant_edit = await api.patch(variants_path, params={"sku": embedded["sku"]}, json={"price": 70, "price_unit": "piece"})
+            assert variant_edit.is_success, variant_edit.text
+            assert variant_edit.json()["specs"] == {"finish_code": "MATTE", "price_unit": "piece"}
+            assert (await api.get(f"/api/products/{area_id}")).json()["price"] == 220
+            assert (await api.delete(variants_path, params={"sku": embedded["sku"]})).is_success
+            parent = await database.products.find_one({"id": area_id})
+            assert parent["active"] and parent["variants"] == []
+            assert parent["catalog_archived_variants"][0]["sku"] == embedded["sku"]
+
+            assert (await api.delete(product, headers={"x-test-actor": "purchase"})).status_code == 403
+            assert (await api.delete(product, headers={"x-test-actor": "delegate"})).status_code == 403
+            await database.users.update_one({"id": "delegate"}, {"$set": {"delegation_grants": [{"user_id": "delegate",
+                "resource": "catalogue_products_delete", "floor_id": floor, "actions": ["view", "delete"]}]}})
+            archived = await api.delete(product, headers={"x-test-actor": "delegate"})
+            assert archived.is_success, archived.text
+            assert (await api.get(product)).status_code == 404
+            assert (await api.get("/api/brands")).json()[0]["product_count"] == 1
+            assert (await api.get("/api/categories")).json()[0]["product_count"] == 1
+            assert (await api.delete(f"/api/products/{area_id}")).is_success
+            assert (await api.get("/api/brands")).json()[0]["product_count"] == 0
+            archived_product = await database.products.find_one({"id": piece_id})
+            assert not archived_product["active"] and archived_product["images"] == payload["images"]
+            assert await database.quotations.find_one({"id": "historic"}, {"_id": 0}) == saved
+            assert (await database.settings.find_one({"_id": KEY}))["writers"] == ["unrelated-old-write"]
+    finally:
+        await catalog_service.stop_catalog_refresh()
+        await client.drop_database(database.name)
+        client.close()
+
+
+@pytest.mark.asyncio
 async def test_file_parts_replay_and_additive_rollback_keep_product_identity(tile_replica, monkeypatch):
     client = AsyncIOMotorClient(tile_replica)
     database = client[f"catalogue_{uuid4().hex}"]

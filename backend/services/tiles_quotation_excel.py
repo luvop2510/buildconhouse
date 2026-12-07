@@ -60,6 +60,8 @@ def build_tiles_quotation_excel(doc: dict, customer: dict) -> bytes:
     items = doc.get("items") or []
     for index, item in enumerate(items, 1):
         piece = str(item.get("quantity_unit") or "").strip().lower() in {"piece", "pieces", "pc", "pcs"}
+        area = item.get("quantity_unit") == "Sq. Ft."
+        boxed = not piece and not area
         size = item.get("size")
         per_sqft = not piece and item.get("price_basis") != "box"
         base = item.get("rate_sqft") if per_sqft else None
@@ -74,8 +76,8 @@ def build_tiles_quotation_excel(doc: dict, customer: dict) -> bytes:
             amount = round(float(item["qty"]) * unit_price * (1 - float(item.get("discount_pct") or 0) / 100), 2)
         row = _write_row(sheet, header_row + index, (
             index, item.get("room") or item.get("area"), tile_product_name(item.get("name"), size),
-            size, item.get("finish"), None if piece else item.get("box_sqft"),
-            base, offer, None if piece else unit_price, item.get("qty"), "Piece" if piece else "Box",
+            size, item.get("finish"), item.get("box_sqft") if boxed else None,
+            base, offer, unit_price if boxed else None, item.get("qty"), "Piece" if piece else "Sq. Ft." if area else "Box",
             amount,
         ))
         for column in (1, 2, 3, 4):

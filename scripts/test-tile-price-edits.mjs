@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { clearsManualTileTotal, savedTileUnitRate, tileLineTotal, tileQuotationBoxRate, tileRateWithoutCoverage } from '../src/components/tiles/tilePriceEdits.ts';
+import { clearsManualTileTotal, savedTileUnitRate, tileBoxesForArea, tileLineTotal, tileQuotationBoxRate, tileRateWithoutCoverage } from '../src/components/tiles/tilePriceEdits.ts';
 
 test('price and quantity changes invalidate a manually entered total', () => {
   for (const key of ['offerRate', 'rateSqft', 'rateBox', 'boxSqft', 'totalBox', 'quantityUnit']) {
@@ -39,4 +39,14 @@ test('quotation box rate uses its offer and coverage unless a saved price is pre
   const saved = { ...row, savedUnitRate: savedTileUnitRate({ rate_box: 1700 }), savedLineTotal: 8000 };
   assert.equal(tileQuotationBoxRate(saved), 1700);
   assert.equal(tileLineTotal(saved), 8000);
+});
+
+test('direct square-foot offers bill actual area and box conversions round up', () => {
+  const row = { offerRate: '220', rateSqft: '230', rateBox: '', boxSqft: '', totalBox: '12.5', total: '', totalEdited: false, quantityUnit: 'Sq. Ft.', priceBasis: 'sqft' };
+  assert.equal(tileLineTotal(row), 2750);
+  assert.equal(tileQuotationBoxRate(row), null);
+  const boxes = tileBoxesForArea(12.5, 4);
+  assert.equal(boxes, 4);
+  assert.equal(tileLineTotal({ ...row, quantityUnit: 'Box', totalBox: String(boxes), boxSqft: '4' }), 3520);
+  assert.equal(tileBoxesForArea(0.9, 0.3), 3);
 });

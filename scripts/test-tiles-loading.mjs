@@ -186,7 +186,14 @@ function builder({ drafts = new Map(), accountId = 'owner', docType = 'tiles_quo
     },
     react, 'react-native': { StyleSheet: { create: value => value }, Platform: { OS: 'web' } },
     'expo-router': { useRouter: () => router, useLocalSearchParams: () => params },
-    '@/src/api/client': { api: { get: (url, options) => { if (url === '/customers') return Promise.resolve([]); return request('GET')(url, undefined, options); }, post: request('POST'), patch: request('PATCH'), delete: (url, options) => request('DELETE')(url, undefined, options) } },
+    '@/src/api/client': { api: {
+      get: (url, options) => {
+        if (url === '/customers') return Promise.resolve([]);
+        if (/^\/quotations\/[^/]+\/completion$/.test(url)) return Promise.resolve({ purchase_completion_status: 'pending' });
+        return request('GET')(url, undefined, options);
+      },
+      post: request('POST'), patch: request('PATCH'), delete: (url, options) => request('DELETE')(url, undefined, options),
+    } },
     '@/src/components/Toast': { toast: { error() {}, show() {}, success() {} } },
     '@/src/components/quotation/helpers/autosave': autosaveExports,
     '@/src/components/quotation/helpers/media': { productImageList: product => product.images || [] },

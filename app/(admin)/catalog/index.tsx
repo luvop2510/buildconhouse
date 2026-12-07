@@ -31,6 +31,7 @@ import { toast } from "@/src/components/Toast";
 import { useDeletionConfirmation } from "@/src/components/useDeletionConfirmation";
 import { useBreakpoint } from "@/src/hooks/use-breakpoint";
 import { useFloorAccess } from "@/src/hooks/use-floor-access";
+import { TILES_FLOOR_ID } from "@/src/constants/floors";
 import { colors, money, PRODUCT_IMAGE_ASPECT_RATIO, radius, spacing, type } from "@/src/theme/tokens";
 import { supplierLogoFor } from "@/src/design/BrandLogo";
 import { isNearScrollEnd } from "@/src/utils/scrollEnd";
@@ -121,7 +122,9 @@ export default function Catalog() {
   const { productCols, pad, isPhone } = useBreakpoint();
   const { selectedFloorId } = useFloorAccess();
   const { staff } = useAuth();
-  const canCreateProduct = useActionAccess("catalog", "create", !!staff && ["owner", "admin", "manager", "accounts", "purchase"].includes(staff.role)) && ["first-floor", "ground-floor"].includes(selectedFloorId);
+  const canCreateCatalogProduct = useActionAccess("catalog", "create", !!staff && ["owner", "admin", "manager", "accounts", "purchase"].includes(staff.role));
+  const canAddTiles = useActionAccess("catalogue_products_add", "create", false);
+  const canCreateProduct = selectedFloorId === TILES_FLOOR_ID ? canCreateCatalogProduct || canAddTiles : selectedFloorId === "first-floor" && canCreateCatalogProduct;
   const canDeleteCategory = useActionAccess("catalog", "delete", !!staff && ["owner", "admin", "manager", "accounts", "purchase"].includes(staff.role)) && ["first-floor", "ground-floor"].includes(selectedFloorId);
   const categoryDeleting = useRef(false);
   const [deletingCategoryId, setDeletingCategoryId] = useState<string | null>(null);

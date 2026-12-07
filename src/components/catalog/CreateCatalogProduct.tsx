@@ -5,7 +5,9 @@ import * as ImagePicker from "expo-image-picker";
 import { api } from "@/src/api/client";
 import { Text } from "@/src/components/AppText";
 import { ProductImage } from "@/src/components/ProductImage";
+import { TilePricingUnitField, type TilePricingUnit } from "@/src/components/catalog/TilePricingUnitField";
 import { Button, Chip, Sheet, TextField } from "@/src/components/ui";
+import { TILES_FLOOR_ID } from "@/src/constants/floors";
 import { spacing, type } from "@/src/theme/tokens";
 import { appendImageUpload, type UploadImage } from "@/src/utils/appendImageUpload";
 
@@ -20,6 +22,7 @@ export function CreateCatalogProduct({ visible, floorId, brands, categories, onC
   const [sku, setSku] = useState("");
   const [price, setPrice] = useState("");
   const [mrp, setMrp] = useState("");
+  const [priceUnit, setPriceUnit] = useState<TilePricingUnit>("piece");
   const [size, setSize] = useState("");
   const [finish, setFinish] = useState("");
   const [photo, setPhoto] = useState<UploadImage | null>(null);
@@ -35,7 +38,7 @@ export function CreateCatalogProduct({ visible, floorId, brands, categories, onC
     setBusy(false);
     if (visible) {
       setName(""); setSku(""); setPrice(""); setMrp(""); setBrand(""); setCategory(""); setError("");
-      setSize(""); setFinish(""); setPhoto(null);
+      setSize(""); setFinish(""); setPhoto(null); setPriceUnit("piece");
       intent.current = null;
     }
   }, [visible, floorId]);
@@ -64,6 +67,7 @@ export function CreateCatalogProduct({ visible, floorId, brands, categories, onC
       setError("Enter a product name and valid non-negative prices."); return;
     }
     const body = { name: name.trim(), sku: sku.trim(), price: amount, mrp: retail, brand_id: brand, category_id: category,
+      ...(floorId === TILES_FLOOR_ID ? { price_unit: priceUnit } : {}),
       size: size.trim() || null, finish: finish.trim() || null };
     const fingerprint = JSON.stringify([floorId, body, photo?.uri]);
     if (intent.current?.fingerprint !== fingerprint) intent.current = { fingerprint, key: randomUUID() };
@@ -97,6 +101,7 @@ export function CreateCatalogProduct({ visible, floorId, brands, categories, onC
     <View style={{ padding: spacing.lg, gap: spacing.md }}>
       <TextField label="Product name" value={name} onChangeText={setName} testID="custom-catalog-name" />
       <TextField label="SKU (optional)" value={sku} onChangeText={setSku} />
+      {floorId === TILES_FLOOR_ID ? <TilePricingUnitField value={priceUnit} onChange={setPriceUnit} disabled={busy} testID="custom-catalog-pricing-unit" /> : null}
       <TextField label="Selling price" value={price} onChangeText={setPrice} keyboardType="decimal-pad" testID="custom-catalog-price" />
       <TextField label="MRP (optional)" value={mrp} onChangeText={setMrp} keyboardType="decimal-pad" />
       <TextField label="Size (optional)" value={size} onChangeText={setSize} />

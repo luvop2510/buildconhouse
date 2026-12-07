@@ -65,6 +65,16 @@ assert.equal(staffLandingPath(null, [{ resource: 'notebook_walkins', actions: ['
 assert.equal(staffLandingPath(null, [{ resource: 'notebook_quotations', actions: ['view'], floor_id: 'second-floor' }]), '/(admin)/access');
 assert.equal(staffLandingPath(null, [{ resource: 'furniture_quotations', actions: ['view'], floor_id: 'third-floor' }]), '/(admin)/notebook/furniture-quotations');
 assert.equal(staffLandingPath('sanitary_purchases'), '/(admin)/purchases', 'existing profile landing preserved');
+
+const tileDelete = { key: 'catalogue_products_delete', label: 'Delete Tile Products', floor_ids: ['ground-floor'], actions: ['view', 'delete'] };
+let tileStaff = { floorIds: ['ground-floor', 'first-floor'], grants: [] };
+tileStaff = togglePage(tileStaff, 'ground-floor', tileDelete, true);
+assert.equal(hasGrantAccess(tileStaff.grants, 'ground-floor', tileDelete.key, 'delete'), false);
+tileStaff = toggleAction(tileStaff, 'ground-floor', tileDelete, 'delete', true);
+assert.equal(hasGrantAccess(tileStaff.grants, 'ground-floor', tileDelete.key, 'delete'), true);
+assert.equal(hasGrantAccess(tileStaff.grants, 'first-floor', tileDelete.key, 'delete'), false);
+assert.equal(staffLandingPath(null, tileStaff.grants, 'ground-floor'), '/(admin)/access');
+assert.equal(staffLandingPath(null, [...tileStaff.grants, { resource: 'catalog', floor_id: 'ground-floor', actions: ['view'] }], 'ground-floor'), '/(admin)/catalog');
 assert.equal(moduleForRoute(['(admin)', 'notebook', 'furniture', 'quotation-follow-up']), 'followups');
 assert.equal(moduleForRoute(['(admin)', 'notebook', 'furniture']), 'walkins');
 assert.equal(moduleForRoute(['(admin)', 'tiles', 'quotation']), 'tiles');

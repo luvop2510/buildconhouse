@@ -10,6 +10,7 @@ import { Avatar, Card, ErrorState } from "@/src/components/ui";
 import { toast } from "@/src/components/Toast";
 import { api } from "@/src/api/client";
 import { useAuth } from "@/src/state/auth";
+import { isCatalogueWorkspaceGrant } from "@/src/access-profiles";
 import { brand, colors, radius, roleLabels, spacing, type } from "@/src/theme/tokens";
 import { useBp } from "@/src/design/responsive";
 
@@ -124,7 +125,7 @@ function SettingsWorkspace() {
     ] },
   ];
 
-  const catalogueManagement = staff?.role === "owner" || staff?.access_grants?.some(grant => grant.floor_id && grant.resource.startsWith("catalogue_"));
+  const catalogueManagement = staff?.role === "owner" || staff?.access_grants?.some(grant => grant.floor_id && isCatalogueWorkspaceGrant(grant.resource));
   const workspaceRows: { icon: keyof typeof Feather.glyphMap; label: string; hint: string; href: string; testId: string; roles?: string[] }[] = [
     { icon: "briefcase", label: "Company", hint: "Name, contact, logo", href: "/(admin)/settings-company", testId: "settings-nav-company" },
     { icon: "file-text", label: "PDF branding", hint: "Footer, terms, watermark", href: "/(admin)/settings-pdf", testId: "settings-nav-pdf" },

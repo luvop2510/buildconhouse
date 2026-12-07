@@ -174,10 +174,14 @@ def _quantity_unit(value: object) -> str:
     rows print as boxes and put the wrong value in the unit column.
     """
     normalized = str(value or "Box").strip().lower()
+    if normalized == "sq. ft.":
+        return "Sq. Ft."
     return "Pieces" if normalized in {"piece", "pieces", "pc", "pcs"} else "Box"
 
 
 def _quantity_label(quantity: float, unit: str) -> str:
+    if unit == "Sq. Ft.":
+        return f"{quantity:g} SQ. FT."
     singular = "PIECE" if unit == "Pieces" else "BOX"
     plural = "PIECES" if unit == "Pieces" else "BOXES"
     return f"{quantity:g} {singular if quantity == 1 else plural}"
@@ -426,6 +430,13 @@ def build_tiles_selection_pdf(quotation: dict, customer: dict, branding: dict | 
     ]
     rows: list[list[object]] = [head]
     for index, item in enumerate(items, 1):
+        unit = _quantity_unit(item.get("quantity_unit"))
+        rate_label = "piece" if unit == "Pieces" else "box" if item.get("price_basis") == "box" else "sq. ft."
+        rate = item.get("offer_rate")
+        if rate is None:
+            rate = item.get("rate_sqft") if rate_label == "sq. ft." else None
+        if rate is None:
+            rate = saved_tile_unit_price(item, per_piece=unit == "Pieces")
         rows.append([
             Paragraph(str(index), styles["cell"]),
             _item_img(
@@ -437,7 +448,7 @@ def build_tiles_selection_pdf(quotation: dict, customer: dict, branding: dict | 
             Paragraph(_escape(item.get("room") or ""), styles["cell"]),
             Paragraph(_escape(tile_product_name(item.get("name"), item.get("size"))), styles["cellBold"]),
             Paragraph(_escape(item.get("size") or ""), styles["cell"]),
-            Paragraph(_money(item.get("offer_rate") if item.get("offer_rate") is not None else (item.get("rate_sqft") if item.get("rate_sqft") is not None else item.get("unit_price") or 0)), styles["cellRed"]),
+            Paragraph(f"{_money(rate)} / {rate_label}" if rate is not None else "", styles["cellRed"]),
         ])
     style_cmds = [
         ("GRID", (0, 0), (-1, -1), 0.7, GRID),
@@ -495,10 +506,9 @@ def build_tiles_quotation_pdf(quotation: dict, customer: dict, branding: dict | 
     )
     items = quotation.get("items") or []
 
-    quantity_totals = {
-        "Box": sum(float(item.get("qty") or 0) for item in items if _quantity_unit(item.get("quantity_unit")) == "Box"),
-        "Pieces": sum(float(item.get("qty") or 0) for item in items if _quantity_unit(item.get("quantity_unit")) == "Pieces"),
-    }
+    quantity_totals = {unit: 0.0 for unit in ("Box", "Pieces", "Sq. Ft.")}
+    for item in items:
+        quantity_totals[_quantity_unit(item.get("quantity_unit"))] += float(item.get("qty") or 0)
     total_quantity = " · ".join(
         _quantity_label(value, unit)
         for unit, value in quantity_totals.items() if value
@@ -583,7 +593,7 @@ def build_tiles_quotation_pdf(quotation: dict, customer: dict, branding: dict | 
     for index, (item, unit_price, line_total) in enumerate(zip(items, unit_prices, line_totals, strict=True), 1):
         qty = float(item.get("qty") or 0)
         quantity_unit = _quantity_unit(item.get("quantity_unit"))
-        per_sqft = quantity_unit == "Box" and item.get("price_basis") != "box"
+        per_sqft = quantity_unit != "Pieces" and item.get("price_basis") != "box"
         offer_rate = item.get("offer_rate")
         if product_quotation and not per_sqft and unit_price is not None:
             offer_rate = unit_price
@@ -610,7 +620,7 @@ def build_tiles_quotation_pdf(quotation: dict, customer: dict, branding: dict | 
             # Keep _quantity_label for the summary, where the combined unit is
             # useful, but do not duplicate it in each product row.
             Paragraph(f"{qty:g}" if qty else "", styles["cellBold"]),
-            Paragraph("piece" if quantity_unit == "Pieces" else "box", styles["cellBold"]),
+            Paragraph({"Pieces": "piece", "Box": "box", "Sq. Ft.": "sq. ft."}[quantity_unit], styles["cellBold"]),
             _SingleLineParagraph(_money(line_total), styles["cell"]),
         ]
         if product_quotation:

@@ -25,11 +25,14 @@ async def capabilities(database, actor_id: str, floor_id: str) -> set[str]:
     permitted = accessible_floor_ids(user)
     if floor_id not in FLOORS or (permitted is not None and floor_id not in permitted):
         return set()
+    available = dict(CAPABILITIES)
+    if floor_id == "ground-floor":
+        available["catalogue_products_delete"] = ("Delete Tile Products", "delete")
     if user.role == "owner":
-        return set(CAPABILITIES)
+        return set(available)
     grants = await grants_for_user(database, actor_id)
     return {
-        resource for resource, (_, action) in CAPABILITIES.items()
+        resource for resource, (_, action) in available.items()
         if any(grant.get("floor_id") == floor_id and grant_allows(
             grant, user_id=actor_id, resource=resource, action=action, floor_id=floor_id,
         ) for grant in grants)

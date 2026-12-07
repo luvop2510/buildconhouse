@@ -53,6 +53,19 @@ def test_tiles_pdf_uses_offer_rate_and_quantity_unit():
     assert "₹ 4,440.00" in text
 
 
+def test_tiles_pdf_prints_direct_square_foot_rates_and_billable_area():
+    text = _pdf_text({
+        "customer_name": "Area Contract",
+        "items": [{
+            "qty": 12.5, "quantity_unit": "Sq. Ft.", "price_basis": "sqft",
+            "rate_sqft": 220, "offer_rate": 200, "unit_price": 200, "net_amount": 2500,
+            "name": "Area Tile",
+        }],
+    })
+    assert "TOTAL QUANTITY 12.5 SQ. FT." in text
+    assert "220 ₹ 200.00 12.5 sq. ft. ₹ 2,500.00" in text
+
+
 def test_tiles_pdf_keeps_large_amounts_and_currency_header_on_single_lines():
     pdf = build_tiles_quotation_pdf({
         "customer_name": "Large Amount Contract",

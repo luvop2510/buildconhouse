@@ -99,7 +99,9 @@ def test_tiles_use_effective_department_specs_and_validate_measurements(tmp_path
     path.write_text(
         "Article No.,Product Name,Category,MRP,Size,Price Unit,Pieces per Box,Square Feet per Box,Rate per Square Foot\n"
         "009A,White,Porcelain,425,600x600,Per Sqft,4,15.5,400\n"
-        "012B,Black,Porcelain,475,600x600,Sqft,0,,\n"
+        "012B,Black,Porcelain,475,600x600,Sqft,0,15.5,\n"
+        "012C,Blue,Porcelain,475,600x600,Sqft,,,\n"
+        "012D,Red,Porcelain,475,600x600,Sqft,4,,\n"
     )
     result = read_catalogue(path, floor_id="ground-floor", operation="add")
     assert result.rows[0]["fields"] == {
@@ -108,7 +110,8 @@ def test_tiles_use_effective_department_specs_and_validate_measurements(tmp_path
     }
     assert not result.rows[0]["errors"]
     assert "Pieces per Box: Enter a positive whole number." in result.rows[1]["errors"]
-    assert "Square Feet per Box is required" in " ".join(result.rows[1]["errors"])
+    assert not result.rows[2]["errors"]
+    assert "Square Feet per Box is required" in " ".join(result.rows[3]["errors"])
     other = read_catalogue(path, floor_id="third-floor", operation="add")
     assert "This field is available on the Tiles template only" in " ".join(other.rows[0]["errors"])
     for floor in FLOORS:
@@ -116,6 +119,33 @@ def test_tiles_use_effective_department_specs_and_validate_measurements(tmp_path
         tile_header = any(cell.value == "Price Unit" for cell in workbook["Products"][1])
         assert tile_header == (floor == "ground-floor")
         workbook.close()
+
+
+def test_mixed_brand_tiles_preserve_row_anchor_and_rate_unit_without_packaging(tmp_path):
+    path = tmp_path / "tiles.xlsx"
+    book = Workbook()
+    sheet = book.active
+    sheet.append(["SR.", "NAME", "IMAGE", "SIZE", "RATE PER PCS", "COMPANY NAME"])
+    sheet.append([1, "A", None, "600X600", " 220 PER SQFT", "BR"])
+    sheet.append([2, "B", None, "150X150", "180 PER PCS", "SANIT DESIGN"])
+    sheet.append([3, "C", None, "600X600", "180", "BR"])
+    sheet.add_image(WorkbookImage(BytesIO(_png("blue"))), "C2")
+    sheet.add_image(WorkbookImage(BytesIO(_png("red"))), "C3")
+    book.save(path)
+
+    br = read_catalogue(path, floor_id="ground-floor", brand="B.R.", operation="sync")
+    sanit = read_catalogue(path, floor_id="ground-floor", brand="SANIT", operation="sync")
+    a, c = br.rows
+    b, = sanit.rows
+    assert [a["row"], b["row"], c["row"]] == [2, 3, 4]
+    assert a["sku"] == "BR-A-600X600"
+    assert a["fields"] == {"name": "A", "category": "Tiles", "size": "600X600", "mrp": 220,
+                           "price": 220, "specs": {"price_unit": "sqft", "rate_per_sqft": 220}}
+    assert b["fields"]["specs"] == {"price_unit": "piece"}
+    assert len(a["image_hashes"]) == len(b["image_hashes"]) == 1
+    assert a["image_hashes"] != b["image_hashes"]
+    assert not a["errors"] and not b["errors"]
+    assert "explicit PCS or SQFT" in c["errors"][0] and "one image" in c["errors"][1]
 
 
 def test_pdf_printed_and_physical_ranges_are_distinct(tmp_path):

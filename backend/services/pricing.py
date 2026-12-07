@@ -29,6 +29,8 @@ def saved_tile_unit_price(item: dict, *, per_piece: bool) -> float | None:
         return float(offer) if offer is not None else None
 
     rate_sqft = offer if offer is not None else item.get("rate_sqft")
+    if item.get("quantity_unit") == "Sq. Ft.":
+        return float(rate_sqft) if rate_sqft is not None else None
     coverage = item.get("box_sqft")
     if rate_sqft is not None and coverage and float(coverage) > 0:
         return round(float(rate_sqft) * float(coverage), 2)
@@ -44,6 +46,15 @@ def normalize_tile_line_item(item: QuotationLineItem) -> QuotationLineItem:
     here—not in a presentation component. The offer rate is the actual
     selling price: if it is absent, the rate per SQ.FT is used instead.
     """
+    if item.quantity_unit == "Sq. Ft.":
+        offer = item.offer_rate if item.offer_rate is not None else item.rate_sqft
+        item.unit_price = round(offer if offer is not None else item.unit_price, 2)
+        item.offer_rate = item.unit_price
+        item.price_basis = "sqft"
+        item.rate_box = None
+        item.box_sqft = None
+        return item
+
     # Individual tiles are priced per *piece*, not per square foot or box.
     # A Pieces line can still carry old box fields after an editor toggle, so
     # resolve its unit price before the box-rate conversion below.  Prefer an
