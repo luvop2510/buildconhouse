@@ -836,8 +836,9 @@ def write_template(floor_id: str, operation: str, rows: Iterable[dict] = ()) -> 
         ))
         if floor_id == "ground-floor":
             notes.extend((
-                "For new Tiles products, include Size and Price Unit. For Box and Sqft pricing, enter Pieces per Box.",
-                "Sqft pricing also requires Square Feet per Box. MRP and Offer Price use the selected Price Unit.",
+                "For new Tiles products, include Size and Price Unit. MRP and Offer Price use the selected Price Unit.",
+                "For Box pricing, enter Pieces per Box. For Sqft pricing sold by the box, enter Pieces per Box and Square Feet per Box.",
+                "For direct Sqft pricing, leave both box fields blank.",
             ))
     for index, note in enumerate(notes, 2):
         cell = WriteOnlyCell(instructions, value=note)

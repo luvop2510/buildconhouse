@@ -445,13 +445,16 @@ async def _quotation_catalog_products(items: list[QuotationLineItem], user: User
         if floor_id:
             query["floor_id"] = floor_id
         products = await db.products.find(floor_query(user, query),
-            {"_id": 0, "id": 1, "category_id": 1, "floor_id": 1, "specs": 1, "price": 1, "mrp": 1, "catalog_version": 1, "active": 1}).to_list(len(batch))
+            {"_id": 0, "id": 1, "category_id": 1, "floor_id": 1, "specs": 1, "price": 1, "mrp": 1,
+             "catalog_version": 1, "active": 1, "catalog_archived_variants.sku": 1}).to_list(len(batch))
         products_by_id.update((product["id"], product) for product in products)
     return [products_by_id.get(item.product_id) for item in items]
 
 
 def _require_new_tile_line(item: QuotationLineItem, product: dict) -> None:
-    if product.get("active") is False:
+    if product.get("active") is False or any(
+        variant.get("sku") == item.sku for variant in product.get("catalog_archived_variants") or []
+    ):
         raise HTTPException(409, f"{item.name} is discontinued. Choose an active tile.")
     _require_tile_box_coverage(item)
 
@@ -1098,7 +1101,8 @@ async def update_quotation(
                 raise HTTPException(status_code=400, detail="One or more quotation products are unavailable on this quotation's floor.")
             if is_ground_tiles_doc:
                 old = previous_by_id.get(it.id)
-                if it.id in retained_tile_ids or not old or old.get("product_id") != it.product_id:
+                if (it.id in retained_tile_ids or not old or old.get("product_id") != it.product_id
+                        or old.get("sku") != it.sku):
                     _require_new_tile_line(it, p)
                 elif old.get("quantity_unit") == "Sq. Ft.":
                     _require_tile_box_coverage(it)

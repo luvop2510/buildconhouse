@@ -118,6 +118,8 @@ def test_tiles_use_effective_department_specs_and_validate_measurements(tmp_path
         workbook = load_workbook(BytesIO(write_template(floor, "add")))
         tile_header = any(cell.value == "Price Unit" for cell in workbook["Products"][1])
         assert tile_header == (floor == "ground-floor")
+        instructions = [cell.value for cell in workbook["Instructions"]["A"]]
+        assert ("For direct Sqft pricing, leave both box fields blank." in instructions) == tile_header
         workbook.close()
 
 
