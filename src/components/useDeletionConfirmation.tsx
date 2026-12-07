@@ -26,6 +26,7 @@ export function useDeletionConfirmation<T>(scope: unknown, testID: string, remov
     }
   };
   return {
+    deleting: !!current && pending === current,
     prompt: (target: T, title: string, description?: string) => {
       if (!inProgress.current) setIntent({ scope: identity, target, title, description });
     },

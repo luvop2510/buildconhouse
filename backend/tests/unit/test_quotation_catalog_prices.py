@@ -112,3 +112,14 @@ def test_tile_per_sqft_changes_recalculate_boxes_but_piece_rates_stay_per_piece(
     doc['items'][0]['quantity_unit'] = 'Pieces'
     review = asyncio.run(price_review(doc, products()))
     assert apply_price_choice(doc, review, 'latest', review['token'])[0]['unit_price'] == 110
+
+
+def test_tile_catalog_repricing_cannot_reinterpret_a_saved_piece_rate():
+    doc = draft()
+    doc.update(doc_type="tiles_quotation", floor_id="ground-floor")
+    doc["items"][0].update(quantity_unit="Pieces", price_basis="piece")
+    store = Products([{
+        "id": "product1", "floor_id": "ground-floor", "price": 220,
+        "specs": {"price_unit": "sqft"},
+    }])
+    assert asyncio.run(price_review(doc, store)) == {"changes": [], "token": None}

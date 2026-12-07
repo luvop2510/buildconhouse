@@ -1,6 +1,10 @@
 """Tile pricing normalization stays in the backend pricing boundary."""
 
+from fastapi import HTTPException
+import pytest
+
 from models import QuotationLineItem
+from routes.quotation_routes import _require_new_tile_line
 from services.pricing import normalize_tile_line_item, recalc_quotation_totals
 
 
@@ -88,3 +92,23 @@ def test_explicit_box_price_is_not_multiplied_by_coverage():
     line = normalize_tile_line_item(_line(quantity_unit="Box", price_basis="box", rate_box=160, offer_rate=160, box_sqft=10))
     assert line.unit_price == 160
     assert line.rate_box == 160
+
+
+def test_direct_square_feet_use_the_selling_rate_and_billable_area():
+    line = normalize_tile_line_item(_line(
+        qty=12.5, quantity_unit="sqft", rate_sqft=220, offer_rate=200,
+        rate_box=800, box_sqft=4,
+    ))
+    assert line.quantity_unit == "Sq. Ft."
+    assert line.price_basis == "sqft"
+    assert line.unit_price == line.offer_rate == 200
+    assert line.rate_box is None and line.box_sqft is None
+    assert recalc_quotation_totals([line])["grand_total"] == 2500
+
+
+def test_new_tile_line_rejects_only_the_archived_embedded_variant():
+    parent = {"active": True, "catalog_archived_variants": [{"sku": "T-1-FINISH"}]}
+    _require_new_tile_line(_line(), parent)
+    with pytest.raises(HTTPException) as error:
+        _require_new_tile_line(_line(sku="T-1-FINISH"), parent)
+    assert error.value.status_code == 409

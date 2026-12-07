@@ -1,4 +1,8 @@
-from services.catalogue_changes import effective_mrp, preview_rows
+from types import SimpleNamespace
+
+import pytest
+
+from services.catalogue_changes import effective_mrp, preview_rows, resolve_reviewed_tile_identities
 from services.catalog_service import _product_listing
 
 
@@ -65,7 +69,8 @@ def test_sync_checks_new_tile_measurements_and_preserves_existing_specs():
     job = {"_id": "tile-job", "operation": "sync", "floor_id": "ground-floor", "create_categories": True}
     existing, new = preview_rows(
         job, [source("OLD", {"specs": {"pcs_per_box": "3"}, "price": 100}), source("NEW", {
-            "name": "New", "category": "Tile", "mrp": 100, "size": "600x600", "specs": {"price_unit": "sqft"},
+            "name": "New", "category": "Tile", "mrp": 100, "size": "600x600",
+            "specs": {"price_unit": "sqft", "sqft_per_box": 15},
         }, row=3)],
         {"OLD": current("OLD", specs={"direction": "long", "pcs_per_box": "5"})}, {},
         {"catalogue_categories", "catalogue_products_add", "catalogue_products_edit"},
@@ -74,4 +79,34 @@ def test_sync_checks_new_tile_measurements_and_preserves_existing_specs():
     assert "permission" in existing["errors"][0]
     assert existing["delta"]["specs"] == {"direction": "long", "pcs_per_box": "3"}
     assert new["action"] == "rejected"
-    assert set(new["errors"]) == {"Pieces per Box is required for a new product.", "Square Feet per Box is required for a new product."}
+    assert new["errors"] == ["Pieces per Box is required for a new product."]
+
+
+@pytest.mark.asyncio
+async def test_mixed_tile_import_reuses_unique_legacy_identity_and_rejects_ambiguous_matches():
+    saved = [
+        {"sku": "ORIGINAL", "name": "DECOR A (600x600)", "size": "600 × 600 mm"},
+        {"sku": "NESTED", "name": "B (600x600)", "size": "600X600",
+         "variants": [{"sku": "VARIANT", "name": "F"}]},
+        {"sku": "DUPLICATE-1", "name": "C", "size": "600X600"},
+        {"sku": "DUPLICATE-2", "name": "C", "size": "600X600"},
+        {"sku": "COLLISION", "name": "Other", "size": "600X600"},
+    ]
+
+    async def find(selector, projection):
+        assert selector == {"floor_id": "ground-floor", "brand_id": "brand"}
+        for product in saved:
+            yield product
+
+    rows = [source(sku, {"name": name, "size": "600X600", "category": "Tiles"}) for sku, name in (
+        ("NEW-A", "DÉCOR A"), ("NEW-B", "B"), ("NEW-C", "C"), ("COLLISION", "D"), ("NEW-E", "E"), ("NEW-F", "F"),
+    )]
+    for row in rows:
+        row["legacy_identity"] = {key: row["fields"][key] for key in ("name", "size")}
+    await resolve_reviewed_tile_identities(SimpleNamespace(products=SimpleNamespace(find=find)),
+                                           "ground-floor", "brand", rows)
+    assert rows[0]["sku"] == "ORIGINAL" and not rows[0]["errors"]
+    assert "category" not in rows[0]["fields"]
+    assert all("ambiguous" in row["errors"][0] for row in rows[1:4])
+    assert rows[4]["sku"] == "NEW-E" and not rows[4]["errors"]
+    assert "ambiguous" in rows[5]["errors"][0]

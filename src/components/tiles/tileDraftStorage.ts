@@ -31,7 +31,7 @@ export function parseTileDraft(raw: string | null, accountId: string, docType: s
       || !Array.isArray(draft.rows) || !draft.rows.length || draft.rows.length > 300
       || !draft.rows.every((row: any) => row && typeof row.key === "string" && (row.productId === null || typeof row.productId === "string")
         && (row.image === null || typeof row.image === "string") && ["name", "sku", "area", "size", "rateSqft", "boxSqft", "offerRate", "rateBox", "totalBox", "pcsBox", "total"].every(key => typeof row[key] === "string")
-        && ["Box", "Pieces"].includes(row.quantityUnit))
+        && ["Box", "Pieces", "Sq. Ft."].includes(row.quantityUnit))
       || new Set(draft.rows.map((row: any) => row.key)).size !== draft.rows.length
       || !draft.customerSnapshot || typeof draft.customerSnapshot.name !== "string" || typeof draft.customerSnapshot.phone !== "string"
       || (draft.customerIntent != null && (typeof draft.customerIntent.name !== "string" || typeof draft.customerIntent.phone !== "string"

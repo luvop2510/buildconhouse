@@ -4,6 +4,7 @@ import hashlib
 import json
 import math
 from fastapi import HTTPException
+from services.catalog_service import _tile_price_kind
 
 FINAL_STATUSES = {"sent", "approved", "ordered", "won", "lost", "cancelled"}
 
@@ -19,7 +20,7 @@ async def price_review(doc: dict, products_collection, *, session=None) -> dict:
     if not ids:
         return {"changes": [], "token": None}
     options = {"session": session} if session is not None else {}
-    products = await products_collection.find({"id": {"$in": ids}, "floor_id": doc.get("floor_id"), "active": {"$ne": False}}, {"_id": 0, "id": 1, "price": 1, "mrp": 1, "catalog_version": 1, "updated_at": 1, "price_status": 1, "price_unknown": 1}, **options).to_list(len(ids))
+    products = await products_collection.find({"id": {"$in": ids}, "floor_id": doc.get("floor_id"), "active": {"$ne": False}}, {"_id": 0, "id": 1, "floor_id": 1, "specs": 1, "price": 1, "mrp": 1, "catalog_version": 1, "updated_at": 1, "price_status": 1, "price_unknown": 1}, **options).to_list(len(ids))
     by_id = {product["id"]: product for product in products}
     changes = []
     tiles = doc.get("doc_type") in {"tiles_selection", "tiles_quotation"}
@@ -27,6 +28,14 @@ async def price_review(doc: dict, products_collection, *, session=None) -> dict:
         product = by_id.get(line.get("product_id"))
         if not product or line.get("godown_stock_id"):
             continue
+        quantity_unit = line.get("quantity_unit", "Box")
+        basis = line.get("price_basis") or ("piece" if str(quantity_unit).lower() in {"piece", "pieces", "pc", "pcs"} else "sqft")
+        if tiles and doc.get("floor_id") == "ground-floor":
+            # A catalog rate in another unit cannot replace the saved rate.
+            if _tile_price_kind(product) != basis:
+                continue
+            if quantity_unit == "Box" and basis == "sqft" and not float(line.get("box_sqft") or 0) > 0:
+                continue
         # Unspecified source prices must never turn a negotiated offer into
         # a zero/invalid-value PO. They require a supplier rate first.
         if product.get("price_status") in {"unspecified", "unknown"} or product.get("price_unknown"):
@@ -43,10 +52,10 @@ async def price_review(doc: dict, products_collection, *, session=None) -> dict:
         # Legacy tile documents already snapshot their source rate. Standard
         # legacy quotations may lack their original trade-price snapshot.
         if old_price is None and tiles:
-            old_price = line.get("rate_sqft") if line.get("quantity_unit") != "Pieces" else line.get("unit_price")
+            old_price = line.get("rate_sqft") if basis == "sqft" else line.get("unit_price")
         changed = (old_price is not None and float(old_price) != catalog_price) or (old_mrp is not None and catalog_mrp is not None and float(old_mrp) != catalog_mrp)
         unit_price = catalog_price
-        if tiles and line.get("quantity_unit") != "Pieces" and line.get("box_sqft") is not None:
+        if tiles and quantity_unit == "Box" and basis == "sqft" and line.get("box_sqft") is not None:
             unit_price = round(unit_price * float(line["box_sqft"]), 2)
         unverified = old_price is None and float(line.get("unit_price") or 0) != unit_price
         if not changed and not unverified:
@@ -74,8 +83,9 @@ def apply_price_choice(doc: dict, review: dict, choice: str | None, token: str |
             output.append(dict(raw)); continue
         line = {**raw, "unit_price": change["new_unit_price"], "mrp": change["new_mrp"], "catalog_price": change["new_catalog_price"], "catalog_mrp": change["new_mrp"], "catalog_version": change["catalog_version"]}
         if tiles:
-            line.update({"rate_box": change["new_unit_price"], "offer_rate": change["new_catalog_price"]})
-            if raw.get("quantity_unit") != "Pieces":
+            quantity_unit = raw.get("quantity_unit", "Box")
+            line.update({"rate_box": None if quantity_unit == "Sq. Ft." else change["new_unit_price"], "offer_rate": change["new_catalog_price"]})
+            if str(quantity_unit).lower() not in {"piece", "pieces", "pc", "pcs"} and raw.get("price_basis") != "box":
                 line["rate_sqft"] = change["new_catalog_price"]
         output.append(line)
     return output

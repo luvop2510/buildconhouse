@@ -4,6 +4,7 @@ from __future__ import annotations
 from collections import Counter, defaultdict
 from hashlib import sha256
 from re import I, escape, sub
+from unicodedata import normalize
 from uuid import uuid4
 
 from fastapi import HTTPException
@@ -186,39 +187,58 @@ async def matching_products(database, floor: str, brand_id: str, skus: list[str]
     return found
 
 
-def _tile_identity(row: dict) -> tuple[str, str, str]:
+def _tile_identity(row: dict, *, mixed_brand_source: bool = False) -> tuple[str, ...]:
     name = row.get("name") or ""
     size = row.get("size") or ""
     if size:
         name = sub(r"\s*\(\d+\s*[x×]\s*\d+(?:\s*mm)?\)\s*$", "", name, flags=I)
-    return tuple(sub(r"[^a-z0-9]+", "", value.casefold()) for value in (name, size, row.get("finish") or ""))
+    if mixed_brand_source:
+        name = normalize("NFKD", name)
+        size = sub(r"\s*mm\s*$", "", size.replace("×", "x"), flags=I)
+    fields = (name, size) if mixed_brand_source else (name, size, row.get("finish") or "")
+    return tuple(sub(r"[^a-z0-9]+", "", value.casefold()) for value in fields)
 
 
 async def resolve_reviewed_tile_identities(database, floor: str, brand_id: str, rows: list[dict]) -> None:
-    """Resolve an article-less reviewed MCM row to a single existing identity."""
+    """Resolve an article-less reviewed tile row to a single existing identity."""
     reviewed = [row for row in rows if "legacy_identity" in row]
     if not reviewed:
         return
+    # The mixed-brand workbook supplies no standalone finish. Its full name
+    # contains any finish designation, so only a unique named size can match.
+    mixed_brand_source = "finish" not in reviewed[0]["legacy_identity"]
     identities = defaultdict(list)
     by_name = defaultdict(list)
     by_sku = {}
+    variant_names = set()
+    variant_skus = set()
     async for product in database.products.find({"floor_id": floor, "brand_id": brand_id}, {
-        "_id": 0, "sku": 1, "name": 1, "size": 1, "finish": 1, "variants.sku": 1,
+        "_id": 0, "sku": 1, "name": 1, "size": 1, "finish": 1, "variants.sku": 1, "variants.name": 1,
     }):
-        key = _tile_identity(product)
+        key = _tile_identity(product, mixed_brand_source=mixed_brand_source)
         identities[key].append(product)
         by_name[key[0]].append(product)
         by_sku[product["sku"]] = key
+        if mixed_brand_source:
+            for variant in product.get("variants") or []:
+                variant_names.add(_tile_identity(variant, mixed_brand_source=True)[0])
+                variant_skus.add(variant.get("sku"))
     for row in reviewed:
-        key = _tile_identity(row["legacy_identity"])
+        key = _tile_identity(row["legacy_identity"], mixed_brand_source=mixed_brand_source)
         matches = identities[key]
         same_sku = by_sku.get(row["sku"])
-        if not all(key) or len(matches) > 1 or same_sku and same_sku != key or (
-            not matches and any(not all(_tile_identity(product)) or product.get("variants") for product in by_name[key[0]])
-        ):
+        unknown_variants = any(
+            product.get("variants") or not all(_tile_identity(product, mixed_brand_source=mixed_brand_source))
+            for product in by_name[key[0]]
+        )
+        if (not all(key) or len(matches) > 1 or same_sku and same_sku != key
+                or key[0] in variant_names or row["sku"] in variant_skus
+                or unknown_variants and (mixed_brand_source or not matches)):
             row["errors"].append("This supplier variant has an ambiguous saved identity. Use its exact catalogue article number.")
         elif matches:
             row["sku"] = matches[0]["sku"]
+            if mixed_brand_source:
+                row["fields"].pop("category", None)
 
 
 async def applicable_categories(database, floor: str, brand_id: str | None) -> dict:

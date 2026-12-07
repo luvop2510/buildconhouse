@@ -445,9 +445,23 @@ async def _quotation_catalog_products(items: list[QuotationLineItem], user: User
         if floor_id:
             query["floor_id"] = floor_id
         products = await db.products.find(floor_query(user, query),
-            {"_id": 0, "id": 1, "category_id": 1, "floor_id": 1, "specs": 1, "price": 1, "mrp": 1, "catalog_version": 1}).to_list(len(batch))
+            {"_id": 0, "id": 1, "category_id": 1, "floor_id": 1, "specs": 1, "price": 1, "mrp": 1,
+             "catalog_version": 1, "active": 1, "catalog_archived_variants.sku": 1}).to_list(len(batch))
         products_by_id.update((product["id"], product) for product in products)
     return [products_by_id.get(item.product_id) for item in items]
+
+
+def _require_new_tile_line(item: QuotationLineItem, product: dict) -> None:
+    if product.get("active") is False or any(
+        variant.get("sku") == item.sku for variant in product.get("catalog_archived_variants") or []
+    ):
+        raise HTTPException(409, f"{item.name} is discontinued. Choose an active tile.")
+    _require_tile_box_coverage(item)
+
+
+def _require_tile_box_coverage(item: QuotationLineItem) -> None:
+    if item.quantity_unit == "Box" and item.price_basis == "sqft" and not (item.box_sqft and item.box_sqft > 0):
+        raise HTTPException(422, f"Enter verified square feet per box for {item.name}, or quote it in square feet.")
 
 
 async def _replay_tile_draft(receipt_id: str, user: UserPublic, floor_id: str = TILES_FLOOR_ID) -> Quotation | None:
@@ -564,6 +578,8 @@ async def create_quotation(
             p = await _manual_stock_line(it, user)
         if not p:
             raise HTTPException(status_code=400, detail="One or more quotation products are unavailable on this floor.")
+        if body.doc_type in TILES_DOC_TYPES:
+            _require_new_tile_line(it, p)
         for key, value in line_catalog_snapshot(p).items():
             setattr(it, key, value)
         if not it.category_id:
@@ -1026,7 +1042,8 @@ async def update_quotation(
     user: UserPublic = Depends(require_min_role("sales")),
 ):
     doc = await get_floor_scoped_or_404(db.quotations, quotation_id, user, not_found="Quotation not found", projection={"_id": 0})
-    is_ground_tiles_quote = doc.get("doc_type") == "tiles_quotation" and doc.get("floor_id") == TILES_FLOOR_ID
+    is_ground_tiles_doc = doc.get("doc_type") in TILES_DOC_TYPES and doc.get("floor_id") == TILES_FLOOR_ID
+    is_ground_tiles_quote = is_ground_tiles_doc and doc.get("doc_type") == "tiles_quotation"
 
     if body.status == "sent":
         if body.model_fields_set - {"status", "reason", "silent", "expected_updated_at"}:
@@ -1075,14 +1092,23 @@ async def update_quotation(
         # catalog rows in batches, while keeping the validation and item
         # order exactly the same.
         products = await _quotation_catalog_products(items_typed, user, floor_id=doc.get("floor_id"))
+        previous_by_id = {raw["id"]: raw for raw in doc.get("items", [])}
+        retained_tile_ids: set[str] = set()
         for it, p in zip(items_typed, products, strict=True):
             if not p:
                 p = await _manual_stock_line(it, user, floor_id=doc.get("floor_id"))
             if not p:
                 raise HTTPException(status_code=400, detail="One or more quotation products are unavailable on this quotation's floor.")
+            if is_ground_tiles_doc:
+                old = previous_by_id.get(it.id)
+                if (it.id in retained_tile_ids or not old or old.get("product_id") != it.product_id
+                        or old.get("sku") != it.sku):
+                    _require_new_tile_line(it, p)
+                elif old.get("quantity_unit") == "Sq. Ft.":
+                    _require_tile_box_coverage(it)
+                retained_tile_ids.add(it.id)
             if not it.category_id:
                 it.category_id = p.get("category_id")
-        previous_by_id = {raw["id"]: raw for raw in doc.get("items", [])}
         for it, p in zip(items_typed, products, strict=True):
             old = previous_by_id.get(it.id)
             snapshot = old if old and old.get("product_id") == it.product_id else line_catalog_snapshot(p or {})
@@ -1091,9 +1117,9 @@ async def update_quotation(
         canonical_items = await _canonicalize_item_images(items_typed, floor_inherit(doc))
         for item in canonical_items:
             old = previous_by_id.get(item["id"])
-            if old and old.get("image") and item.get("image") and old.get("product_id") == item.get("product_id") and old.get("sku") == item.get("sku"):
+            if old and old.get("image") and (item.get("image") or is_ground_tiles_doc) and old.get("product_id") == item.get("product_id") and old.get("sku") == item.get("sku"):
                 item["image"] = old["image"]
-        update["items"] = canonical_items if is_ground_tiles_quote else [i.model_dump() for i in _normalize_tile_items(
+        update["items"] = canonical_items if is_ground_tiles_doc else [i.model_dump() for i in _normalize_tile_items(
             [QuotationLineItem(**item) for item in canonical_items], doc.get("doc_type", "standard")
         )]
         usage_product_ids = [it.product_id for it in items_typed if not it.product_id.startswith("godown:")]
@@ -1187,7 +1213,7 @@ async def update_quotation(
     elif line_pricing_changed or "transportation_fee" in update:
         saved_items = doc.get("items", [])
         items_to_price = update.get("items", saved_items)
-        if is_ground_tiles_quote:
+        if is_ground_tiles_doc:
             items_for_calc = _normalize_tiles_quotation_update(items_to_price, saved_items)
         else:
             items_for_calc = _normalize_tile_items([QuotationLineItem(**item) for item in items_to_price], doc.get("doc_type", "standard"))
@@ -1554,7 +1580,8 @@ async def duplicate_quotation(
             included_for_line_id=ids.get(i.get("included_for_line_id")),
             included_qty_per_parent=i.get("included_qty_per_parent"),
             included_part_role=i.get("included_part_role"), availability=i.get("availability"),
-            offer_rate=i.get("offer_rate"), quantity_unit=i.get("quantity_unit") or "Box",
+            offer_rate=i.get("offer_rate"), rate_box=i.get("rate_box"), quantity_unit=i.get("quantity_unit") or "Box",
+            price_basis=i.get("price_basis"),
             size=i.get("size"), rate_sqft=i.get("rate_sqft"), box_sqft=i.get("box_sqft"), pcs_per_box=i.get("pcs_per_box"),
             discount_pct=i.get("discount_pct"),
             notes=i.get("notes"), description=i.get("description"),
@@ -1630,6 +1657,7 @@ async def tiles_product_history(
                     "size": item.get("size"),
                     "rate_sqft": item.get("rate_sqft"),
                     "rate_box": item.get("rate_box") if item.get("rate_box") is not None else item.get("unit_price"),
+                    "price_basis": item.get("price_basis") or ("piece" if str(item.get("quantity_unit") or "").lower() in {"piece", "pieces", "pcs", "pc"} else "sqft"),
                     "pcs_per_box": item.get("pcs_per_box"),
                     "box_sqft": item.get("box_sqft"),
                 }
@@ -2181,6 +2209,10 @@ async def place_order_confirm(quotation_id: str, body: PlaceOrderConfirmPayload,
                     if not doc.get("items"):
                         raise HTTPException(status_code=400, detail="Cannot place order — quotation has no items")
                     _require_tiles_quotation_address(doc.get("doc_type", "standard"), doc.get("address_snapshot"))
+                    if doc.get("doc_type") in TILES_DOC_TYPES and any(
+                        item.get("quantity_unit") == "Sq. Ft." for item in doc["items"]
+                    ):
+                        raise HTTPException(422, "This quotation is saved in square feet. Before placing the order, confirm the supplier’s box coverage and update the affected quotation lines with the required boxes.")
                     _require_valid_quotation_financials(doc)
                     review = await price_review(doc, db.products, session=session)
                     items = apply_price_choice(doc, review, body.catalog_price_choice, body.catalog_price_token)

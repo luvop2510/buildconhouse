@@ -7,6 +7,10 @@ export type AccessProfile =
 
 export type PersonalGrant = { resource: string; actions: string[]; floor_id?: string | null };
 
+export function isCatalogueWorkspaceGrant(resource: string): boolean {
+  return resource.startsWith("catalogue_") && resource !== "catalogue_products_delete";
+}
+
 export const PROFILE_PROVISIONING: Record<AccessProfile, {
   label: string;
   description: string;
@@ -76,7 +80,7 @@ export function staffLandingPath(profile?: AccessProfile | null, grants?: Person
   });
   if (permitted) return routeByResource[permitted.resource];
   if (grants?.some(grant => grant.floor_id && (!floorId || grant.floor_id === floorId)
-    && grant.resource.startsWith("catalogue_"))) return "/(admin)/settings-catalogue-management";
+    && isCatalogueWorkspaceGrant(grant.resource))) return "/(admin)/settings-catalogue-management";
   if (grants !== undefined) return "/(admin)/access";
   switch (profile) {
     case "ground_tile_quotations_followups": return "/(admin)/tiles";

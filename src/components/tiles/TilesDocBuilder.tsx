@@ -1,6 +1,6 @@
 import { MarkQuotationSentSheet } from "@/src/components/MarkQuotationSentSheet";
 import { ExistingTileCustomer } from "./ExistingTileCustomer";
-import { clearsManualTileTotal, savedTileUnitRate, tileLineTotal, tileQuotationBoxRate, tileRateWithoutCoverage, tileUnitRate } from "./tilePriceEdits";
+import { clearsManualTileTotal, savedTileUnitRate, tileBoxesForArea, tileLineTotal, tileQuotationBoxRate, tileRateWithoutCoverage, tileUnitRate } from "./tilePriceEdits";
 import { formatDepartmentPhone } from "@/src/utils/phone";
 import { tileProductName } from "./tileProductName";
 import { useAuth } from "@/src/state/auth";
@@ -67,15 +67,16 @@ import { computeQuotationTotals } from "@/src/components/quotation/helpers/total
 import type { Customer, Product } from "@/src/components/quotation/helpers/types";
 import { Button, Card, ConfirmDialog, Dropdown, TextField } from "@/src/components/ds";
 import { Disclosure } from "@/src/design/Disclosure";
+import { Overlay } from "@/src/design/Overlay";
 import { BuildConLogo } from "@/src/design/BrandLogo";
 import { useBp } from "@/src/design/responsive";
 import { colors, font, money, radius, spacing, type } from "@/src/theme/tokens";
 import { downloadApiFile } from "@/src/utils/downloadFile";
 import { TILES_FLOOR_ID } from "@/src/constants/floors";
 
-import { TilesProductPicker } from "./TilesProductPicker";
+import { TilesProductPicker, type ProductHistory } from "./TilesProductPicker";
 import { TILE_IMAGE_ASPECT_RATIO } from "./tilePresentation";
-import { tileQuantityUnit, tileSourcePriceUnit } from "./tileQuantityUnit";
+import { tilePriceUnit, tileQuantityUnit, tileSourcePriceUnit, type TileQuantityUnit } from "./tileQuantityUnit";
 import { followupLegacyReference } from "./followupReference";
 import { canPlaceOrder, nextTilesAction, normalizeTilesStatus, tilesStage, tilesStageLabel } from "./tilesStage";
 import { readTileDraft, writeTileDraft, removeTileDraft, tileDraftMatchesServer, type TileCustomerIntent, type TileDraft } from "./tileDraftStorage";
@@ -137,14 +138,11 @@ type TileRow = {
   rateBox: string;
   totalBox: string;
   pcsBox: string;
-  quantityUnit: "Box" | "Pieces";
-  // Existing quoted units are commercial data, even if the catalog has no unit.
-  unitRecorded?: boolean;
+  quantityUnit: TileQuantityUnit;
   priceBasis?: "box" | "sqft" | "piece";
   total: string;
   totalEdited: boolean;
   savedUnitRate?: number;
-  legacyRateOnly?: boolean;
   savedLineTotal?: number;
   savedDiscountPct?: number;
   // Transient catalog data for a size picker. It is deliberately not sent in
@@ -264,7 +262,7 @@ function effectiveTileRate(row: TileRow): number {
 }
 
 function derivedTileBoxRate(row: TileRow): number | null {
-  if (row.quantityUnit === "Pieces" || row.priceBasis === "box") return null;
+  if (row.quantityUnit !== "Box" || row.priceBasis === "box") return null;
   const sqft = num(row.boxSqft);
   return sqft > 0 ? Math.round(effectiveTileRate(row) * sqft * 100) / 100 : null;
 }
@@ -284,12 +282,14 @@ function lineTotalInputValue(row: TileRow): string {
   return total > 0 ? String(Math.round(total * 100) / 100) : "";
 }
 
-function quantityUnitLabel(unit: TileRow["quantityUnit"]): "Box" | "Piece" {
-  return unit === "Pieces" ? "Piece" : "Box";
+function quantityUnitLabel(unit: TileQuantityUnit): string {
+  return unit === "Pieces" ? "Piece" : unit;
 }
 
-function restoredQuantityUnit(value: unknown): TileRow["quantityUnit"] {
-  return ["piece", "pieces", "pc", "pcs"].includes(String(value || "").trim().toLowerCase()) ? "Pieces" : "Box";
+function restoredQuantityUnit(value: unknown): TileQuantityUnit {
+  const unit = String(value || "").trim().toLowerCase();
+  if (["piece", "pieces", "pc", "pcs"].includes(unit)) return "Pieces";
+  return unit === "sq. ft." ? "Sq. Ft." : "Box";
 }
 
 // ---------------------------------------------------------------------------
@@ -507,6 +507,7 @@ function useTilesDoc(docType: TilesDocType, initialProductId?: string | null, in
           image: it.image || null,
           imageCandidates: it.image_candidates,
           mrp: it.mrp ?? null,
+          catalogRate: it.catalog_price ?? (restoredQuantityUnit(it.quantity_unit) === "Pieces" ? it.rate_box ?? it.unit_price : null),
           area: it.room || "",
           size: it.size || "",
           rateSqft: it.rate_sqft != null ? String(it.rate_sqft) : "",
@@ -517,13 +518,11 @@ function useTilesDoc(docType: TilesDocType, initialProductId?: string | null, in
           totalBox: it.qty ? String(it.qty) : "",
           pcsBox: it.pcs_per_box || "",
           quantityUnit: restoredQuantityUnit(it.quantity_unit),
-          unitRecorded: Boolean(it.quantity_unit || it.price_basis),
           priceBasis: it.price_basis || (restoredQuantityUnit(it.quantity_unit) === "Pieces" ? "piece" : "sqft"),
           total: it.net_amount != null ? String(it.net_amount) : "",
           totalEdited: false,
           ...(docType === "tiles_quotation" ? {
             savedUnitRate: savedTileUnitRate(it),
-            legacyRateOnly: it.unit_price == null && it.net_amount == null && it.box_sqft == null,
             savedLineTotal: it.net_amount == null ? undefined : Number(it.net_amount),
             savedDiscountPct: it.discount_pct == null ? undefined : Number(it.discount_pct),
             finish: it.finish || undefined,
@@ -651,14 +650,7 @@ function useTilesDoc(docType: TilesDocType, initialProductId?: string | null, in
       const finishVariants = candidates.filter(v => v.id && v.finish && String(v.size || v.dimensions || "").replace(/\s/g, "").replace(/×/g, "x").toLowerCase() === currentSize).map(v => ({ id: v.id!, finish: v.finish! }));
       setRows((current) => current.map((row) => {
         if (row.key !== key || row.productId !== productId) return row;
-        const sourceUnit = tileSourcePriceUnit(product.specs);
-        const preserveRecordedUnit = !String(sourceUnit || "").trim() && row.unitRecorded !== false && Boolean(row.lineId);
-        const legacyWithoutCoverage = row.legacyRateOnly && row.savedUnitRate !== num(row.offerRate);
-        const corrected = !preserveRecordedUnit && (docType !== "tiles_quotation" || row.savedUnitRate == null || legacyWithoutCoverage) && !["ordered", "cancelled"].includes(String(status).toLowerCase()) && tileQuantityUnit(sourceUnit) === "Pieces"
-          && row.quantityUnit !== "Pieces"
-          ? { quantityUnit: "Pieces" as const, priceBasis: "piece" as const, rateBox: row.offerRate.trim() || row.rateSqft.trim() || row.rateBox, offerRate: row.offerRate.trim() || row.rateSqft.trim() || row.rateBox, rateSqft: "", boxSqft: "", total: "", totalEdited: false, inferredCoverage: undefined, savedUnitRate: undefined }
-          : {};
-        return { ...row, ...corrected, catalogRate: product.price ?? product.mrp ?? null, mrp: row.mrp ?? product.mrp ?? null, availableSizes, finish: row.finish || product.finish || "", finishVariants };
+        return { ...row, availableSizes, finish: row.finish || product.finish || "", finishVariants };
       }));
     } catch {
       // A missing/legacy family endpoint means this is simply not a
@@ -666,9 +658,9 @@ function useTilesDoc(docType: TilesDocType, initialProductId?: string | null, in
       // list is available; linked catalog sizes must not become free text.
       setRows((current) => current.map((row) => row.key === key && row.productId === productId ? { ...row, availableSizes: [] } : row));
     }
-  }, [docType, status]);
+  }, []);
 
-  const applyProduct = useCallback((key: string, product: Product, history?: { size: string | null; rate_sqft: number | null; rate_box: number | null; pcs_per_box: string | null; box_sqft?: number | null }) => {
+  const applyProduct = useCallback((key: string, product: Product, history?: ProductHistory) => {
     variantRequests.current[key] = (variantRequests.current[key] || 0) + 1;
     if (pendingFinishes.current.delete(key)) setFinishRevision(value => value + 1);
     const [image = null, ...imageCandidates] = productImageList(product);
@@ -677,13 +669,6 @@ function useTilesDoc(docType: TilesDocType, initialProductId?: string | null, in
       return;
     }
     const specs = product.specs || {};
-    const specNum = (...keys: string[]): string => {
-      for (const k of keys) {
-        const v = (specs as any)[k];
-        if (v != null && v !== "" && Number.isFinite(parseFloat(String(v)))) return String(v);
-      }
-      return "";
-    };
     const specText = (...keys: string[]): string => {
       for (const k of keys) {
         const v = (specs as any)[k];
@@ -691,17 +676,23 @@ function useTilesDoc(docType: TilesDocType, initialProductId?: string | null, in
       }
       return "";
     };
+    const sourceUnit = tileSourcePriceUnit(specs);
+    const sourceLabel = tilePriceUnit(sourceUnit);
+    const coverage = [specs.sqft_per_box, specs.box_sqft]
+      .filter(value => typeof value === "number" || typeof value === "string")
+      .map(Number)
+      .find(value => Number.isFinite(value) && value > 0);
+    const quantityUnit = tileQuantityUnit(sourceUnit, coverage);
+    const priceBasis = sourceLabel === "per piece" ? "piece" : sourceLabel === "per box" ? "box" : "sqft";
+    // Reusing a prior quote can carry over a rate with the same basis. Box
+    // coverage and packaging come from the selected catalog variant.
+    const prior = history?.price_basis === priceBasis ? history : undefined;
+    const sourceRate = product.price ?? product.mrp ?? 0;
+    const boxSqft = priceBasis === "sqft" && quantityUnit === "Box" && coverage ? String(coverage) : "";
+    const rateSqft = priceBasis === "sqft" ? String(prior?.rate_sqft ?? sourceRate) : "";
+    const derivedRateBox = boxSqft ? String(Math.round(num(rateSqft) * num(boxSqft) * 100) / 100) : "";
     setRows((cur) => cur.map((row) => {
       if (row.key !== key) return row;
-      const isPerPiece = tileQuantityUnit(tileSourcePriceUnit(specs)) === "Pieces";
-      const isPerBox = ["box", "per box"].includes(String(tileSourcePriceUnit(specs) || "").trim().toLowerCase());
-      // Size siblings are separate catalog products. Do not carry coverage,
-      // rate or box metadata across a change: the selected sibling owns it.
-      const boxSqft = isPerPiece || isPerBox ? "" : (history?.box_sqft != null ? String(history.box_sqft) : specNum("sqft_per_box", "box_sqft"));
-      const rateSqft = isPerPiece || isPerBox ? "" : (history?.rate_sqft != null ? String(history.rate_sqft) : (product.price ? String(product.price) : ""));
-      const derivedRateBox = num(rateSqft) > 0 && num(boxSqft) > 0
-        ? String(Math.round(num(rateSqft) * num(boxSqft) * 100) / 100)
-        : "";
       const next: TileRow = {
         ...row,
         productId: product.id,
@@ -712,23 +703,21 @@ function useTilesDoc(docType: TilesDocType, initialProductId?: string | null, in
         imageCandidates,
         mrp: product.mrp ?? null,
         catalogRate: product.price ?? product.mrp ?? null,
-        size: history?.size || product.size || product.dimensions || row.size,
+        size: product.size || product.dimensions || prior?.size || row.size,
         rateSqft,
         boxSqft,
         inferredCoverage: undefined,
         savedUnitRate: undefined,
         savedLineTotal: undefined,
         savedDiscountPct: undefined,
-        rateBox: isPerPiece || isPerBox ? String(product.price || product.mrp || 0) : (history?.rate_box != null ? String(history.rate_box) : (specNum("rate_per_box", "rate_box", "box_rate") || derivedRateBox)),
-        offerRate: isPerPiece || isPerBox ? String(product.price || product.mrp || 0) : (history?.rate_sqft != null ? String(history.rate_sqft) : rateSqft),
+        rateBox: priceBasis === "sqft" ? derivedRateBox : String(sourceRate),
+        offerRate: priceBasis === "sqft" ? rateSqft : String(sourceRate),
         offerRateIsFallback: true,
-        pcsBox: isPerPiece ? "" : (history?.pcs_per_box || specText("pcs_per_box", "pcs_box", "pcs")),
-        // A newly selected product starts at one unit, but a user-cleared
-        // quantity must stay blank until they enter their intended amount.
-        totalBox: row.totalBox === "" ? "1" : row.totalBox,
-        quantityUnit: isPerPiece ? "Pieces" : "Box",
-        unitRecorded: true,
-        priceBasis: isPerPiece ? "piece" : isPerBox ? "box" : "sqft",
+        pcsBox: quantityUnit === "Pieces" ? "" : specText("pcs_per_box", "pcs_box", "pcs"),
+        // Quantities from a previous variant cannot be reused across units.
+        totalBox: !row.productId || docType === "tiles_selection" ? row.totalBox || "1" : row.quantityUnit === quantityUnit ? row.totalBox : "",
+        quantityUnit,
+        priceBasis,
         totalEdited: false,
         availableSizes: validTileSizes(product.available_sizes),
         finish: product.finish || "",
@@ -736,7 +725,7 @@ function useTilesDoc(docType: TilesDocType, initialProductId?: string | null, in
       };
       return next;
     }));
-    if (history) toast.show(`Used ${customerId ? "this customer's" : ""} last rate for ${product.name}`.replace("  ", " "));
+    if (priceBasis === "sqft" && prior?.rate_sqft != null) toast.show(`Used ${customerId ? "this customer's" : ""} last rate for ${product.name}`.replace("  ", " "));
     markDirty(true);
     // The full product response may already include the metadata; querying
     // this canonical endpoint also covers catalog pages that omit it.
@@ -808,20 +797,20 @@ function useTilesDoc(docType: TilesDocType, initialProductId?: string | null, in
         const rateBox = row.totalEdited && manualTotal > 0 && qty > 0
           ? Math.round(manualTotal / qty * 100) / 100
           : baseRateBox;
-        // The rate is per selected quantity unit: per box for boxed tiles and
-        // per piece for individually sold tiles. The backend validates the
-        // same rule, so a quantity of 10 at ₹200/piece persists as ₹2,000.
         const unitPrice = rateBox;
+        const offerRate = row.quantityUnit === "Sq. Ft." && row.totalEdited && manualTotal > 0
+          ? unitPrice
+          : row.offerRate.trim() ? num(row.offerRate) : (row.rateSqft.trim() ? num(row.rateSqft) : unitPrice);
         const item: any = {
           product_id: row.productId, sku: row.sku, name: row.name.trim(),
           image: row.image, category_id: row.categoryId,
           room: row.area.trim() || null,
-          qty, unit_price: unitPrice, rate_box: rateBox,
+          qty, unit_price: unitPrice, rate_box: row.quantityUnit === "Sq. Ft." ? null : rateBox,
           mrp: row.mrp,
           size: row.size.trim() || null,
           rate_sqft: row.rateSqft.trim() ? num(row.rateSqft) : null,
           box_sqft: row.boxSqft.trim() ? num(row.boxSqft) : null,
-          offer_rate: row.offerRate.trim() ? num(row.offerRate) : (row.rateSqft.trim() ? num(row.rateSqft) : unitPrice),
+          offer_rate: offerRate,
           pcs_per_box: row.pcsBox.trim() || null,
           quantity_unit: row.quantityUnit,
           price_basis: row.priceBasis || (row.quantityUnit === "Pieces" ? "piece" : "sqft"),
@@ -2039,7 +2028,7 @@ function SelectionPaper(doc: ReturnType<typeof useTilesDoc>) {
               {(row.finishVariants?.length || 0) >= 2 ? <TileFinishField row={row} onSelect={(id) => doc.selectRowFinish(row.key, id)} testID={`tiles-finish-${index}`} /> : null}
             </View>
             <View style={[selStyles.td, flex(5), { borderRightWidth: 0 }]}>
-              {row.quantityUnit === "Box" && row.priceBasis !== "box" ? <><Text style={selStyles.th}>Rate / Sq.Ft</Text><CellInput value={row.rateSqft} onChangeText={(t) => doc.updateRow(row.key, { rateSqft: t })} testID={`tiles-rate-sqft-${index}`} /></> : null}
+              {row.quantityUnit !== "Pieces" && row.priceBasis !== "box" ? <><Text style={selStyles.th}>Rate / Sq.Ft</Text><CellInput value={row.rateSqft} onChangeText={(t) => doc.updateRow(row.key, { rateSqft: t })} testID={`tiles-rate-sqft-${index}`} /></> : null}
               {row.quantityUnit === "Pieces" && row.catalogRate != null ? <Text style={selStyles.th}>Rate / Piece: {money(row.catalogRate)}</Text> : null}
               <Text style={selStyles.th}>Offer Rate</Text>
               <CellInput value={row.offerRate} onChangeText={(t) => doc.updateRow(row.key, { offerRate: t })} red bold testID={`tiles-rate-${index}`} />
@@ -2092,6 +2081,34 @@ const selStyles = StyleSheet.create({
 // Matches backend/pdf_tiles.py's _QUO_COLS, normalized here as proportions.
 const QUO_COLS = [10, 42, 20, 43, 27, 21, 23, 29, 22, 16, 31];
 const QUO_COL_TOTAL = QUO_COLS.reduce((total, width) => total + width, 0);
+
+function TileBoxCoverage({ row, onApply }: { row: TileRow; onApply: (patch: Partial<TileRow>) => void }) {
+  const [open, setOpen] = useState(false);
+  const [coverageText, setCoverageText] = useState("");
+  const triggerRef = useRef<View>(null);
+  const coverage = Number(coverageText);
+  const boxes = Number.isFinite(coverage) && coverage > 0 ? tileBoxesForArea(Number(row.totalBox), coverage) : 0;
+  const canApply = Number.isFinite(boxes) && boxes > 0;
+  return (
+    <>
+      <Pressable ref={triggerRef} accessibilityRole="button" onPress={() => { setCoverageText(""); setOpen(true); }} style={{ minHeight: 44, justifyContent: "center" }}>
+        <Text style={type.label}>Use boxes</Text>
+      </Pressable>
+      {open ? (
+        <Overlay open onClose={() => setOpen(false)} returnFocusRef={triggerRef} title="Enter box coverage"
+          subtitle={row.name} footer={<Button label="Apply box coverage" disabled={!canApply} onPress={() => {
+            onApply({ boxSqft: String(coverage), quantityUnit: "Box", totalBox: String(boxes) });
+            setOpen(false);
+          }} />}>
+          <TextField label="Verified square feet per box" keyboardType="decimal-pad" value={coverageText} onChangeText={setCoverageText} />
+          <Text style={type.caption}>{canApply
+            ? `${row.totalBox} sq. ft. requires ${boxes} ${boxes === 1 ? "box" : "boxes"}. The line total will update to the full box quantity.`
+            : "Enter the supplier’s confirmed coverage to round the billable area up to full boxes."}</Text>
+        </Overlay>
+      ) : null}
+    </>
+  );
+}
 
 function QuotationPaper(doc: ReturnType<typeof useTilesDoc>) {
   const [pickerRow, setPickerRow] = useState<string | null>(null);
@@ -2175,7 +2192,8 @@ function QuotationPaper(doc: ReturnType<typeof useTilesDoc>) {
               <CellInput value={row.offerRate} onChangeText={(t) => doc.updateRow(row.key, { offerRate: t })} bold testID={`tiles-offer-rate-${index}`} />
             </View>
             <View style={[quoStyles.td, flex(7)]}>
-              <Text style={quoStyles.rateBox} testID={`tiles-rate-box-${index}`}>{row.productId ? boxRateText(row) : ""}</Text>
+              {row.quantityUnit === "Sq. Ft." ? <TileBoxCoverage row={row} onApply={patch => doc.updateRow(row.key, patch)} /> :
+                <Text style={quoStyles.rateBox} testID={`tiles-rate-box-${index}`}>{row.productId ? boxRateText(row) : ""}</Text>}
               {row.quantityUnit === "Box" && num(row.boxSqft) > 0 ? <Text style={quoStyles.coverage}>{num(row.boxSqft)} sq.ft / box</Text> : null}
             </View>
             <View style={[quoStyles.td, flex(8)]}>
@@ -2406,7 +2424,7 @@ function MobileRowCard({
       </View>
 
       <View style={[mobileStyles.fieldStack, compact && mobileStyles.fieldGrid]}>
-        {fields.filter(f => !(f.key === "finish" && (docType === "tiles_selection" ? (row.finishVariants?.length || 0) < 2 : !row.finish)) && !(f.key === "rateSqft" && (row.quantityUnit === "Pieces" || row.priceBasis === "box")) && !(f.key === "pieceRate" && (row.quantityUnit !== "Pieces" || row.catalogRate == null)) && !(f.key === "rateBox" && (!row.productId || row.quantityUnit !== "Box"))).map((f) => (
+        {fields.filter(f => !(f.key === "finish" && (docType === "tiles_selection" ? (row.finishVariants?.length || 0) < 2 : !row.finish)) && !(f.key === "rateSqft" && (row.quantityUnit === "Pieces" || row.priceBasis === "box")) && !(f.key === "pieceRate" && (row.quantityUnit !== "Pieces" || row.catalogRate == null)) && !(f.key === "rateBox" && (!row.productId || row.quantityUnit === "Pieces"))).map((f) => (
           <View key={f.key} style={compact && !(isPhone && f.key === "area") ? { width: fieldColumns === 3 ? "32%" : "49%", minWidth: 0 } : mobileStyles.fieldFull}>
             {f.key === "size" ? (
               <View style={{ gap: spacing.sm }}>
@@ -2424,6 +2442,8 @@ function MobileRowCard({
               <View style={{ gap: spacing.sm }}><TileFinishField row={row} onSelect={(id) => doc.selectRowFinish(row.key, id)} testID={`mobile-tiles-finish-${index}`} mobile /></View>
             ) : f.key === "pieceRate" ? (
               <><Text style={type.label}>Rate / Piece</Text><Text style={type.body} testID={`mobile-piece-rate-${index}`}>{money(row.catalogRate || 0)}</Text></>
+            ) : f.key === "rateBox" && row.quantityUnit === "Sq. Ft." ? (
+              <TileBoxCoverage row={row} onApply={patch => doc.updateRow(row.key, patch)} />
             ) : f.key === "rateBox" ? (
               <>
                 <Text style={type.label}>{f.label}</Text>

@@ -24,6 +24,12 @@ def _compact(value: str) -> str:
     return re.sub(r"[^A-Z0-9]+", "", value.upper())
 
 
+def tile_internal_sku(brand: str, name: str, size: str, finish: str = "") -> str:
+    return "-".join(filter(None, [
+        _compact(brand), _compact(name)[:36] or "PRODUCT", _compact(size)[:16] or "SIZE", _compact(finish)[:24],
+    ]))
+
+
 class TileCatalog2026Adapter(BrandAdapter):
     """Parse a named supplier workbook without fabricating product details."""
 
@@ -104,10 +110,7 @@ class TileCatalog2026Adapter(BrandAdapter):
                 raw_box_pieces = str(row[box_pieces_column] or "").strip() if box_pieces_column is not None else ""
                 raw_box_sqft = str(row[box_sqft_column] or "").strip() if box_sqft_column is not None else ""
                 source_serial = str(row[serial_column] or "").strip() if serial_column is not None else ""
-                base_sku = "-".join(filter(None, [
-                    _compact(self.brand), _compact(name)[:36] or "PRODUCT", _compact(size)[:16] or "SIZE",
-                    _compact(finish)[:24],
-                ]))
+                base_sku = tile_internal_sku(self.brand, name, size, finish)
                 occurrence = sku_occurrences.get(base_sku, 0) + 1
                 sku_occurrences[base_sku] = occurrence
                 sku = base_sku if occurrence == 1 else f"{base_sku}-{occurrence}"

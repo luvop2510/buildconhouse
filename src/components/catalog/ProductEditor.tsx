@@ -18,9 +18,12 @@ import { api } from "@/src/api/client";
 import { useFloorAccess } from "@/src/hooks/use-floor-access";
 import { useAuth } from "@/src/state/auth";
 import { ProductImageManagerBody } from "@/src/components/catalog/ProductImageManager";
+import { editableTilePricingUnit, TilePricingUnitField } from "@/src/components/catalog/TilePricingUnitField";
 import { ProductImage } from "@/src/components/ProductImage";
 import { toast } from "@/src/components/Toast";
+import { useDeletionConfirmation } from "@/src/components/useDeletionConfirmation";
 import { Button, Dropdown, Sheet, TextField } from "@/src/components/ds";
+import { TILES_FLOOR_ID } from "@/src/constants/floors";
 import { colors, radius, spacing, type } from "@/src/theme/tokens";
 import { useBp } from "@/src/design/responsive";
 import { appendImageUpload } from "@/src/utils/appendImageUpload";
@@ -30,7 +33,7 @@ type LookupItem = { id: string; name: string };
 type EditableProduct = {
   id: string; name: string; sku: string; brand_id: string; category_id: string;
   family_name: string; finish: string; colour: string; variant_label: string;
-  description: string; mrp: number; price: number;
+  description: string; size: string; mrp: number; price: number | string; price_unit: string;
   dimension_image_urls: string[]; seat_cover_image_urls: string[];
   concealed_sku: string; concealed_name: string; concealed_price: number;
 };
@@ -40,7 +43,8 @@ function editableProduct(prod: Record<string, any>): EditableProduct {
     id: prod.id, name: prod.name || "", sku: prod.sku || "",
     brand_id: prod.brand_id || "", category_id: prod.category_id || "",
     variant_label: prod.variant_label || "", family_name: prod.family_name || "", finish: prod.finish || "", colour: prod.colour || "",
-    description: prod.description || "", mrp: Number(prod.mrp) || 0, price: Number(prod.price) || 0,
+    description: prod.description || "", size: prod.size || "", mrp: Number(prod.mrp) || 0, price: Number(prod.price) || 0,
+    price_unit: editableTilePricingUnit(prod.specs),
     dimension_image_urls: prod.dimension_image_urls || [],
     seat_cover_image_urls: prod.seat_cover_image_urls || [],
     concealed_sku: prod.concealed_part?.sku || prod.concealed_sku || "", concealed_name: prod.concealed_part?.name || "", concealed_price: Number(prod.concealed_part?.unit_price) || 0,
@@ -53,7 +57,7 @@ const TABS = ["General", "Pricing", "Media"] as const;
 type Tab = (typeof TABS)[number];
 
 export function ProductEditor({
-  productId, visible, onClose, onSaved, initialTab = "General",
+  productId, visible, onClose, onSaved, initialTab = "General", embeddedVariantSku, onDelete, deletesVariant, deleteError, deleteBlocked,
 }: {
   productId: string | null;
   visible: boolean;
@@ -62,9 +66,15 @@ export function ProductEditor({
    * and confirmed server responses. Price/media updates require confirmation. */
   onSaved?: (updated: Record<string, unknown>) => void;
   initialTab?: Tab;
+  embeddedVariantSku?: string;
+  onDelete?: () => Promise<boolean>;
+  deletesVariant?: boolean;
+  deleteError?: string;
+  deleteBlocked?: boolean;
 }) {
   const { isPhone } = useBp();
   const { selectedFloorId } = useFloorAccess();
+  const isTile = selectedFloorId === TILES_FLOOR_ID;
   const { staff } = useAuth();
   const actorId = staff?.id;
   const lifecycle = useRef<AbortController | null>(null);
@@ -83,7 +93,7 @@ export function ProductEditor({
       }
       pendingSave.current = null;
     };
-  }, [visible, productId, selectedFloorId, actorId]);
+  }, [visible, productId, embeddedVariantSku, selectedFloorId, actorId]);
   const [tab, setTab] = useState<Tab>(initialTab);
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -91,9 +101,16 @@ export function ProductEditor({
   const [categories, setCategories] = useState<LookupItem[]>([]);
   const [original, setOriginal] = useState<EditableProduct | null>(null);
   const [form, setForm] = useState<EditableProduct | null>(null);
+  const [includesEmbeddedVariants, setIncludesEmbeddedVariants] = useState(false);
+  const deleteSelectedVariant = deletesVariant && !includesEmbeddedVariants;
   const [uploadingKind, setUploadingKind] = useState<"dimension" | "seat_cover" | null>(null);
+  const productDeletion = useDeletionConfirmation(
+    JSON.stringify([visible, actorId, selectedFloorId, productId, embeddedVariantSku]),
+    "confirm-delete-edited-product", () => onDelete?.() ?? Promise.resolve(false),
+    !onDelete || saving || !!uploadingKind || !!deleteBlocked, deleteError,
+  );
 
-  useEffect(() => { if (visible) setTab(initialTab); }, [visible, initialTab]);
+  useEffect(() => { if (visible) setTab(embeddedVariantSku ? "Pricing" : initialTab); }, [visible, embeddedVariantSku, initialTab]);
 
   useEffect(() => {
     if (!visible || !productId) { setForm(null); setOriginal(null); return; }
@@ -109,7 +126,14 @@ export function ProductEditor({
           api.get<LookupItem[]>("/categories", { signal: controller.signal, floorId: selectedFloorId }),
         ]);
         if (controller.signal.aborted) return;
-        const editable = editableProduct(prod);
+        const variant = embeddedVariantSku
+          ? prod.variants?.find((entry: Record<string, unknown>) => entry.sku === embeddedVariantSku)
+          : null;
+        if (embeddedVariantSku && !variant) throw new Error("This variant is no longer available");
+        setIncludesEmbeddedVariants(isTile && !embeddedVariantSku && !!prod.variants?.some(
+          (entry: Record<string, unknown>) => entry.sku !== prod.sku && (!entry.id || entry.id === prod.id),
+        ));
+        const editable = editableProduct(variant ? { ...variant, id: productId } : prod);
         setOriginal(editable);
         setForm(editable);
         setBrands(b || []); setCategories(c || []);
@@ -119,13 +143,14 @@ export function ProductEditor({
         if (!controller.signal.aborted) setLoading(false);
       }
     })();
-  }, [visible, productId, selectedFloorId, actorId]);
+  }, [visible, productId, embeddedVariantSku, isTile, selectedFloorId, actorId]);
 
   const dirty = useMemo(() => {
     if (!original || !form) return {} as Record<string, unknown>;
     const out: Record<string, unknown> = {};
     (Object.keys(form) as (keyof EditableProduct)[]).forEach((k) => {
       if (k === "id") return;
+      if (k === "price" && String(form.price).trim() && Number(form.price) === Number(original.price)) return;
       if (JSON.stringify(form[k]) !== JSON.stringify(original[k])) out[k] = form[k];
     });
     if ("concealed_sku" in out || "concealed_name" in out || "concealed_price" in out) {
@@ -140,7 +165,16 @@ export function ProductEditor({
 
   const save = async () => {
     if (!visible || !productId || !form || !original || form.id !== productId
-        || !hasChanges || pendingSave.current || uploadingKind) return;
+        || !hasChanges || pendingSave.current || uploadingKind || productDeletion.deleting) return;
+    const body = { ...dirty };
+    if (isTile && ("price_unit" in body || "price" in body)) {
+      const rate = String(form.price).trim();
+      if (!/^(?:\d+(?:\.\d*)?|\.\d+)$/.test(rate) || !Number.isFinite(Number(rate))) {
+        toast.error("Enter a valid selling rate before saving the pricing unit.");
+        return;
+      }
+      body.price = Number(rate);
+    }
     const controller = lifecycle.current!;
     const submitted = form;
     const before = original;
@@ -154,9 +188,14 @@ export function ProductEditor({
     setOriginal(submitted);
     if (Object.keys(preview).length) onSaved?.({ id: productId, ...preview });
     try {
-      const updated = await api.patch<Record<string, unknown>>(`/products/${productId}`, dirty, { floorId: selectedFloorId });
+      const variantPath = embeddedVariantSku ? `/variants?sku=${encodeURIComponent(embeddedVariantSku)}` : "";
+      const updated = await api.patch<Record<string, unknown>>(
+        `/products/${encodeURIComponent(productId)}${variantPath}`, body, { floorId: selectedFloorId },
+      );
       if (controller.signal.aborted || pendingSave.current !== pending) return;
-      const accepted = editableProduct(updated);
+      if (embeddedVariantSku && updated.sku !== embeddedVariantSku) throw new Error("Could not confirm the selected variant was saved");
+      const accepted = editableProduct(embeddedVariantSku ? { ...updated, id: productId } : updated);
+      if ("price_unit" in body && accepted.price_unit !== body.price_unit) throw new Error("Could not confirm the pricing unit was saved");
       setOriginal(accepted);
       setForm(current => {
         if (!current) return current;
@@ -216,27 +255,28 @@ export function ProductEditor({
   };
 
   return (
+    <>
     <Sheet
       visible={visible}
-      onClose={onClose}
-      title="Edit product"
+      onClose={() => { if (!productDeletion.deleting) onClose(); }}
+      title={embeddedVariantSku ? "Edit product variant" : "Edit product"}
       subtitle={form?.name}
       variant="drawer"
       width={640}
       testID="product-editor"
       footer={tab !== "Media" ? (
         <>
-          <Button label="Cancel" variant="secondary" onPress={onClose} size="md" testID="product-editor-cancel" />
+          <Button label="Cancel" variant="secondary" disabled={productDeletion.deleting} onPress={onClose} size="md" testID="product-editor-cancel" />
           <View style={{ flex: 1 }} />
           <Button
             label={saving ? "Saving changes…" : hasChanges ? "Save changes" : "Saved"} onPress={save} loading={saving}
-            disabled={!hasChanges || saving || !!uploadingKind} size="md" testID="product-editor-save"
+            disabled={!hasChanges || saving || !!uploadingKind || productDeletion.deleting} size="md" testID="product-editor-save"
           />
         </>
       ) : undefined}
     >
       <View style={styles.tabs} accessibilityRole="tablist">
-        {TABS.map((t) => (
+        {(embeddedVariantSku ? ["Pricing"] as const : TABS).map((t) => (
           <Pressable
             key={t} onPress={() => setTab(t)}
             style={[styles.tab, tab === t && styles.tabActive]}
@@ -250,10 +290,12 @@ export function ProductEditor({
         ))}
       </View>
 
-      {loading || !form ? (
+      {loading ? (
         <View style={{ padding: spacing.xxl, alignItems: "center" }}>
           <ActivityIndicator color={colors.brand} />
         </View>
+      ) : !form ? (
+        <Text style={[type.body, { padding: spacing.lg }]}>Could not load this product.</Text>
       ) : tab === "Media" ? (
         <ScrollView contentContainerStyle={{ gap: spacing.lg, paddingBottom: spacing.xl }}>
             <View style={{ padding: spacing.lg, gap: spacing.md }} testID="diagram-media-editor">
@@ -312,6 +354,7 @@ export function ProductEditor({
                 />
               </View>
               <TextField label="Family" value={form.family_name} onChangeText={(v) => set("family_name", v)} testID="edit-family" />
+              {isTile ? <TextField label="Size" value={form.size} onChangeText={(v) => set("size", v)} testID="edit-size" /> : null}
               <View style={{ flexDirection: isPhone ? "column" : "row", gap: spacing.md }}>
                 <View style={{ flex: 1 }}>
                   <TextField label="Finish" value={form.finish} onChangeText={(v) => set("finish", v)} testID="edit-finish" />
@@ -335,14 +378,18 @@ export function ProductEditor({
             </>
           ) : (
             <>
-              <TextField
+              {isTile ? <TilePricingUnitField value={form.price_unit} onChange={unit => set("price_unit", unit)}
+                testID="edit-pricing-unit" disabled={saving || productDeletion.deleting} /> : null}
+              {!embeddedVariantSku ? <TextField
                 label="MRP (₹)" value={String(form.mrp)} keyboardType="decimal-pad" testID="edit-mrp"
                 onChangeText={(v) => set("mrp", Number(v.replace(/[^0-9.]/g, "")) || 0)}
-              />
+              /> : null}
               <TextField
-                label="Offer price (₹)" helper="Leave equal to MRP for no discount." value={String(form.price)}
+                label={isTile ? "Selling rate (₹)" : "Offer price (₹)"}
+                helper={isTile ? "Review the selling rate for the selected pricing unit." : "Leave equal to MRP for no discount."}
+                value={String(form.price)}
                 keyboardType="decimal-pad" testID="edit-price"
-                onChangeText={(v) => set("price", Number(v.replace(/[^0-9.]/g, "")) || 0)}
+                onChangeText={(v) => set("price", isTile ? v : Number(v.replace(/[^0-9.]/g, "")) || 0)}
               />
               <View style={styles.currencyRow}>
                 <Text style={type.label}>Currency</Text>
@@ -355,9 +402,19 @@ export function ProductEditor({
               </Text>
             </>
           )}
+          {onDelete && original ? <View style={{ alignItems: "flex-start", marginTop: spacing.lg }}>
+            <Button label={deleteSelectedVariant ? "Delete Variant" : "Delete Product"} variant="danger" icon="trash-2"
+              disabled={saving || !!uploadingKind || !!deleteBlocked || productDeletion.deleting}
+              onPress={() => productDeletion.prompt(undefined, includesEmbeddedVariants ? "Delete this product and its embedded variants?"
+                : deleteSelectedVariant ? "Delete this variant?" : "Delete this product?",
+                [original.name, original.sku, original.size, original.finish].filter(Boolean).join(" · "))}
+              testID="edit-delete-product" />
+          </View> : null}
         </ScrollView>
       )}
     </Sheet>
+    {productDeletion.dialog}
+    </>
   );
 }
 

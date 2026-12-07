@@ -28,9 +28,10 @@ import { tilePriceUnit, tileSourcePriceUnit } from "./tileQuantityUnit";
 
 const PAGE_SIZE = 24;
 
-type ProductHistory = {
+export type ProductHistory = {
   size: string | null; rate_sqft: number | null; rate_box: number | null;
   pcs_per_box: string | null; box_sqft: number | null;
+  price_basis?: string | null;
 };
 
 function tileSizes(product: Product): string[] {
@@ -149,6 +150,7 @@ export function TilesProductPicker({
         size: history.size ?? null, rate_sqft: history.rate_sqft ?? null,
         rate_box: history.rate_box ?? null, pcs_per_box: history.pcs_per_box ?? null,
         box_sqft: history.box_sqft ?? null,
+        price_basis: history.price_basis,
       } : undefined);
       onClose();
     } catch (error: any) {

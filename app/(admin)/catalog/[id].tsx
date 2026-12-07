@@ -38,6 +38,7 @@ import { api } from "@/src/api/client";
 import { useFloorAccess } from "@/src/hooks/use-floor-access";
 import { useAuth } from "@/src/state/auth";
 import { useActionAccess } from "@/src/hooks/use-permissions";
+import { TILES_FLOOR_ID } from "@/src/constants/floors";
 import { useBreakpoint } from "@/src/hooks/use-breakpoint";
 import { colors, money, PRODUCT_IMAGE_ASPECT_RATIO, radius, spacing, type } from "@/src/theme/tokens";
 import {
@@ -56,6 +57,7 @@ type Product = {
   finish_code?: string | null; colour?: string | null;
   image_quality?: string | null;
   compatible_ids?: string[];
+  variants?: { sku: string; id?: string | null }[];
   must_buy_concealed?: boolean;
   concealed_sku?: string | null;
   concealed_skus?: string[];
@@ -127,13 +129,19 @@ function ProductDetailWorkspace({ floorId }: { floorId: string }) {
   // Same threshold as backend's require_min_role("purchase") for the media
   // endpoints — keep in sync if that ever changes.
   const canManageImages = useActionAccess("catalog", "update", !!staff && ["owner", "admin", "manager", "accounts", "purchase"].includes(staff.role));
-  const canDeleteProduct = useActionAccess("catalog", "delete", !!staff && ["owner", "admin", "manager", "accounts", "purchase"].includes(staff.role)) && ["first-floor", "ground-floor"].includes(floorId);
+  const canEditTiles = useActionAccess("catalogue_products_edit", "update", false);
+  const canDeleteTiles = useActionAccess("catalogue_products_delete", "delete", false);
+  const canDeleteSanitary = useActionAccess("catalog", "delete", !!staff && ["owner", "admin", "manager", "accounts", "purchase"].includes(staff.role));
+  const isTile = floorId === TILES_FLOOR_ID;
+  const canEditProduct = canManageImages || isTile && canEditTiles;
+  const canDeleteProduct = isTile ? canDeleteTiles : floorId === "first-floor" && canDeleteSanitary;
   const deletingProduct = useRef(false);
   const [deletePending, setDeletePending] = useState(false);
   const [deleteError, setDeleteError] = useState("");
   const [editorTab, setEditorTab] = useState<"General" | "Pricing" | "Media">("General");
 
   const [p, setP] = useState<Product | null>(null);
+  const includesEmbeddedVariants = isTile && p?.variants?.some(variant => variant.sku !== p.sku && (!variant.id || variant.id === p.id));
   const deleteProduct = async (productId: string) => {
     if (!canDeleteProduct || p?.id !== productId || deletingProduct.current) return false;
     deletingProduct.current = true;
@@ -141,15 +149,19 @@ function ProductDetailWorkspace({ floorId }: { floorId: string }) {
     setDeleteError("");
     const request = loadRequestRef.current;
     try {
-      await api.delete(`/products/${encodeURIComponent(productId)}`, { floorId });
-      if (request === loadRequestRef.current) router.replace("/(admin)/catalog" as any);
+      const result = await api.delete<{ ok: boolean }>(`/products/${encodeURIComponent(productId)}`, { floorId });
+      if (result?.ok !== true) throw new Error("The server did not confirm the deletion. Try again.");
+      if (request === loadRequestRef.current) {
+        setShowImageManager(false);
+        router.replace("/(admin)/catalog" as any);
+      }
       return true;
     } catch (error: any) {
-      if (request === loadRequestRef.current) setDeleteError(typeof error?.detail === "string" ? error.detail : "Could not delete product. Please try again.");
+      if (request === loadRequestRef.current) setDeleteError(error?.detail || error?.message || "Could not delete product. Please try again.");
       return false;
     } finally {
       deletingProduct.current = false;
-      if (request === loadRequestRef.current) setDeletePending(false);
+      setDeletePending(false);
     }
   };
   const productDeletion = useDeletionConfirmation(p?.id, "confirm-delete-catalog-product", deleteProduct, false, deleteError);
@@ -822,18 +834,18 @@ function ProductDetailWorkspace({ floorId }: { floorId: string }) {
         <View style={{ flex: 1 }}>
           <Text style={type.caption} numberOfLines={1}>{brandName}{p.series ? ` · ${p.series}` : ""}</Text>
         </View>
-        {canManageImages ? (
+        {canEditProduct ? (
           <IconButton
             icon="edit-2" onPress={() => { setEditorTab("General"); setShowImageManager(true); }} size={36} tone="surface"
             accessibilityLabel="Edit product" testID="manage-images-btn"
           />
         ) : null}
-        {canDeleteProduct ? <IconButton icon="trash-2" onPress={() => productDeletion.prompt(p.id, `Delete ${p.name}?`, p.sku)} size={36} tone="surface" disabled={deletePending} accessibilityLabel="Delete product" testID="delete-catalog-product" /> : null}
+        {canDeleteProduct ? <IconButton icon="trash-2" onPress={() => productDeletion.prompt(p.id, `Delete ${p.name}${includesEmbeddedVariants ? " and its embedded variants" : ""}?`, p.sku)} size={36} tone="surface" disabled={deletePending} accessibilityLabel="Delete product" testID="delete-catalog-product" /> : null}
         <IconButton icon="share-2" onPress={shareProduct} size={36} tone="surface" accessibilityLabel="Share" testID="share-product-top" />
       </SafeAreaView>
 
       {deletePending ? <View accessibilityRole="progressbar" accessibilityLabel="Deleting product" accessibilityState={{ busy: true }} testID="delete-catalog-progress" style={{ flexDirection: "row", alignItems: "center", gap: spacing.sm, paddingHorizontal: spacing.lg, paddingVertical: spacing.sm }}><ActivityIndicator size="small" color={colors.brand} /><Text style={type.body}>Deleting product…</Text></View> : null}
-      {deleteError ? <View accessibilityRole="alert" style={{ flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: spacing.sm, paddingHorizontal: spacing.lg, paddingVertical: spacing.sm }}><Text style={type.body}>{deleteError}</Text><Button label="Try again" size="sm" variant="secondary" onPress={() => productDeletion.prompt(p.id, `Delete ${p.name}?`, p.sku)} testID="retry-delete-catalog-product" /></View> : null}
+      {deleteError ? <View accessibilityRole="alert" style={{ flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: spacing.sm, paddingHorizontal: spacing.lg, paddingVertical: spacing.sm }}><Text style={type.body}>{deleteError}</Text><Button label="Try again" size="sm" variant="secondary" onPress={() => productDeletion.prompt(p.id, `Delete ${p.name}${includesEmbeddedVariants ? " and its embedded variants" : ""}?`, p.sku)} testID="retry-delete-catalog-product" /></View> : null}
       {productDeletion.dialog}
 
       <ScrollView
@@ -920,6 +932,9 @@ function ProductDetailWorkspace({ floorId }: { floorId: string }) {
           initialTab={editorTab}
           onClose={() => setShowImageManager(false)}
           onSaved={(updated) => { setP((cur) => (cur?.id === updated.id ? ({ ...cur, ...updated } as Product) : cur)); }}
+          onDelete={isTile && canDeleteProduct ? () => deleteProduct(p.id) : undefined}
+          deletesVariant={siblings.some(sibling => sibling.id !== p.id)}
+          deleteError={deleteError}
         />
       ) : null}
     </View>

@@ -32,6 +32,32 @@ test('critical legacy branded square-foot tile keeps its price basis in picker a
   await expect(page.locator('[data-testid="tiles-total-0"], [data-testid="mobile-total-0"]')).toHaveValue('400');
 });
 
+test('square-foot tile uses billable area until verified box coverage is entered', async ({ page }) => {
+  await fixtures(page);
+  const product = { ...matt, id: 'direct-square-foot', sku: 'SQFT', name: 'Loose tile', price: 220, variants: [], specs: { price_unit: 'sqft' } };
+  await page.route('**/api/products?**', route => route.fulfill({ json: { items: [product], total: 1 } }));
+  await page.route('**/api/products/direct-square-foot/size-variants', route => route.fulfill({ json: { available_sizes: [product.size], product } }));
+  await page.goto('/tiles/quotation');
+  await page.getByRole('button', { name: 'Select a product', exact: true }).first().click();
+  await page.getByTestId('tiles-picker-card-direct-square-foot').click();
+  const unit = page.locator('[data-testid="tiles-quantity-unit-0"], [data-testid="mobile-quantity-unit-0"]');
+  const quantity = page.locator('[data-testid="tiles-total-box-0"], [data-testid="mobile-totalBox-0"]');
+  const total = page.locator('[data-testid="tiles-total-0"], [data-testid="mobile-total-0"]');
+  await expect(rate(page)).toHaveValue('220');
+  await expect(unit).toHaveText('Sq. Ft.');
+  await quantity.fill('12.5');
+  await expect(total).toHaveValue('2750');
+  await page.getByRole('button', { name: 'Use boxes' }).click();
+  const dialog = page.getByRole('dialog', { name: 'Enter box coverage' });
+  const apply = dialog.getByRole('button', { name: 'Apply box coverage' });
+  await expect(apply).toBeDisabled();
+  await dialog.getByLabel('Verified square feet per box').fill('4');
+  await apply.click();
+  await expect(unit).toHaveText('Box');
+  await expect(quantity).toHaveValue('4');
+  await expect(total).toHaveValue('3520');
+});
+
 test('critical imported piece price, optimistic finish and back navigation', async ({ page }) => {
   await fixtures(page);
   let release: () => void = () => {};
@@ -62,7 +88,7 @@ test('critical older selection corrects recorded piece unit without changing the
   await expect(rate(page)).toHaveValue('160');
 });
 
-test('critical saved quotation corrects a piece unit and preserves the offer', async ({ page }) => {
+test('critical saved quotation retains its recorded quantity unit and rate after a catalogue edit', async ({ page }) => {
   await fixtures(page);
   const product = { ...matt, id: 'piece220', sku: 'PIECE220', name: 'Piece tile', price: 220, mrp: 220, specs: { price_unit: 'per piece' } };
   await page.route('**/api/products/piece220/size-variants', route => route.fulfill({ json: { available_sizes: [product.size], product } }));
@@ -75,14 +101,12 @@ test('critical saved quotation corrects a piece unit and preserves the offer', a
   const offer = page.locator('[data-testid="tiles-offer-rate-0"], [data-testid="mobile-offerRate-0"]');
   const total = page.locator('[data-testid="tiles-total-0"], [data-testid="mobile-total-0"]');
   await expect(offer).toHaveValue('100');
-  await expect(total).toHaveValue('100');
-  await expect(page.locator('[data-testid="tiles-quantity-unit-0"], [data-testid="mobile-quantity-unit-0"]')).toHaveText('Piece');
-  await expect(page.locator('[data-testid="tiles-quantity-unit-1"], [data-testid="mobile-quantity-unit-1"]')).toHaveText('Piece');
+  await expect(total).toHaveValue('220');
+  await expect(page.locator('[data-testid="tiles-quantity-unit-0"], [data-testid="mobile-quantity-unit-0"]')).toHaveText('Box');
+  await expect(page.locator('[data-testid="tiles-quantity-unit-1"], [data-testid="mobile-quantity-unit-1"]')).toHaveText('Box');
   await expect(page.locator('[data-testid="tiles-quantity-unit-2"], [data-testid="mobile-quantity-unit-2"]')).toHaveText('Box');
   await expect(page.locator('[data-testid="tiles-total-2"], [data-testid="mobile-total-2"]')).toHaveValue('220');
-  await expect(page.locator('[data-testid="tiles-quantity-unit-3"], [data-testid="mobile-quantity-unit-3"]')).toHaveText('Piece');
-  await expect(page.getByTestId('mobile-rateSqft-0')).toHaveCount(0);
-  if (test.info().project.name === 'phone') await expect(page.getByTestId('mobile-piece-rate-0')).toContainText('220');
+  await expect(page.locator('[data-testid="tiles-quantity-unit-3"], [data-testid="mobile-quantity-unit-3"]')).toHaveText('Box');
 });
 
 test('critical saved box rate and transportation stay in sync with the quotation export', async ({ page }) => {

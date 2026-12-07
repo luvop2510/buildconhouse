@@ -4,6 +4,7 @@ import { View } from "react-native";
 import { type CatalogueOptions, catalogueApi } from "@/src/api/catalogueManagement";
 import { Text } from "@/src/components/AppText";
 import { Dropdown } from "@/src/components/ds";
+import { TilePricingUnitField } from "@/src/components/catalog/TilePricingUnitField";
 import { Alert, Button, Card, TextField } from "@/src/components/ui";
 import { TILES_FLOOR_ID } from "@/src/constants/floors";
 import { spacing, type } from "@/src/theme/tokens";
@@ -24,7 +25,6 @@ const PRODUCT_FIELDS = [
   { key: "finish", label: "Finish (optional)" },
   { key: "size", label: "Size (optional)" },
 ] as const;
-const TILE_UNITS = [{ id: "piece", label: "Per piece" }, { id: "box", label: "Per box" }, { id: "sqft", label: "Per square foot" }];
 const TILE_FIELDS = [
   { key: "pcs_per_box", label: "Pieces per box", numeric: true },
   { key: "sqft_per_box", label: "Square feet per box", numeric: true },
@@ -83,9 +83,11 @@ export function CatalogueManualForms({ options, floorId, request, refresh, signa
         setError("Enter an article number, a category and valid prices."); return;
       }
       if (tile && (!fields.size?.trim() || !unit)) { setError("Enter a tile size and choose a price unit."); return; }
+      const hasPieces = Boolean(fields.pcs_per_box?.trim());
+      const hasCoverage = Boolean(fields.sqft_per_box?.trim());
       if (tile && (
-        (unit !== "piece" || fields.pcs_per_box?.trim()) && (!pieces || !Number.isInteger(pieces)) ||
-        (unit === "sqft" || fields.sqft_per_box?.trim()) && !area ||
+        (unit === "box" || hasPieces || unit === "sqft" && hasCoverage) && (!pieces || !Number.isInteger(pieces)) ||
+        (hasCoverage || unit === "sqft" && hasPieces) && !area ||
         fields.rate_per_sqft?.trim() && rate === undefined
       )) {
         setError("Enter valid box measurements for the selected price unit."); return;
@@ -131,8 +133,8 @@ export function CatalogueManualForms({ options, floorId, request, refresh, signa
       {action === "product" ? <>
         <Dropdown label={category?.name || "Choose a category"} testID="catalogue-manual-category"
           items={categories.map(category => ({ label: category.name, disabled: busy || !brandId, onPress: () => setCategoryId(category.id) }))} />
-        {floorId === TILES_FLOOR_ID ? <Dropdown label={TILE_UNITS.find(unit => unit.id === fields.price_unit)?.label || "Choose a price unit"}
-          testID="catalogue-tile-price-unit" items={TILE_UNITS.map(unit => ({ label: unit.label, disabled: busy, onPress: () => set("price_unit", unit.id) }))} /> : null}
+        {floorId === TILES_FLOOR_ID ? <TilePricingUnitField value={fields.price_unit || ""}
+          testID="catalogue-tile-price-unit" disabled={busy} onChange={unit => set("price_unit", unit)} /> : null}
         {[...PRODUCT_FIELDS, ...(floorId === TILES_FLOOR_ID ? TILE_FIELDS : [])].map(field =>
           <TextField key={field.key} label={field.key === "size" && floorId === TILES_FLOOR_ID ? "Size" : field.label} value={fields[field.key] || ""} editable={!busy}
             autoCapitalize={field.key === "sku" ? "none" : undefined} maxLength={200}
