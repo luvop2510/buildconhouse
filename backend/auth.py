@@ -257,8 +257,8 @@ async def authorize_staff_request(user: UserPublic, request: Request | None) -> 
     if path == "/api/catalog/management" or path.startswith("/api/catalog/management/"):
         # Each operation re-reads the actor's department-specific Catalogue Management grants.
         return user
-    if (request.method == "DELETE" and floor_for_write(user) == "ground-floor"
-            and re.fullmatch(r"/api/products/[^/]+(?:/variants)?", path)):
+    if (request.method == "DELETE" and re.fullmatch(r"/api/products/[^/]+(?:/variants)?", path)
+            and floor_for_write(user) == "ground-floor"):
         # The delete route checks the current dedicated Tiles grant for this floor.
         return user
     if not profile_allows_request(user.access_profile, request.method, path):

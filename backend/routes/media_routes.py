@@ -13,7 +13,7 @@ from uuid import NAMESPACE_URL, uuid5
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
 from pydantic import ValidationError
 
-from auth import floor_inherit, floor_query, get_current_user, require_min_role
+from auth import floor_for_write, floor_inherit, floor_query, get_current_user, require_min_role
 from db import db
 from models import MediaRole, Product, ProductCreate, ProductMedia, UserPublic
 from services import catalog_service, media_service
@@ -132,9 +132,10 @@ async def create_custom_product_with_media(
 @router.post("/products/catalog-custom-with-media", response_model=Product)
 async def create_catalog_custom_product_with_media(
     product: str = Form(...), file: UploadFile = File(...),
-    user: UserPublic = Depends(require_min_role("purchase")),
+    user: UserPublic = Depends(get_current_user),
 ):
-    from routes.catalog_routes import CatalogCustomProductInput, _catalog_custom_body
+    from routes.catalog_routes import CatalogCustomProductInput, _catalog_custom_body, _require_product_write
+    await _require_product_write(user, floor_for_write(user), "catalogue_products_add")
     try:
         catalog_body = CatalogCustomProductInput.model_validate_json(product)
     except ValidationError:

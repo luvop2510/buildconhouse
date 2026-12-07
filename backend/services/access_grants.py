@@ -235,7 +235,7 @@ def granted_floor_ids(grants, *, user_id: str, path: str, action: str, resource:
         # another floor, including when the stored grant is organization-wide.
         resources = (resource,) if resource else resource_candidates_for_api_path(path, floor)
         if floor == "ground-floor" and not resource:
-            if method == "POST" and path in {"/api/products", "/api/products/catalog-custom"}:
+            if method == "POST" and path in {"/api/products", "/api/products/catalog-custom", "/api/products/catalog-custom-with-media"}:
                 resources = (*resources, "catalogue_products_add")
             elif method == "PATCH" and fullmatch(r"/api/products/[^/]+(?:/variants)?", path):
                 resources = (*resources, "catalogue_products_edit")
