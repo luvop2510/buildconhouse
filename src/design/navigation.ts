@@ -21,6 +21,7 @@ export const KITCHEN_OWNER_ONLY = process.env.EXPO_PUBLIC_KITCHEN_OWNER_ONLY ===
 export const PRIMARY: NavItem[] = [
   { href: "/(admin)/dashboard", label: "Today", icon: "sunrise", match: "dashboard" },
   { href: "/(admin)/kitchen", label: "Kitchen dashboard", icon: "grid", match: "kitchen-dashboard", floors: [KITCHEN_FLOOR_ID] },
+  { href: "/(admin)/kitchen/follow-ups", label: "Follow-ups", icon: "calendar", match: "kitchen-follow-ups", floors: [KITCHEN_FLOOR_ID] },
   ...KITCHEN_VISIBLE_PAGES.map(page => ({
     href: `/(admin)/kitchen/stages/${page.stage}`, label: page.label, icon: page.icon,
     match: `kitchen-${page.stage}`, floors: [KITCHEN_FLOOR_ID],

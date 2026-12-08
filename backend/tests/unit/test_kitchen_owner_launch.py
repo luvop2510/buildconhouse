@@ -1,4 +1,6 @@
 """The launch switch denies direct API access without changing staff grants."""
+import re
+
 import pytest
 from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
@@ -18,13 +20,11 @@ async def test_owner_launch_denies_every_kitchen_endpoint(monkeypatch, role):
         id="launch-test", full_name="Launch test", role=role, floor_ids=["second-floor"],
         active_floor_id="second-floor")
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
-        for route in router.routes:
-            path = route.path
-            for parameter in route.param_convertors:
-                path = path.replace("{" + parameter + "}", "launch-test")
-            for method in route.methods:
-                response = await client.request(method, path)
-                assert response.status_code == 403, (method, route.path, response.status_code)
+        for template, operations in app.openapi()["paths"].items():
+            path = re.sub(r"{[^}]+}", "launch-test", template)
+            for method in operations:
+                response = await client.request(method.upper(), path)
+                assert response.status_code == 403, (method, template, response.status_code)
                 assert response.json()["detail"] == "Kitchen is currently available to the owner only"
 
 

@@ -68,7 +68,7 @@ test('Each Kitchen section records numbered follow-ups with explicit dates and r
   expect((await current.json()).stage).toBe('lead');
   await page.getByTestId('kitchen-project-actions').click();
   await page.getByRole('menuitem', { name: 'History', exact: true }).click();
-  await expect(page.getByTestId('kitchen-history-sheet')).toContainText('Follow-Up history');
+  await expect(page.getByTestId('kitchen-history-sheet')).toContainText('Conversation & stage history');
   await expect(page.getByTestId('kitchen-history-sheet')).toContainText('Second lead contact');
   await page.screenshot({ path: info.outputPath('kitchen-followup-history.png'), fullPage: true });
   await health.assertHealthy();

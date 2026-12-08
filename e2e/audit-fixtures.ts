@@ -40,3 +40,13 @@ export async function mockSession(page: Page, path: string, failures = true, opt
     return route.fulfill({json:body});
   });
 }
+
+export function kitchenCRMReadFixture(path: string) {
+  const interests = { Hot: 0, Warm: 0, Cold: 0, Final: 0, Unrated: 0 };
+  const counts = { today: 0, overdue: 0, upcoming: 0, no_date: 0, completed: 0, all: 0 };
+  if (path.endsWith('/crm/overview')) return { pipelines: { lead: interests, visit: interests }, recent: [] };
+  if (path.endsWith('/crm/reminders/pending')) return { pending: 0 };
+  if (path.endsWith('/crm/reminders/summary')) return { pending: 0, counts, attention: [], recent: [] };
+  if (path.endsWith('/crm/projects')) return { rows: [], total: 0, page: 1, limit: 25, cities: [], interiors: [] };
+  return undefined;
+}

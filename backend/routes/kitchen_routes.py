@@ -19,8 +19,11 @@ from auth import get_current_user, floor_for_write
 from db import db
 from models import UserPublic
 from media_storage.base import StorageError, StorageProviderError
-from models_kitchen import ConfigurePolicy, CreateProject, ProjectCommand, Stage, date_only, CommandKey
+from models_kitchen import ConfigurePolicy, CreateProject, ProjectCommand, Stage, date_only, CommandKey, InterestStatus
 from services.kitchen_projects import KitchenProjectService
+from services.kitchen_crm import KitchenCrm
+from services.kitchen_reminders import ReminderTab
+from routes.kitchen_reminder_routes import router as kitchen_reminders_router
 from services.kitchen_export import KitchenWorkbookExport, XLSX_MEDIA_TYPE
 from services.analytics import cache
 from services.kitchen_file_transfers import KitchenFileTransfers, TransferStart, TransferChunk, TransferFinish
@@ -35,6 +38,7 @@ async def require_kitchen_launch_access(user: UserPublic = Depends(get_current_u
 
 router = APIRouter(prefix="/kitchen-projects", tags=["kitchen-projects"],
                    dependencies=[Depends(require_kitchen_launch_access)])
+router.include_router(kitchen_reminders_router)
 _pdf_jobs = {}
 
 
@@ -121,6 +125,40 @@ async def list_projects(response: Response, search: str = Query("", max_length=2
 async def dashboard(response: Response, user: UserPublic = Depends(get_current_user)):
     response.headers["Cache-Control"] = "no-store"
     return await KitchenProjectService(db).dashboard(user)
+
+
+@router.get("/crm/overview")
+async def crm_overview(response: Response, user: UserPublic = Depends(get_current_user)):
+    response.headers["Cache-Control"] = "no-store"
+    return await KitchenCrm(db).overview(user)
+
+
+@router.get("/crm/projects")
+async def crm_projects(response: Response, stage: Stage | None = None, lost: bool | None = None,
+                       search: str = Query("", max_length=250), city: str | None = Query(None, max_length=250),
+                       interior: str | None = Query(None, max_length=128), interest: InterestStatus | None = None,
+                       date_from: str | None = None, date_to: str | None = None,
+                       direction: Literal["asc", "desc"] = "asc",
+                       duplicate_review: Literal["pending"] | None = None, stages_to_confirm: bool = False,
+                       followup: ReminderTab | None = None, page: int = Query(1, ge=1, le=100000),
+                       limit: int = Query(25, ge=1, le=100), user: UserPublic = Depends(get_current_user)):
+    try:
+        date_only(date_from)
+        date_only(date_to)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+    if date_from and date_to and date_from > date_to:
+        raise HTTPException(422, "Date range start must not follow its end")
+    response.headers["Cache-Control"] = "no-store"
+    return await KitchenCrm(db).list(user, stage=stage, lost_only=lost, search=search, city=city,
+        interior=interior, interest=interest, date_from=date_from, date_to=date_to, direction=direction,
+        page=page, limit=limit, followup=followup, duplicate_review=duplicate_review, stages_to_confirm=stages_to_confirm)
+
+
+@router.get("/crm/projects/{project_id}")
+async def crm_project(project_id: str, response: Response, user: UserPublic = Depends(get_current_user)):
+    response.headers["Cache-Control"] = "no-store"
+    return await KitchenCrm(db).detail(user, project_id)
 
 
 @router.get("/export")

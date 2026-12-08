@@ -89,6 +89,7 @@ export function useModuleAccess() {
   const { selectedFloorId } = useFloorAccess(!!staff);
   return useCallback(
     (moduleKey: string) => {
+      if (moduleKey === "kitchen-follow-ups") moduleKey = "kitchen-projects";
       const kitchenStage = moduleKey.startsWith("kitchen-") && !["kitchen-projects", "kitchen-dashboard", "kitchen-lost"].includes(moduleKey);
       if (moduleKey === "dashboard" && staff) return true;
       if (moduleKey === "sales-data" || moduleKey === "sanitary-sales") return staff?.role === "owner";
