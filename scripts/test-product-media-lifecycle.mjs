@@ -24,7 +24,7 @@ function fixture() {
   const module = { exports: {} };
   vm.runInNewContext(ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX } }).outputText, {
     module, exports: module.exports, AbortController, FormData,
-    require: name => name === 'react' ? react : name === 'react-native' ? { StyleSheet: { create: value => value, hairlineWidth: 1 } } :
+    require: name => name === 'react' ? react : name === 'react-native' ? { Platform: { OS: 'ios' }, StyleSheet: { create: value => value, hairlineWidth: 1 } } :
       name === 'expo-image-picker' ? { launchImageLibraryAsync: () => { const pending = deferred(); picks.push(pending); return pending.promise; } } :
       name.endsWith('/client') ? { api } : name.endsWith('/appendImageUpload') ? { appendImageUpload: async () => {} } :
       name.endsWith('/responsive') ? { useBp: () => ({ isPhone: true }) } : name.endsWith('/Toast') ? { toast: { success: () => {}, error: () => {} } } :

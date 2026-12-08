@@ -13,7 +13,7 @@ export async function appendImageUpload(form: FormData, image: UploadImage): Pro
     // blocked by production connect-src; use the bytes already selected locally.
     const blob = image.file || await uriToBlob(image.uri);
     if (blob.size > 20 * 1024 * 1024) throw new Error("Choose a product photo smaller than 20 MB.");
-    const prepared = await prepareWebPhoto(blob.type ? blob : new Blob([blob], { type: mime }));
+    const prepared = await prepareWebPhoto(blob);
     form.append("file", prepared, prepared.type === mime ? name : `product-photo.${prepared.type.split("/")[1]}`);
   } else {
     form.append("file", { uri: image.uri, name, type: mime } as unknown as Blob);

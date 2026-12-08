@@ -10,9 +10,10 @@
 // "Replace" reuses the exact same pick+preview flow, just tagged with the
 // media id being swapped so the backend keeps its role/primary/position.
 import Feather from "@expo/vector-icons/Feather";
+import * as DocumentPicker from "expo-document-picker";
 import * as ImagePicker from "expo-image-picker";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { ActivityIndicator, Pressable, StyleSheet, View } from "react-native";
+import { ActivityIndicator, Platform, Pressable, StyleSheet, View } from "react-native";
 import { Text } from "@/src/components/AppText";
 
 import { api } from "@/src/api/client";
@@ -78,19 +79,37 @@ export function ProductImageManagerBody({
     return () => controller.abort();
   }, [load]);
 
+  useEffect(() => {
+    if (Platform.OS !== "web" || !pending?.file) return;
+    return () => URL.revokeObjectURL(pending.uri);
+  }, [pending]);
+
   const pick = async (replaceId?: string) => {
     const controller = lifecycle.current;
     try {
-    // Image-only selection uses the system picker without broad library access.
-    const result = await ImagePicker.launchImageLibraryAsync({
-      // Preserve the original pixels for the backend's quality assessment and
-      // the full-size catalog/PDF views. ProductImage uses a contain fit, so
-      // a forced 16:10 crop is neither necessary nor desirable here.
-      mediaTypes: ["images"], quality: 1, allowsEditing: false,
-    });
-    if (controller?.signal.aborted || result.canceled || !result.assets?.[0]) return;
-    const asset = result.assets[0];
-    setPending({ uri: asset.uri, mimeType: asset.mimeType || "image/jpeg", file: asset.file, fileName: asset.fileName, fileSize: asset.fileSize, replaceId });
+      if (Platform.OS === "web") {
+        // The browser image picker rejects generic MIME types before it can
+        // decode the file. Send the original File through our image preparation.
+        const result = await DocumentPicker.getDocumentAsync({
+          type: ["image/*", ".jpg", ".jpeg", ".png", ".webp", ".gif"],
+          base64: false,
+        });
+        const asset = result.assets?.[0];
+        if (!asset) return;
+        if (controller?.signal.aborted) {
+          URL.revokeObjectURL(asset.uri);
+          return;
+        }
+        setPending({ uri: asset.uri, mimeType: asset.mimeType || "", file: asset.file, fileName: asset.name, fileSize: asset.size, replaceId });
+        return;
+      }
+      // Preserve the original pixels for catalog and PDF use.
+      const result = await ImagePicker.launchImageLibraryAsync({
+        mediaTypes: ["images"], quality: 1, allowsEditing: false,
+      });
+      if (controller?.signal.aborted || result.canceled || !result.assets?.[0]) return;
+      const asset = result.assets[0];
+      setPending({ uri: asset.uri, mimeType: asset.mimeType || "image/jpeg", fileName: asset.fileName, fileSize: asset.fileSize, replaceId });
     } catch (error: any) {
       if (!controller?.signal.aborted) toast.error(error?.message || "Could not choose the product photo");
     }
