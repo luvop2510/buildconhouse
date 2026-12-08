@@ -22,7 +22,9 @@ const cleanEnv = {
   PATH: process.env.PATH, HOME: process.env.HOME, TMPDIR: temp,
   PYTHON_DOTENV_DISABLED: '1', PYTHONDONTWRITEBYTECODE: '1', EXPO_NO_DOTENV: '1',
   MONGO_URL: 'mongodb://127.0.0.1:1', DB_NAME: 'forge_kitchen_acceptance_unused',
-  JWT_SECRET: 'kitchen-acceptance-not-a-real-secret-32chars', JWT_ALGORITHM: 'HS256', JWT_EXP_MINUTES: pilot ? '480' : '60',
+  // The sequential release matrix takes over an hour on GitHub. This session
+  // is disposable, loopback-only, and torn down with the test API.
+  JWT_SECRET: 'kitchen-acceptance-not-a-real-secret-32chars', JWT_ALGORITHM: 'HS256', JWT_EXP_MINUTES: pilot ? '480' : '180',
   MEDIA_STORAGE_DRIVER: 'supabase', SUPABASE_URL: 'https://kitchen-placeholder.supabase.co',
   SUPABASE_SERVICE_ROLE_KEY: 'kitchen-not-real', SUPABASE_ANON_KEY: 'kitchen-not-real',
   SUPABASE_PUBLIC_BUCKET: 'forge-products', SUPABASE_PRIVATE_BUCKET: 'forge-private',

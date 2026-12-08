@@ -9,13 +9,14 @@ import { NavigationLink } from "@/src/design/NavigationLink";
 import { Overlay } from "@/src/design/Overlay";
 import { useActionAccess, useModuleAccess } from "@/src/hooks/use-permissions";
 import { kitchenCRMOverviewApi, useKitchenCRMRevision, type KitchenCRMOverview, type KitchenInterestCounts } from "@/src/api/kitchenCRMOverview";
-import { kitchenProjectsApi, type KitchenProject } from "@/src/api/kitchenProjects";
-import { kitchenRemindersApi, useKitchenReminderRevision, type KitchenReminder } from "@/src/api/kitchenReminders";
+import { STAGE_LABELS, kitchenProjectsApi, type KitchenProject } from "@/src/api/kitchenProjects";
+import { kitchenRemindersApi, reminderScheduleLabel, useKitchenReminderRevision, type KitchenReminder } from "@/src/api/kitchenReminders";
 import { KitchenFloor, KitchenPage, ErrorNotice, useKitchenSubmission } from "./shared";
 import { KitchenCustomerSearch } from "./KitchenCustomerSearch";
 import { KitchenButton as Button, kitchenColors as colors, kitchenType as type } from "./KitchenPrimitives";
 import { KITCHEN_INTEREST_COLORS, KITCHEN_INTERESTS } from "./KitchenInterestSelect";
 import { KitchenCRMProjectDrawer } from "./KitchenCRMProjectDrawer";
+import { KitchenContactButtons } from "./KitchenContactButtons";
 import { kitchenActivityTime } from "./KitchenCRMProjectHistory";
 
 type Icon = ComponentProps<typeof Feather>["name"];
@@ -185,25 +186,37 @@ function Pipeline({ stage, values }: { stage: "lead" | "visit"; values?: Kitchen
 }
 
 function LinkLabel({ href, label }: { href: string; label: string }) {
-  return <NavigationLink href={href as any} style={{ minHeight: 44, flexDirection: "row", alignItems: "center", gap: 6 }}>
+  return <NavigationLink href={href as any} accessibilityLabel={label} style={{ minHeight: 44, flexDirection: "row", alignItems: "center", gap: 6 }}>
     <Text style={[type.captionStrong, { color: colors.brand }]}>{label}</Text><Feather accessible={false} name="arrow-right" size={15} color={colors.brand} />
   </NavigationLink>;
 }
 
 function AttentionRow({ entry, onPress }: { entry: KitchenReminder; onPress: () => void }) {
+  const [contactError, setContactError] = useState("");
   const overdue = entry.category === "overdue";
-  const initials = (entry.customer_name || "Customer").trim().split(/\s+/).slice(0, 2).map(part => part[0]).join("").toUpperCase();
-  return <Pressable accessibilityRole="button" onPress={onPress} testID={`kitchen-attention-${entry.id}`}
-    style={({ hovered, pressed }) => ({ minHeight: 58, flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 8, borderTopWidth: 1, borderColor: colors.divider, paddingVertical: 8, backgroundColor: hovered || pressed ? colors.brandTint : "transparent" })}>
-    <View accessible={false} style={{ width: 32, height: 32, borderRadius: 16, backgroundColor: "#EBE4F5", alignItems: "center", justifyContent: "center" }}>
-      <Text style={[type.captionStrong, { color: "#513C73" }]}>{initials}</Text>
+  const customer = entry.customer_name || "Customer";
+  const initials = customer.trim().split(/\s+/).slice(0, 2).map(part => part[0]).join("").toUpperCase();
+  return <View testID={`kitchen-attention-${entry.id}`} style={{ borderTopWidth: 1, borderColor: colors.divider, paddingVertical: 8, gap: 7 }}>
+    <Pressable accessibilityRole="button" accessibilityLabel={`Open project details for ${customer}`} onPress={onPress}
+      style={({ hovered, pressed }) => ({ minHeight: 48, flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 8, borderRadius: 6, backgroundColor: hovered || pressed ? colors.brandTint : "transparent" })}>
+      <View accessible={false} style={{ width: 32, height: 32, borderRadius: 16, backgroundColor: "#EBE4F5", alignItems: "center", justifyContent: "center" }}>
+        <Text style={[type.captionStrong, { color: "#513C73" }]}>{initials}</Text>
+      </View>
+      <View style={{ flex: 1, minWidth: 98 }}>
+        <Text style={type.bodyStrong}>{entry.next_action || "Follow-up"}</Text>
+        <Text style={type.caption}>{customer} · {STAGE_LABELS[entry.stage]} · Follow-up</Text>
+      </View>
+      <Text style={[type.captionStrong, { borderRadius: 6, paddingHorizontal: 7, paddingVertical: 3, backgroundColor: overdue ? "#FEE2E2" : "#FEF3C7", color: overdue ? "#991B1B" : "#92400E" }]}>
+        {reminderScheduleLabel(entry)} · {overdue ? "Overdue" : "Due today"}
+      </Text>
+      <Feather name="chevron-right" accessible={false} size={16} color={colors.onSurfaceMuted} />
+    </Pressable>
+    <View style={{ paddingStart: 40, gap: 6 }}>
+      {entry.notes ? <Text style={type.bodySm}>{entry.notes}</Text> : null}
+      <KitchenContactButtons phone={entry.customer_phone} onError={setContactError} />
+      {contactError ? <Text accessibilityRole="alert" style={type.caption}>{contactError}</Text> : null}
     </View>
-    <View style={{ flex: 1, minWidth: 98 }}><Text style={type.bodyStrong}>{entry.customer_name || "Customer"}</Text><Text style={type.bodySm}>{entry.next_action}</Text></View>
-    <Text style={[type.captionStrong, { borderRadius: 6, paddingHorizontal: 7, paddingVertical: 3, backgroundColor: overdue ? "#FEE2E2" : "#FEF3C7", color: overdue ? "#991B1B" : "#92400E" }]}>
-      {kitchenActivityTime(entry.due_at, true)} · {overdue ? "Overdue" : "Due today"}
-    </Text>
-    <Feather name="chevron-right" accessible={false} size={16} color={colors.onSurfaceMuted} />
-  </Pressable>;
+  </View>;
 }
 
 function RecentRow({ entry, onPress }: { entry: Recent; onPress: () => void }) {

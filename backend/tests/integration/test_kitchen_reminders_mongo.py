@@ -113,6 +113,9 @@ async def test_project_followup_tabs_count_distinct_projects_with_the_same_custo
         assert first["id"] != second["id"]
         api = env["api"]
         owner = headers(env)
+        overview = await api.get("/api/kitchen-projects/crm/overview", headers=owner)
+        assert overview.status_code == 200, overview.text
+        assert overview.json()["stages_to_confirm"] == 0
         changed = await command(env, first, "set_interest", {"status": "Hot"})
         assert changed.status_code == 200, changed.text
         await env["db"].kitchen_projects.update_one({"id": second["id"]}, {"$set": {"stage_confirmation_required": True}})

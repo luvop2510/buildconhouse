@@ -404,4 +404,4 @@ class KitchenCrm:
             # Only persisted import evidence can establish historical workbook totals.
             return {"pipelines": pipelines, "allowed_stages": access.allowed_stages(user),
                 "recent": recent, "import_summary": None,
-                "stages_to_confirm": result["confirmation"][0]["count"] if result["confirmation"] else None}
+                "stages_to_confirm": result["confirmation"][0]["count"] if result["confirmation"] else 0}
