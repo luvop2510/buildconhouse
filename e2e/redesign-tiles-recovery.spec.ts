@@ -75,6 +75,10 @@ for (const kind of ['selection', 'quotation']) test(`critical Ground ${kind} reu
   await page.route('**/api/quotations/created-walkin-document', route=>route.fulfill({json:{updated_at:'2026-10-29T00:00:01Z'}}));
   await page.goto(`/tiles/${kind}`);
   const input=page.locator('[data-testid="tiles-customer-name"], [data-testid="mobile-customer-name"]');
+  const picker = page.getByTestId('tiles-existing-customer');
+  await expect(input).toHaveAttribute('placeholder', 'Name');
+  await expect(input).toHaveCSS('text-align', 'center');
+  expect((await picker.boundingBox())!.x).toBeLessThan((await input.boundingBox())!.x);
   await input.fill('Walkin');
   await expect(page.getByTestId('tiles-customer-option-exact-walkin')).toContainText('12 Exact Walk-in Road');
   await page.getByTestId('tiles-customer-option-exact-walkin').click();

@@ -163,6 +163,7 @@ test('critical saved box rate and transportation stay in sync with the quotation
   const note = page.getByTestId('tiles-transportation-note');
   const grandTotal = page.getByText(/₹\s*8,100/).last();
   await expect(boxRate).toContainText(/₹\s*1,920/);
+  await expect(page.getByText("16 sq.ft / box", { exact: true })).toHaveCount(0);
   await expect(transportation).toHaveValue('100');
   await expect(grandTotal).toBeVisible();
   expect((await boxRate.boundingBox())!.y).toBeLessThan((await transportation.boundingBox())!.y);

@@ -253,3 +253,40 @@ test('critical product gallery editor uploads a chosen photo, preserves failed p
   await expect(editor.getByTestId('media-tile-gallery-media')).toBeVisible();
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1)).toBe(true);
 });
+
+test('critical Tiles photo replacement accepts an image with a generic file type', async ({ page }) => {
+  const productId = 'gallery-tile';
+  const oldPhoto = { id: 'old-photo', public_url: photoUrl, source_type: 'supplier', role: 'hero', is_primary: true, sort_order: 0, quality: 'good' };
+  const newPhoto = { ...oldPhoto, id: 'new-photo' };
+  const product = {
+    id: productId, sku: 'TILE-1', name: 'Gallery fixture tile', brand_id: 'tile-brand', category_id: 'tiles',
+    floor_id: 'ground-floor', price: 130, mrp: 130, images: [photoUrl], variants: [], stock: 1, tags: [],
+  };
+  let photo = oldPhoto;
+  await mockSession(page, `/catalog/${productId}`, false, { floorId: 'ground-floor' });
+  await page.route('**/api/products/**', route => route.fulfill({ json: { items: [], total: 0 } }));
+  await page.route(`**/api/products/${productId}`, route => route.fulfill({ json: product }));
+  await page.route('**/api/brands**', route => route.fulfill({ json: [{ id: 'tile-brand', name: 'Tile brand' }] }));
+  await page.route('**/api/categories**', route => route.fulfill({ json: [{ id: 'tiles', name: 'Tiles' }] }));
+  await page.route(photoUrl, route => route.fulfill({ contentType: 'image/png', body: image }));
+  await page.route(`**/api/products/${productId}/media`, route => route.fulfill({ json: [photo] }));
+  await page.route(`**/api/products/${productId}/media/${oldPhoto.id}/replace`, route => {
+    const request = route.request();
+    expect(request.method()).toBe('POST');
+    expect(request.headers()['x-floor-id']).toBe('ground-floor');
+    expect(request.headers()['content-type']).toContain('multipart/form-data; boundary=');
+    expect(request.postDataBuffer()?.toString()).toMatch(/Content-Type: image\/(jpeg|png|webp)/);
+    photo = newPhoto;
+    return route.fulfill({ json: photo });
+  });
+
+  await page.goto(`/catalog/${productId}`);
+  await page.getByTestId('manage-images-btn').click();
+  const editor = page.getByTestId('product-editor');
+  await editor.getByTestId('product-editor-tab-media').click();
+  const chooser = page.waitForEvent('filechooser');
+  await editor.getByTestId(`media-replace-${oldPhoto.id}`).click();
+  await (await chooser).setFiles({ name: 'replacement.png', mimeType: 'application/octet-stream', buffer: image });
+  await editor.getByTestId('image-preview-save').click({ timeout: 6000 });
+  await expect(editor.getByTestId(`media-tile-${newPhoto.id}`)).toContainText('Primary');
+});

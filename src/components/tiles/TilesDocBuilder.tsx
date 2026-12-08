@@ -1522,19 +1522,21 @@ const cellStyles = StyleSheet.create({
 });
 
 const customerNameStyles = StyleSheet.create({
-  field: { flex: 1, minWidth: 0, zIndex: 400 },
-  inline: { flexDirection: "row", alignItems: "center", gap: spacing.s8 },
-  input: { flex: 1, width: 0, minHeight: 44 },
+  field: { minWidth: 0, zIndex: 400 },
+  inline: { flexDirection: "row", alignItems: "flex-end", gap: spacing.s8 },
+  name: { flex: 1, minWidth: 0, gap: spacing.xs },
+  label: { textAlign: "center" },
+  input: { minHeight: 44, textAlign: "center" },
 });
 
 function CustomerNameField({
-  value, onChangeText, customerId, onPickCustomer, onLookupActive, inputStyle, testID,
+  value, onChangeText, customerId, onPickCustomer, onLookupActive, inputStyle, testID, paper,
 }: {
   value: string; onChangeText: (t: string) => void;
   customers: Customer[]; customerId: string | null;
   onPickCustomer: (customer: Customer, source?: TileCustomerSourceDetails) => void;
   onLookupActive: (active: boolean, owner: object) => void;
-  inputStyle?: any; testID?: string;
+  inputStyle?: any; testID?: string; paper?: boolean;
 }) {
   const [focused, setFocused] = useState(false);
   const lookupOwner = useRef<object>({}).current;
@@ -1579,18 +1581,23 @@ function CustomerNameField({
   return (
     <View style={customerNameStyles.field}>
       <View style={customerNameStyles.inline}>
-        <TextInput
-          value={value}
-          onChangeText={onChangeText}
-          onFocus={() => { cancelBlur(); setFocused(true); onLookupActive(true, lookupOwner); }}
-          onBlur={() => { cancelBlur(); blurTimer.current = setTimeout(() => { blurTimer.current = null; setFocused(false); onLookupActive(false, lookupOwner); }, 180); }}
-          accessibilityLabel="Customer name"
-          placeholder="Name or phone"
-          placeholderTextColor="#999"
-          testID={testID}
-          style={[cellStyles.input, customerNameStyles.input, inputStyle, { textAlign: "left" }]}
-        />
         <ExistingTileCustomer onPick={onPickCustomer} onLookupActive={onLookupActive} />
+        <View style={customerNameStyles.name}>
+          <Text style={paper ? metaStyles.label : [type.bodyStrong, customerNameStyles.label]}>
+            {paper ? "CUSTOMER NAME" : "Customer name"}
+          </Text>
+          <TextInput
+            value={value}
+            onChangeText={onChangeText}
+            onFocus={() => { cancelBlur(); setFocused(true); onLookupActive(true, lookupOwner); }}
+            onBlur={() => { cancelBlur(); blurTimer.current = setTimeout(() => { blurTimer.current = null; setFocused(false); onLookupActive(false, lookupOwner); }, 180); }}
+            accessibilityLabel="Customer name"
+            placeholder="Name"
+            placeholderTextColor={colors.onSurfaceSecondary}
+            testID={testID}
+            style={[cellStyles.input, customerNameStyles.input, inputStyle]}
+          />
+        </View>
       </View>
       {show ? (
         <View style={suggestStyles.panel}>
@@ -1818,7 +1825,6 @@ function MetaGrid({ doc }: { doc: ReturnType<typeof useTilesDoc> }) {
       <View style={{ marginBottom: 20 }}><ReferrerField key={doc.referenceScope} label="Architect / interior designer" floorId={TILES_FLOOR_ID} value={doc.partner} onChange={doc.pickPartner} showCode={false} /></View>
       <View style={metaStyles.row}>
         <View style={[metaStyles.cell, metaStyles.customerCell]}>
-          <Text style={metaStyles.label}>CUSTOMER NAME</Text>
           <CustomerNameField
             value={doc.header.customerName}
             onChangeText={(t) => doc.setHeaderField("customerName", t)}
@@ -1826,21 +1832,22 @@ function MetaGrid({ doc }: { doc: ReturnType<typeof useTilesDoc> }) {
             customerId={doc.customerId}
             onPickCustomer={doc.pickCustomer}
             onLookupActive={doc.setCustomerLookupActive}
-            inputStyle={metaStyles.value}
+            inputStyle={metaStyles.detailInput}
+            paper
             testID="tiles-customer-name"
           />
         </View>
         <View style={metaStyles.cell}>
           <Text style={metaStyles.label}>CONTACT NO.</Text>
-          <CellInput keyboardType="phone-pad" value={doc.header.phone} onChangeText={(t) => doc.setHeaderField("phone", t)} style={metaStyles.value} testID="tiles-phone" />
+          <CellInput keyboardType="phone-pad" value={doc.header.phone} onChangeText={(t) => doc.setHeaderField("phone", t)} style={metaStyles.detailInput} testID="tiles-phone" />
         </View>
         <View style={metaStyles.cell}>
           <Text style={metaStyles.label}>SELECTION / QUOTATION DATE</Text>
-          <CellInput value={doc.header.docDate} onChangeText={(t) => doc.setHeaderField("docDate", t)} style={metaStyles.value} testID="tiles-date" />
+          <CellInput value={doc.header.docDate} onChangeText={(t) => doc.setHeaderField("docDate", t)} style={metaStyles.detailInput} testID="tiles-date" />
         </View>
         <View style={metaStyles.cell}>
           <Text style={metaStyles.label}>QUOTATION NO.</Text>
-          <CellInput value={doc.header.docNumber} onChangeText={(t) => doc.setHeaderField("docNumber", t)} style={metaStyles.value} testID="tiles-doc-number" />
+          <CellInput value={doc.header.docNumber} onChangeText={(t) => doc.setHeaderField("docNumber", t)} style={metaStyles.detailInput} testID="tiles-doc-number" />
         </View>
       </View>
       <View style={[metaStyles.row, metaStyles.rowSpacing]}>
@@ -1935,10 +1942,11 @@ const metaStyles = StyleSheet.create({
   grid: { marginTop: 16 },
   row: { flexDirection: "row" },
   rowSpacing: { marginTop: 10 },
-  cell: { flex: 1, paddingHorizontal: 6 },
+  cell: { flex: 1, paddingHorizontal: 6, gap: spacing.xs },
   customerCell: { flex: 1.8, minWidth: 0 },
-  label: { fontSize: 10, fontWeight: "700", color: "#111", textAlign: "center", marginBottom: 4 },
+  label: { fontSize: 10, fontWeight: "700", color: "#111", textAlign: "center" },
   value: { fontSize: 13, color: "#111", textAlign: "center", borderBottomWidth: 1, borderColor: "#333", paddingBottom: 4 },
+  detailInput: { fontSize: 13, color: "#111", textAlign: "center", borderBottomWidth: 1, borderColor: "#333", minHeight: 44 },
 });
 
 const brandStyles = StyleSheet.create({
@@ -2214,7 +2222,6 @@ function QuotationPaper(doc: ReturnType<typeof useTilesDoc>) {
             </View>
             <View style={[quoStyles.td, flex(7)]}>
               <Text style={quoStyles.rateBox} testID={`tiles-rate-box-${index}`}>{row.productId ? boxRateText(row) : ""}</Text>
-              {row.quantityUnit === "Box" && num(row.boxSqft) > 0 ? <Text style={quoStyles.coverage}>{num(row.boxSqft)} sq.ft / box</Text> : null}
             </View>
             <View style={[quoStyles.td, flex(8)]}>
               <CellInput value={row.totalBox} onChangeText={(t) => doc.updateRow(row.key, { totalBox: t })} bold testID={`tiles-total-box-${index}`} />
@@ -2277,7 +2284,6 @@ const quoStyles = StyleSheet.create({
   th: { fontSize: 10.2, fontWeight: "700", color: "#111", textAlign: "center" },
   cellText: { fontSize: 12, color: "#111" },
   rateBox: { fontSize: 11, fontWeight: "700", textAlign: "center", color: "#111" },
-  coverage: { fontSize: 9, textAlign: "center", color: "#444" },
   summaryLabel: { flex: 1, alignItems: "flex-end", paddingHorizontal: 10 },
 });
 
@@ -2467,7 +2473,6 @@ function MobileRowCard({
               <>
                 <Text style={type.label}>{f.label}</Text>
                 <Text style={type.body} testID={`mobile-rate-box-${index}`}>{boxRateText(row)}</Text>
-                {num(row.boxSqft) > 0 ? <Text style={type.label}>{num(row.boxSqft)} sq.ft / box</Text> : null}
               </>
             ) : f.key === "quantityUnit" ? (
               <>
@@ -2666,7 +2671,6 @@ function MobileTilesEditor({
 // TextField instead of an underlined paper cell.
 function FormFieldCustomerName({ doc }: { doc: ReturnType<typeof useTilesDoc> }) {
   return <View style={{ zIndex: 200, gap: spacing.sm }}>
-    <Text style={type.bodyStrong}>Customer name</Text>
     <CustomerNameField value={doc.header.customerName} onChangeText={value => doc.setHeaderField("customerName", value)}
       customers={doc.customers} customerId={doc.customerId} onPickCustomer={doc.pickCustomer} onLookupActive={doc.setCustomerLookupActive}
       inputStyle={{ minHeight: 48, fontSize: 16, borderWidth: 1, borderColor: colors.border, borderRadius: radius.md, paddingHorizontal: spacing.md }}
