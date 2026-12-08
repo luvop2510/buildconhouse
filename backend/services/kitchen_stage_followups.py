@@ -38,9 +38,10 @@ class CreateStageFollowup(StrictModel):
 
 
 def public_followup(row, user):
-    result = {key: value for key, value in row.items() if key not in {"_id", "request_fingerprint"}}
+    result = {key: value for key, value in row.items() if key not in {"_id", "request_fingerprint", "postponement_history", "completion_actor_id"}}
     if access.restricted(user):
         result["notes"] = None
+        result.pop("next_action", None)
     return result
 
 
@@ -76,28 +77,32 @@ class KitchenStageFollowups:
             project = await self.project(user, project_id, "update")
             if body.stage not in access.semantic_stages(user, "update") or body.stage not in access.semantic_stages(user):
                 raise HTTPException(403, "Kitchen stage interaction is not permitted")
-            collection = self.db.kitchen_stage_followups
-            identity = hashlib.sha256(json.dumps([project_id, user.id, body.idempotency_key]).encode()).hexdigest()
-            fingerprint = hashlib.sha256(json.dumps(body.model_dump(), sort_keys=True).encode()).hexdigest()
-            for _ in range(8):
-                saved = await collection.find_one({"_id": identity})
-                if saved:
-                    if saved.get("request_fingerprint") != fingerprint:
-                        raise HTTPException(409, "This follow-up request was already used with different details")
-                    return {**public_followup(saved, user), "replayed": True}
-                latest = await collection.find_one({"project_id": project_id, "floor_id": access.KITCHEN_FLOOR,
-                    "stage": body.stage}, sort=[("number", -1)])
-                row = {"_id": identity, "id": identity, "project_id": project_id,
-                       "customer_id": project["customer_id"], "floor_id": access.KITCHEN_FLOOR,
-                       "stage": body.stage, "number": (latest["number"] if latest else 0) + 1,
-                       "date": body.date, "notes": body.notes, "interaction_type": body.interaction_type,
-                       "actor_id": user.id, "actor_name": user.full_name,
-                       "created_at": datetime.now(timezone.utc).isoformat(), "request_fingerprint": fingerprint}
-                try:
-                    await collection.insert_one(dict(row))
-                    return public_followup(row, user)
-                except DuplicateKeyError:
-                    # Either this exact intent committed, or another writer won
-                    # the next number. Re-read both without overwriting either.
-                    continue
-            raise HTTPException(409, "Another follow-up is saving; retry this same entry")
+            return await self.create_numbered(user, project, body.stage, body.idempotency_key, body.model_dump(),
+                {"date": body.date, "notes": body.notes, "interaction_type": body.interaction_type})
+
+    async def create_numbered(self, user, project, stage, key, request, fields):
+        collection = self.db.kitchen_stage_followups
+        project_id = project["id"]
+        identity = hashlib.sha256(json.dumps([project_id, user.id, key]).encode()).hexdigest()
+        fingerprint = hashlib.sha256(json.dumps(request, sort_keys=True).encode()).hexdigest()
+        for _ in range(8):
+            saved = await collection.find_one({"_id": identity})
+            if saved:
+                if saved.get("request_fingerprint") != fingerprint:
+                    raise HTTPException(409, "This follow-up request was already used with different details")
+                return {**public_followup(saved, user), "replayed": True}
+            latest = await collection.find_one({"project_id": project_id, "floor_id": access.KITCHEN_FLOOR,
+                "stage": stage}, sort=[("number", -1)])
+            row = {"_id": identity, "id": identity, "project_id": project_id,
+                   "customer_id": project["customer_id"], "floor_id": access.KITCHEN_FLOOR,
+                   "stage": stage, "number": (latest["number"] if latest else 0) + 1,
+                   "actor_id": user.id, "actor_name": user.full_name,
+                   "created_at": datetime.now(timezone.utc).isoformat(), "request_fingerprint": fingerprint,
+                   **fields}
+            try:
+                await collection.insert_one(dict(row))
+                return public_followup(row, user)
+            except DuplicateKeyError:
+                # Either this intent committed, or another writer won the next number.
+                continue
+        raise HTTPException(409, "Another follow-up is saving; retry this same entry")

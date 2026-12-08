@@ -4,7 +4,6 @@ import { randomUUID } from 'node:crypto';
 import { captureRuntimeHealth } from './runtime-health';
 import { formatPhone } from '../src/utils/phone';
 
-const stages = ['lead', 'visit', 'cad', 'design', 'quotation', 'order', 'installation', 'completed'] as const;
 const headers = { 'X-Floor-Id': 'second-floor' };
 async function command(api: APIRequestContext, project: any, name: string, payload: object) {
   ({ project, payload } = await prepareKitchenFixtureCommand(api, project, name, payload as Record<string, unknown>));
@@ -34,97 +33,62 @@ async function setup(page: Page) {
 }
 async function dashboard(page: Page) {
   await page.goto('/kitchen');
-  await expect(page.getByTestId('kitchen-dashboard-stage-lead')).toBeVisible();
+  await expect(page.getByTestId('kitchen-kpi-open-leads')).toBeVisible();
 }
 
-test('Dashboard shows all eight authoritative stage totals and opens the matching saved customers', async ({ page, context }, info) => {
-  test.setTimeout(90000);
-  const health = captureRuntimeHealth(page);
-  const projects: any[] = [];
-  for (const [index, stage] of stages.entries()) {
-    let project = await create(context.request, `Dashboard ${stage} ${randomUUID()}`);
-    for (const next of stages.slice(1, index + 1)) project = await command(context.request, project, 'move_stage', { target_stage: next });
-    expect(project.stage).toBe(stage);
-    projects.push(project);
-  }
-  const repeated = await context.request.post('/api/kitchen-projects', { headers, data: {
-    customer_id: projects[1].customer_id, idempotency_key: randomUUID(), lead: { site_location: 'A second distinct customer project' },
-  } });
-  expect(repeated.ok(), await repeated.text()).toBe(true);
-  await command(context.request, await repeated.json(), 'move_stage', { target_stage: 'visit' });
+test('Kitchen overview shows authorized project totals and refreshes after a handoff', async ({ page, context }, info) => {
+  const lead = await create(context.request, `Dashboard lead ${randomUUID()}`);
   await setup(page);
+  const health = captureRuntimeHealth(page);
   await dashboard(page);
-  const response = await context.request.get('/api/kitchen-projects/dashboard', { headers });
-  expect(response.ok(), await response.text()).toBe(true);
-  const snapshot = await response.json();
-  expect(snapshot.stage_customer_counts.visit).toBeLessThan(snapshot.stage_counts.visit);
-  for (const stage of stages) {
-    await expect(page.getByTestId(`kitchen-dashboard-count-${stage}`)).toHaveText(String((snapshot.stage_customer_counts || snapshot.stage_counts)[stage]));
-  }
-  const geometry = await page.evaluate(() => ({ width: innerWidth, content: document.documentElement.scrollWidth }));
-  expect(geometry.content).toBeLessThanOrEqual(geometry.width + 1);
-  await page.screenshot({ path: info.outputPath('eight-stage-dashboard.png'), fullPage: true });
-  for (const [index, stage] of stages.entries()) {
-    await page.getByTestId(`kitchen-dashboard-stage-${stage}`).click();
-    await expect(page).toHaveURL(new RegExp(`/kitchen/stages/${stage}(?:\\?.*)?$`));
-    await expect(page.getByTestId('kitchen-stage-navigation')).toHaveCount(0);
-    await expect(page.locator('[data-testid^="kitchen-queue-stage-"]')).toHaveCount(0);
-    await expect(page.getByTestId('kitchen-search')).toBeVisible();
-    await expect(page.getByTestId(`kitchen-project-${projects[index].id}`)).toBeVisible();
-    const result = await context.request.get(`/api/kitchen-projects?stage=${stage}&limit=25`, { headers });
-    const listed = await result.json();
-    expect(listed.total).toBe(snapshot.stage_counts[stage]);
-    expect(listed.rows.every((row: any) => row.stage === stage || stage === 'order' && row.stage === 'production')).toBe(true);
-    const customerRow = page.getByTestId(`kitchen-project-${projects[index].id}`);
-    await expect(customerRow).toContainText(formatPhone(projects[index].customer.phone));
-    await customerRow.click();
-    await expect(page.getByTestId('kitchen-project-details')).toBeVisible();
-    await expect(page.getByTestId('kitchen-project-details')).toContainText(projects[index].customer.name);
-    await expect(page.getByTestId('kitchen-current-task-region')).toBeVisible();
-    if (stage === 'visit' || stage === 'order') await page.screenshot({ path: info.outputPath(`${stage}-customer-fields.png`), fullPage: true });
-    await dashboard(page);
-  }
-  // A committed stage change must be reflected immediately when the hub reloads.
-  await command(context.request, projects[0], 'move_stage', { target_stage: 'visit' });
-  await page.getByTestId('kitchen-dashboard-refresh').click();
-  await expect(page.getByTestId('kitchen-dashboard-count-lead')).toHaveText(String((snapshot.stage_customer_counts || snapshot.stage_counts).lead - 1));
-  await expect(page.getByTestId('kitchen-dashboard-count-visit')).toHaveText(String((snapshot.stage_customer_counts || snapshot.stage_counts).visit + 1));
-  await expect(page.getByText('Needs attention', { exact: true })).toHaveCount(0);
-  await expect(page.locator('[data-testid^="kitchen-dashboard-attention-"]')).toHaveCount(0);
+  const read = async () => {
+    const response = await context.request.get('/api/kitchen-projects/crm/overview', { headers });
+    expect(response.ok(), await response.text()).toBe(true);
+    const { pipelines } = await response.json();
+    return {
+      lead: Object.values<number>(pipelines.lead).reduce((sum, count) => sum + count, 0),
+      visit: Object.values<number>(pipelines.visit).reduce((sum, count) => sum + count, 0),
+    };
+  };
+  const initial = await read();
+  const open = page.getByTestId('kitchen-kpi-open-leads');
+  const visits = page.getByTestId('kitchen-kpi-showroom-visits');
+  await expect(open).toHaveAccessibleName(`Open leads, ${initial.lead}. Before a showroom visit`);
+  await expect(visits).toHaveAccessibleName(`Showroom visits, ${initial.visit}. Clients in the Visit stage`);
+  await open.click();
+  await expect(page).toHaveURL(/\/kitchen\/stages\/lead$/);
+  await expect(page.getByTestId(`kitchen-project-${lead.id}`)).toBeVisible();
+  await command(context.request, lead, 'move_stage', { target_stage: 'visit' });
+  await dashboard(page);
+  await expect(open).toHaveAccessibleName(`Open leads, ${initial.lead - 1}. Before a showroom visit`);
+  await expect(visits).toHaveAccessibleName(`Showroom visits, ${initial.visit + 1}. Clients in the Visit stage`);
+  await page.screenshot({ path: info.outputPath('kitchen-overview.png'), fullPage: true });
+  await visits.click();
+  await expect(page).toHaveURL(/\/kitchen\/stages\/visit$/);
   await health.assertHealthy();
 });
 
-test('Mobile stage hub and customer fields remain usable at narrow widths, rotation and enlarged text', async ({ page, context }, info) => {
-  const project = await create(context.request, `Mobile customer ${randomUUID()}`, true);
+test('Overview works at phone widths, rotation and enlarged text', async ({ page }, info) => {
   await setup(page);
   await page.emulateMedia({ reducedMotion: 'reduce' });
   const health = captureRuntimeHealth(page);
   for (const viewport of [{ width: 320, height: 720 }, { width: 390, height: 844 }, { width: 844, height: 390 }]) {
     await page.setViewportSize(viewport);
     await dashboard(page);
-    const stageBoxes = page.getByTestId('kitchen-dashboard-stages').getByRole('link');
-    await expect(stageBoxes).toHaveCount(8);
-    expect(await stageBoxes.evaluateAll(elements => elements.every(element => {
+    const cards = page.locator('[data-testid^="kitchen-kpi-"]');
+    await expect(cards).toHaveCount(4);
+    expect(await cards.evaluateAll(elements => elements.every(element => {
       const box = element.getBoundingClientRect(); return box.width >= 44 && box.height >= 44;
     }))).toBe(true);
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1)).toBe(true);
-    await page.getByTestId('kitchen-dashboard-stage-lead').click();
-    await page.getByTestId(`kitchen-project-${project.id}`).click();
-    await expect(page.getByTestId('kitchen-project-details')).toContainText(project.customer.name);
-    await expect(page.getByTestId('kitchen-project-details')).not.toContainText(project.customer.email);
-    await expect(page.getByTestId('kitchen-lead-site_location')).toHaveCount(0);
-    await expect(page.getByTestId('kitchen-lead-date')).toBeVisible();
-    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1)).toBe(true);
   }
   await page.setViewportSize({ width: 320, height: 720 });
-  await dashboard(page);
   await page.getByTestId('kitchen-dashboard').evaluate(root => {
     root.querySelectorAll<HTMLElement>('[dir="auto"]').forEach(text => { text.style.fontSize = '24px'; text.style.lineHeight = '36px'; });
   });
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1)).toBe(true);
-  await page.getByTestId('kitchen-dashboard-stage-installation').click();
-  await expect(page).toHaveURL(/\/kitchen\/stages\/installation$/);
-  await page.screenshot({ path: info.outputPath('mobile-stage-drilldown.png'), fullPage: true });
+  await page.getByTestId('kitchen-kpi-due-today').click();
+  await expect(page).toHaveURL(/\/kitchen\/follow-ups\?tab=today/);
   await health.assertHealthy();
 });
 
@@ -151,7 +115,7 @@ test('Universal search crosses stage queues, opens compact customer identity and
   const details = page.getByTestId('kitchen-project-details');
   await expect(details).toBeVisible();
   for (const value of [project.customer.name, formatPhone(project.customer.phone)]) await expect(details).toContainText(value);
-  for (const field of ['email', 'address', 'company', 'property_name', 'city', 'state', 'pincode', 'notes']) await expect(details).not.toContainText(project.customer[field]);
+  for (const field of ['email', 'address', 'company', 'property_name', 'city', 'state', 'pincode', 'notes']) if (project.customer[field]) await expect(details).not.toContainText(project.customer[field]);
   await expect(page.getByTestId('kitchen-customer-current-stage')).toHaveCount(0);
   await expect(page.getByTestId('kitchen-project-actions')).toBeVisible();
   await expect(page.getByTestId('kitchen-project-stages').getByRole('link')).toHaveCount(8);
@@ -169,20 +133,27 @@ test('Universal search crosses stage queues, opens compact customer identity and
   const updated = { name: `Updated [customer] ${marker}`, email: `updated-${marker}@example.com`, phone: '9001112223' };
   await page.getByTestId('edit-customer-name').fill(updated.name);
   await page.getByTestId('edit-customer-email').fill(updated.email);
-  await page.getByTestId('edit-customer-phone').fill(updated.phone);
+  const phoneEditor = page.getByTestId('edit-customer-phone');
+  await phoneEditor.focus();
+  await expect(phoneEditor).toHaveValue(project.customer.phone);
+  await phoneEditor.fill(updated.phone);
+  await expect(phoneEditor).toHaveValue(updated.phone);
   const savedContact = page.waitForResponse(row => new URL(row.url()).pathname === `/api/customers/${project.customer_id}` && row.request().method() === 'PATCH');
   await page.getByTestId('edit-customer-save').click();
   const saved = await savedContact;
   expect(saved.ok(), await saved.text()).toBe(true);
   await dashboard(page);
+  await page.getByTestId('kitchen-universal-search-open').click();
   await page.getByTestId('kitchen-universal-search').fill(updated.email);
   await expect(page.getByTestId(`kitchen-search-project-${project.id}`)).toContainText(updated.name);
   await page.getByTestId(`kitchen-search-project-${project.id}`).click();
+  await page.getByTestId('kitchen-crm-project-drawer').getByRole('link', { name: 'View full project' }).click();
   for (const value of [updated.name, formatPhone(updated.phone)]) await expect(page.getByTestId('kitchen-project-details')).toContainText(value);
   await expect(page.getByTestId('kitchen-visit-notes')).toHaveValue(`Changed from global search ${marker}`);
   await page.getByTestId('kitchen-page-back').click();
   await expect(page).toHaveURL(/\/kitchen$/);
-  await expect(page.getByTestId('kitchen-dashboard-stages')).toBeVisible();
+  await expect(page.getByTestId('kitchen-crm-pipeline-lead')).toBeVisible();
+  await page.getByTestId('kitchen-universal-search-open').click();
   await page.getByTestId('kitchen-universal-search').fill(project.customer.email);
   await expect(page.getByText('No matching Kitchen customers', { exact: true })).toBeVisible();
   await page.getByTestId('kitchen-universal-search').fill(`[customer] ${marker}`);
@@ -199,15 +170,15 @@ test('Dashboard and universal search recover failed reads and discard a delayed 
   await setup(page);
   const health = captureRuntimeHealth(page);
   let failDashboard = true;
-  await page.route('**/api/kitchen-projects/dashboard', async route => {
+  await page.route('**/api/kitchen-projects/crm/overview', async route => {
     if (!failDashboard) return route.continue();
     failDashboard = false;
     return route.fulfill({ status: 503, json: { detail: 'Synthetic dashboard read failure' } });
   });
   await page.goto('/kitchen');
-  await expect(page.getByText('Kitchen dashboard unavailable', { exact: true })).toBeVisible();
+  await expect(page.getByText('Kitchen overview unavailable', { exact: true })).toBeVisible();
   await page.getByRole('button', { name: 'Try again', exact: true }).click();
-  await expect(page.getByTestId('kitchen-dashboard-stages')).toBeVisible();
+  await expect(page.getByTestId('kitchen-crm-pipeline-lead')).toBeVisible();
   let failSearch = true;
   let releaseSlow: (() => void) | undefined;
   const slowHeld = new Promise<void>(resolve => { releaseSlow = resolve; });
@@ -232,6 +203,7 @@ test('Dashboard and universal search recover failed reads and discard a delayed 
     }
     return route.continue();
   });
+  await page.getByTestId('kitchen-universal-search-open').click();
   const search = page.getByTestId('kitchen-universal-search');
   try {
     await search.fill(first.customer.name);

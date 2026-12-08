@@ -781,7 +781,7 @@ test('Q02 Q18 Q19 v4: stage queues deep-link correctly and project Back restores
   expect(creation.ok(), await creation.text()).toBeTruthy();
   const project = await creation.json();
   await seedBrowser(page);
-  const stageRead = page.waitForResponse(response => response.request().method() === 'GET' && new URL(response.url()).pathname === '/api/kitchen-projects' && new URL(response.url()).searchParams.get('stage') === 'lead');
+  const stageRead = page.waitForResponse(response => response.request().method() === 'GET' && new URL(response.url()).pathname === '/api/kitchen-projects/crm/projects' && new URL(response.url()).searchParams.get('stage') === 'lead');
   await page.goto('/kitchen/stages/lead');
   await expect(page.getByTestId('kitchen-stage-navigation')).toHaveCount(0);
   const queue = await stageRead;

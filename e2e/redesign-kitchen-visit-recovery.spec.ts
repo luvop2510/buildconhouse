@@ -18,6 +18,8 @@ for (const mode of ['autosave', 'manual', 'next'] as const) {
       const request = route.request(), path = new URL(request.url()).pathname;
       expect(request.headers()['x-floor-id']).toBe('second-floor');
       if (path.endsWith('/configuration')) return route.fulfill({ json: { version: 1, department_manager_user_ids: [], files: {} } });
+      if (path.endsWith('/crm/reminders/pending')) return route.fulfill({ json: { pending: 0 } });
+      if (path === '/api/kitchen-projects/crm/projects/visit-recovery') return route.fulfill({ json: { history: [] } });
       if (path.endsWith('/commands')) {
         const body = request.postDataJSON(); writes.push(body);
         if (body.expected_version !== project.version) return route.fulfill({ status: 409, json: { detail: 'Kitchen project changed; reload before saving' } });
@@ -30,7 +32,7 @@ for (const mode of ['autosave', 'manual', 'next'] as const) {
         project = { ...project, version: project.version + 1, stage: 'cad' };
         return route.fulfill({ json: project });
       }
-      if (path.endsWith('/visit-recovery')) {
+      if (path === '/api/kitchen-projects/visit-recovery') {
         if (writes.some(body => body.command === 'save_visit')) confirmations++;
         return route.fulfill({ json: project });
       }

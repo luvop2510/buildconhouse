@@ -110,14 +110,14 @@ test('30 meaningful URLs: every current stage, persisted pages and scoped queues
       }
     }
     for (const [path, marker, api] of [
-      ['/kitchen', 'kitchen-dashboard-stage-lead', '/api/kitchen-projects/dashboard'],
-      ['/kitchen/projects', 'kitchen-search', '/api/kitchen-projects'],
-      ['/kitchen/workflow', 'kitchen-search', '/api/kitchen-projects'],
-      ['/kitchen/completed', 'kitchen-search', '/api/kitchen-projects'],
+      ['/kitchen', 'kitchen-kpi-open-leads', '/api/kitchen-projects/crm/overview'],
+      ['/kitchen/projects', 'kitchen-search', '/api/kitchen-projects/crm/projects'],
+      ['/kitchen/workflow', 'kitchen-search', '/api/kitchen-projects/crm/projects'],
+      ['/kitchen/completed', 'kitchen-search', '/api/kitchen-projects/crm/projects'],
       ['/kitchen/new', 'kitchen-customer-name', '/api/kitchen-projects/configuration'],
-      ['/kitchen/review', 'kitchen-search', '/api/kitchen-projects'],
+      ['/kitchen/review', 'kitchen-search', '/api/kitchen-projects/crm/projects'],
       ['/kitchen/settings', 'kitchen-policy-save', '/api/kitchen-projects/configuration'],
-      ...stages.map(stage => [`/kitchen/stages/${stage}`, 'kitchen-search', '/api/kitchen-projects']),
+      ...stages.map(stage => [`/kitchen/stages/${stage}`, 'kitchen-search', '/api/kitchen-projects/crm/projects']),
       ...['', '/documents', '/history', '/assignments', '/exceptions'].map(suffix => [`/kitchen/${project.id}${suffix}`, 'kitchen-project-ready', `/api/kitchen-projects/${project.id}`]),
     ]) await visit(path, marker, api);
     expect(visits).toHaveLength(30);

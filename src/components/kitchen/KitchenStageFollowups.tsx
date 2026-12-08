@@ -5,6 +5,7 @@ import { Text } from "@/src/components/AppText";
 import { Alert } from "@/src/components/ds";
 import { kitchenProjectsApi, kitchenRequestKey, STAGE_LABELS, type KitchenProject, type KitchenStage, type KitchenStageFollowup } from "@/src/api/kitchenProjects";
 import { spacing } from "@/src/theme/tokens";
+import { invalidateKitchenReminders } from "@/src/api/kitchenReminders";
 import { KitchenDateField } from "./KitchenFilters";
 import { KitchenButton as Button, KitchenTextField as TextField, kitchenColors as colors, kitchenType as type } from "./KitchenPrimitives";
 import { Choice, displayDate, KitchenPanel } from "./shared";
@@ -89,6 +90,7 @@ export function KitchenStageFollowups({ project, stage, disabled = false }: { pr
     pending.current = true; setSaving(true); setError(""); setSaved("");
     try {
       const result = await kitchenProjectsApi.addFollowup(project.id, { ...draft, stage });
+      invalidateKitchenReminders();
       if (!mounted.current) return;
       resetDraftValue(draftKey);
       setInitial({ date: "", notes: "", interaction_type: "Visit", idempotency_key: kitchenRequestKey() });

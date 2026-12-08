@@ -216,6 +216,10 @@ for (const [label, destination] of [['projects', '/kitchen/projects'], ['stage q
     await page.route('**/api/kitchen-projects**', route => {
       const request = route.request();
       const url = new URL(request.url());
+      if (url.pathname === '/api/kitchen-projects/crm/reminders/pending') {
+        expect(request.headers()['x-floor-id']).toBe('second-floor');
+        return route.fulfill({ json: { pending: 0 } });
+      }
       reads.push({ path: url.pathname, stage: url.searchParams.get('stage'), floor: request.headers()['x-floor-id'] });
       if (url.pathname.endsWith('/configuration')) return route.fulfill({ json: { version: 1, decision_contract: '2026-10-20', department_manager_user_ids: [] } });
       return route.fulfill({ json: { rows: [{ id: 'lazy-recovered', reference: 'KIT-LAZY', project_reference: 'KIT-LAZY', customer_id: 'lazy-customer',
@@ -237,10 +241,11 @@ for (const [label, destination] of [['projects', '/kitchen/projects'], ['stage q
     await expect(page.getByTestId(page.viewportSize()!.width < 768 ? 'bottom-nav-notebook-workspace' : 'nav-kitchen-dashboard')).toBeVisible();
     block = false;
     await page.getByRole('button', { name: 'Reload app', exact: true }).click();
-    await expect(page.getByTestId('kitchen-project-lazy-recovered')).toContainText('Recovered Kitchen customer');
+    await expect(page.getByText('Recovered Kitchen customer', { exact: true })).toBeVisible();
+    await expect(page.getByRole('link', { name: 'View Details for Recovered Kitchen customer, KIT-LAZY' })).toBeVisible();
     await expect(page).toHaveURL(new RegExp(`${destination}$`));
     await expect(page.getByTestId('login-submit')).toHaveCount(0);
-    const listReads = reads.filter(read => read.path === '/api/kitchen-projects');
+    const listReads = reads.filter(read => read.path === '/api/kitchen-projects/crm/projects');
     expect(listReads).toHaveLength(1);
     expect(listReads[0].floor).toBe('second-floor');
     expect(listReads[0].stage).toBe(label === 'stage queue' ? 'lead' : null);

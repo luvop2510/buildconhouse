@@ -25,6 +25,8 @@ import { NavigationLink } from "@/src/design/NavigationLink";
 import { BuildConLogo } from "@/src/design/BrandLogo";
 import { useInitialAccountRoute } from "@/src/state/initial-account-route";
 import { useAuth } from "@/src/state/auth";
+import { kitchenRemindersApi, useKitchenReminderRevision } from "@/src/api/kitchenReminders";
+import { employeeDisplayName } from "@/src/utils/employeeDisplayName";
 import { useModuleAccess, usePermissionMatrix } from "@/src/hooks/use-permissions";
 import { staffLandingPath } from "@/src/access-profiles";
 import { CATALOGUE_MANAGEMENT_ROUTE, hasRouteDestination, isCustomerEditorRoute, isPersonalAccountRoute, moduleForRoute, resolveFloorRouteSegments } from "@/src/team-delegation";
@@ -59,7 +61,8 @@ function isNavActive(item: NavItem, segments: string[]): boolean {
   if (item.match.startsWith("kitchen-") && segments.includes("kitchen") && !segments.includes("notebook")) {
     const stageIndex = segments.indexOf("stages");
     if (item.match === "kitchen-lost") return segments.includes("lost");
-    if (item.match === "kitchen-dashboard") return stageIndex < 0 && !segments.includes("lost");
+    if (item.match === "kitchen-follow-ups") return segments.includes("follow-ups");
+    if (item.match === "kitchen-dashboard") return stageIndex < 0 && !segments.includes("lost") && !segments.includes("follow-ups");
     return stageIndex >= 0 && item.match === `kitchen-${segments[stageIndex + 1]}`;
   }
   if (item.match === "tiles") return segments.includes("tiles") && !segments.includes("orders");
@@ -86,16 +89,47 @@ function Wordmark({ compact }: { compact?: boolean }) {
   return <BuildConLogo height={32} />;
 }
 
+function useKitchenFollowupBadge() {
+  const { staff } = useAuth();
+  const { selectedFloorId } = useFloorAccess(!!staff);
+  const hasAccess = useModuleAccess();
+  const enabled = Boolean(staff?.id && selectedFloorId === KITCHEN_FLOOR_ID && hasAccess("kitchen-follow-ups"));
+  const revision = useKitchenReminderRevision(enabled);
+  const [count, setCount] = useState<{ staffId: string; pending: number } | null>(null);
+  const staffId = staff?.id;
+  useEffect(() => {
+    if (!enabled || !staffId) { setCount(null); return; }
+    let current = true;
+    void kitchenRemindersApi.pendingCount()
+      .then(value => { if (current) setCount({ staffId, pending: value.pending }); })
+      .catch(() => { if (current) setCount(null); });
+    return () => { current = false; };
+  }, [enabled, revision, staffId]);
+  return enabled && count && count.staffId === staffId ? count.pending : undefined;
+}
+
+function FollowupBadge({ count }: { count: number }) {
+  return <Text accessible={false} style={{ backgroundColor: color.accentTint, color: color.actionHover, borderRadius: 6, overflow: "hidden", paddingHorizontal: 6, fontFamily: font.semibold, fontSize: 11, lineHeight: 18 }}>{count}</Text>;
+}
+
+function ItemIcon({ item, tint, size }: { item: NavItem; tint: string; size: number }) {
+  return <View accessible={false}>
+    <Feather name={item.icon} size={size} color={tint} accessible={false} />
+    {item.match === "kitchen-follow-ups" ? <Feather name="check" size={size * .48} color={tint} accessible={false}
+      style={{ position: "absolute", left: size * .28, top: size * .43 }} /> : null}
+  </View>;
+}
+
 // Labelled navigation uses the shared neutral selected state.
-function SideItem({ item, active, onPress, compact = false }: { item: NavItem; active: boolean; onPress: () => void; compact?: boolean }) {
+function SideItem({ item, active, onPress, compact = false, count }: { item: NavItem; active: boolean; onPress: () => void; compact?: boolean; count?: number }) {
   return (
     <WorkspaceLink
       href={item.href}
       testID={`nav-${item.match}`}
       onPress={onPress}
       accessibilityRole="link"
-      accessibilityLabel={item.label}
-        {...(Platform.OS === "web" ? { title: item.label } : {})}
+      accessibilityLabel={count == null ? item.label : `${item.label}, ${count} pending`}
+        {...(Platform.OS === "web" ? { title: count == null ? item.label : `${item.label}, ${count} pending` } : {})}
       accessibilityState={{ selected: active }}
       aria-current={active ? "page" : undefined}
       style={({ pressed, hovered }: any) => [
@@ -105,17 +139,18 @@ function SideItem({ item, active, onPress, compact = false }: { item: NavItem; a
         Platform.OS === "web" ? ({ cursor: "pointer" } as any) : null,
       ]}
     >
-      <Feather name={item.icon} size={20} color={active ? color.action : color.inkSoft} accessible={false} />
+      <ItemIcon item={item} size={20} tint={active ? color.action : color.inkSoft} />
       {!compact ? <Text
         style={{
           fontFamily: active ? font.semibold : font.medium,
           fontWeight: active ? "600" : "500",
-          fontSize: 13.5, letterSpacing: -0.1,
+          fontSize: 13.5, letterSpacing: -0.1, flex: 1,
           color: active ? color.actionHover : color.inkMid,
         }}
       >
         {item.label}
       </Text> : null}
+      {!compact && count != null ? <FollowupBadge count={count} /> : null}
     </WorkspaceLink>
   );
 }
@@ -295,6 +330,7 @@ function Sidebar({ collapsed, onToggle }: { collapsed: boolean; onToggle: () => 
   const visible = useVisibleNav();
   const tilesNav = useTilesNav();
   const palette = usePalette();
+  const followupCount = useKitchenFollowupBadge();
   const isActive = (item: NavItem) => isNavActive(item, segments);
 
   return (
@@ -336,6 +372,7 @@ function Sidebar({ collapsed, onToggle }: { collapsed: boolean; onToggle: () => 
           return destinations.length ? <View key={group} style={{ gap: 1, marginBottom: space.x3 }}>
             {!collapsed ? <Text style={{ fontFamily: font.semibold, fontWeight: "600", fontSize: 10.5, letterSpacing: 1.05, textTransform: "uppercase", color: color.inkSoft, paddingHorizontal: space.x3, paddingVertical: space.x2 }}>{group}</Text> : null}
             {destinations.map(n => <SideItem key={n.href} item={n} active={isActive(n)} compact={collapsed}
+              count={n.match === "kitchen-follow-ups" ? followupCount : undefined}
               onPress={() => { if (tilesNav.items.includes(n)) void tilesNav.open(n); else router.push(n.href as any); }} />)}
           </View> : null;
         })}
@@ -352,10 +389,10 @@ function Sidebar({ collapsed, onToggle }: { collapsed: boolean; onToggle: () => 
           }]}
         >
           <View style={[styles.userRow, collapsed && { justifyContent: "center" }]}>
-            <Avatar name={staff?.full_name} size={32} />
+            <Avatar name={employeeDisplayName(staff?.full_name)} size={32} />
             {!collapsed ? <View style={{ flex: 1, minWidth: 0 }}>
               <Text numberOfLines={1} style={{ fontFamily: font.medium, fontWeight: "500", fontSize: 13, color: color.ink }}>
-                {staff?.full_name}
+                {employeeDisplayName(staff?.full_name)}
               </Text>
               <Text numberOfLines={1} style={{ fontFamily: font.regular, fontSize: 11.5, color: color.inkSoft }}>
                 {roleLabels[staff?.role || ""] || staff?.role}
@@ -380,6 +417,7 @@ function PhoneBar() {
   const { access, selectedFloorId, loading: floorLoading } = useFloorAccess(!!staff);
   const { loading: permissionsLoading } = usePermissionMatrix();
   const [moreOpen, setMoreOpen] = useState(false);
+  const followupCount = useKitchenFollowupBadge();
   // Owners and delegated members derive visibility from their identity/grants,
   // not the legacy role matrix. A slow matrix must not strand those accounts
   // behind inert phone navigation after their authorized workspace has loaded.
@@ -388,7 +426,7 @@ function PhoneBar() {
   if (!shellReady) return <PhoneBarSkeleton />;
   const all = [...visible(PRIMARY), ...tilesNav.items, ...visible(SECONDARY)];
   const notebook = selectedFloorId === KITCHEN_FLOOR_ID || selectedFloorId === FURNITURE_FLOOR_ID;
-  const priorities = selectedFloorId === KITCHEN_FLOOR_ID ? ['dashboard', 'kitchen-dashboard', 'kitchen-lead']
+  const priorities = selectedFloorId === KITCHEN_FLOOR_ID ? ['dashboard', 'kitchen-dashboard', 'kitchen-follow-ups', 'kitchen-lead']
       .flatMap(match => all.filter(item => item.match === match))
     : notebook ? all.filter(item => item.match === 'walkins' || item.match === 'followups' || item.href.includes('/notebook/'))
     : ['dashboard', 'catalog', selectedFloorId === TILES_FLOOR_ID ? 'tiles' : 'quotations', 'followups']
@@ -400,14 +438,14 @@ function PhoneBar() {
   return <>
     <View role="navigation" accessibilityLabel="Primary" style={styles.phoneBar}>
       {priorities.map(item => <WorkspaceLink href={item.href} key={item.href} testID={`bottom-nav-${item.match}`}
-        accessibilityRole="link" accessibilityLabel={item.label} accessibilityState={{ selected: isActive(item) }}
+        accessibilityRole="link" accessibilityLabel={item.match === "kitchen-follow-ups" && followupCount != null ? `${item.label}, ${followupCount} pending` : item.label} accessibilityState={{ selected: isActive(item) }}
         aria-current={isActive(item) ? "page" : undefined}
         onPress={() => router.push(item.href as any)} style={styles.tab}>
         <View style={[styles.tabIconWrap, isActive(item) && styles.tabIconWrapActive]}>
-          <Feather name={item.icon} size={20} color={isActive(item) ? color.action : color.inkMid} />
+          <ItemIcon item={item} size={20} tint={isActive(item) ? color.action : color.inkMid} />
         </View>
         <Text numberOfLines={2} style={[styles.tabLabel, isActive(item) && styles.tabLabelActive]}>
-          {item.match === 'kitchen' ? 'Kitchen leads' : item.match === 'furniture' ? 'Furniture leads' : item.label}
+          {item.match === 'kitchen-dashboard' ? 'Overview' : item.match === 'kitchen' ? 'Kitchen leads' : item.match === 'furniture' ? 'Furniture leads' : item.label}
         </Text>
       </WorkspaceLink>)}
       <Pressable testID={notebook ? "bottom-nav-notebook-workspace" : "bottom-nav-more"}
@@ -429,8 +467,8 @@ function PhoneBar() {
         <Feather name={item.icon} size={18} color={color.inkMid} /><Text style={styles.moreLabel}>{item.label}</Text>
       </WorkspaceLink>)}
       <Hairline />
-      <View style={[styles.moreRow, { height: 'auto', minHeight: 56 }]}><Avatar name={staff?.full_name} />
-        <View style={{ flex: 1 }}><Text style={styles.moreLabel}>{staff?.full_name}</Text><Text style={{ color: color.inkMid }}>{roleLabels[staff?.role || '']}</Text></View>
+      <View style={[styles.moreRow, { height: 'auto', minHeight: 56 }]}><Avatar name={employeeDisplayName(staff?.full_name)} />
+        <View style={{ flex: 1 }}><Text style={styles.moreLabel}>{employeeDisplayName(staff?.full_name)}</Text><Text style={{ color: color.inkMid }}>{roleLabels[staff?.role || '']}</Text></View>
       </View>
       <Pressable accessibilityRole="button" accessibilityLabel="My account" style={styles.moreRow}
         onPress={() => { setMoreOpen(false); router.push('/(admin)/settings'); }}>

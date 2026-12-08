@@ -8,6 +8,7 @@ export const KITCHEN_STAGES: readonly KitchenStage[] = KITCHEN_WORKSPACE_PAGES.m
 export const KITCHEN_VISIBLE_STAGES: readonly KitchenStage[] = KITCHEN_VISIBLE_PAGES.map(page => page.stage);
 export const kitchenDisplayStage = (stage: KitchenStage): KitchenStage => stage === "production" ? "order" : stage;
 export const STAGE_LABELS = Object.fromEntries(KITCHEN_WORKSPACE_PAGES.map(page => [page.stage, page.label])) as Record<KitchenStage, string>;
+export type KitchenInterest = "Hot" | "Warm" | "Cold" | "Final";
 export type KitchenCustomer = { id: string; name: string; phone?: string | null; address?: string | null; email?: string | null; company?: string | null; property_name?: string | null; city?: string | null; state?: string | null; pincode?: string | null; gstin?: string | null; alternate_phone?: string | null; notes?: string | null; referrer_id?: string | null; referrer_name?: string | null; referrer_type?: "architect" | "interior_designer" | null; referrer_company?: string | null };
 export type KitchenAssignee = { id: string; full_name: string; role: string };
 export type KitchenLead = {
@@ -62,7 +63,10 @@ export type KitchenProject = {
   work_history?: { id?: string; reason?: string; at?: string; from_stage?: KitchenStage; workflow_cycle?: number; production?: KitchenWork; installation?: KitchenWork; completion_date?: string | null }[];
   order_amount?: string | null; final_order_amount?: string | null;
   duplicate_candidates?: { id: string; reference: string; stage: KitchenStage }[];
-  permissions?: { restricted?: boolean; can_choose_pdf?: boolean; can_open_pdf?: boolean; can_download_pdf?: boolean; can_update: boolean; can_view_order?: boolean; can_view_production?: boolean; can_update_order?: boolean; can_update_production?: boolean; can_assign: boolean; can_configure: boolean; can_approve_production?: boolean; can_approve_closure?: boolean; can_approve_exceptions?: boolean; can_review_duplicate?: boolean };
+  interest_status?: KitchenInterest | null;
+  previous_active_stage?: KitchenStage | null;
+  restore_stages?: KitchenStage[];
+  permissions?: { can_restore?: boolean; restricted?: boolean; can_choose_pdf?: boolean; can_open_pdf?: boolean; can_download_pdf?: boolean; can_update: boolean; can_view_order?: boolean; can_view_production?: boolean; can_update_order?: boolean; can_update_production?: boolean; can_assign: boolean; can_configure: boolean; can_approve_production?: boolean; can_approve_closure?: boolean; can_approve_exceptions?: boolean; can_review_duplicate?: boolean };
   status?: string; completion_date?: string | null; closure_pending_reason?: string | null; design_revision_pending?: boolean;
   design_versions?: KitchenVersion[]; quotation_versions?: KitchenVersion[]; orders?: KitchenOrder[]; production?: KitchenWork; installation?: KitchenWork;
   site_visits?: { id: string; date: string; actual: boolean; notes?: string | null }[]; revision_events?: { id: string; reason: string; version_id: string }[];
@@ -88,7 +92,7 @@ export type KitchenCreate = {
   identity_source_customer_id?: string; identity_source_floor_id?: string;
   idempotency_key: string; lead: KitchenLead;
 };
-export type KitchenCommand = "attachment_date" | "mark_lost" | "assign" | "move_stage" | "review_duplicate" | "edit_lead" | "convert" | "save_visit" | "save_cad" | "advance_stage" | "metadata" | "design_present" | "design_update" | "design_share" | "design_response" | "design_revision" | "design_handoff" | "quotation_receive" | "quotation_update" | "quotation_share" | "quotation_response" | "order_confirm" | "order_confirmation" | "order_update" | "order_document" | "order_advance" | "order_installment" | "order_installment_edit" | "order_installment_delete" | "order_material_arrived" | "installation_material_photos" | "order_amend" | "order_status" | "exception" | "production_update" | "production_document" | "installation_update" | "site_visit" | "approval";
+export type KitchenCommand = "set_interest" | "restore_lost" | "crm_move_stage" | "crm_edit_details" | "attachment_date" | "mark_lost" | "assign" | "move_stage" | "review_duplicate" | "edit_lead" | "convert" | "save_visit" | "save_cad" | "advance_stage" | "metadata" | "design_present" | "design_update" | "design_share" | "design_response" | "design_revision" | "design_handoff" | "quotation_receive" | "quotation_update" | "quotation_share" | "quotation_response" | "order_confirm" | "order_confirmation" | "order_update" | "order_document" | "order_advance" | "order_installment" | "order_installment_edit" | "order_installment_delete" | "order_material_arrived" | "installation_material_photos" | "order_amend" | "order_status" | "exception" | "production_update" | "production_document" | "installation_update" | "site_visit" | "approval";
 const options = { floorId: KITCHEN_FLOOR_ID, cacheMs: 0 };
 const query = (values: Record<string, string | number | undefined>) => {
   const entries = Object.entries(values).filter(([, value]) => value !== undefined && value !== "");

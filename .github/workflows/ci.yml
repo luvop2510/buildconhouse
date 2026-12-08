@@ -129,7 +129,7 @@ jobs:
       # Run only the explicitly isolated suite. Historical integration files
       # require deployed services and must never join this job by a broad glob.
       - name: Verify Kitchen persistence and shared showroom transfers
-        run: python -m pytest tests/integration/test_kitchen_projects_mongo.py tests/integration/test_kitchen_stage_access_mongo.py tests/integration/test_kitchen_work_save_recovery_mongo.py tests/integration/test_kitchen_version_summaries_mongo.py tests/integration/test_kitchen_design_form_mongo.py tests/integration/test_shared_followup_showroom_mongo.py -v
+        run: python -m pytest tests/integration/test_kitchen_projects_mongo.py tests/integration/test_kitchen_stage_access_mongo.py tests/integration/test_kitchen_work_save_recovery_mongo.py tests/integration/test_kitchen_version_summaries_mongo.py tests/integration/test_kitchen_design_form_mongo.py tests/integration/test_shared_followup_showroom_mongo.py tests/integration/test_kitchen_reminders_mongo.py -v
       - name: Verify four-department sales and reference accounting
         env:
           SALES_TEST_MONGO_URL: mongodb://127.0.0.1:27017
@@ -169,9 +169,6 @@ jobs:
           KITCHEN_TEST_MONGO_URL: mongodb://127.0.0.1:28124
           WORKFLOW_TEST_MONGO_URL: mongodb://127.0.0.1:28124/?replicaSet=deletion_qa
         run: python -m pytest tests/integration/test_quotation_send_mongo.py tests/integration/test_followup_postponement_mongo.py tests/integration/test_followup_planner_mongo.py -v
-      - name: Remove run-owned customer deletion replica
-        if: always()
-        run: docker rm -f customer-deletion-mongo || true
       - name: Start isolated Ground sales replica
         run: |
           docker run -d --name ground-sales-mongo --network host mongo:7.0 \
@@ -209,7 +206,11 @@ jobs:
         env:
           FORGE_AUDIT_PYTHON: python
           EXPO_NO_DOTENV: "1"
+          KITCHEN_TEST_MONGO_URL: mongodb://127.0.0.1:28124
         run: node scripts/test-kitchen-e2e.mjs
+      - name: Remove run-owned customer deletion replica
+        if: always()
+        run: docker rm -f customer-deletion-mongo || true
       - name: Preserve Kitchen browser evidence
         if: always()
         uses: actions/upload-artifact@v4

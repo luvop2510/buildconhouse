@@ -3,7 +3,7 @@ import { readFile } from 'node:fs/promises';
 import { resolve, sep } from 'node:path';
 import { performance } from 'node:perf_hooks';
 import { gzipSync } from 'node:zlib';
-import { mockSession } from './audit-fixtures';
+import { kitchenCRMReadFixture, mockSession } from './audit-fixtures';
 import { captureRuntimeHealth } from './runtime-health';
 
 function primaryContentJavascript(page: Page, baseURL: string) {
@@ -78,10 +78,18 @@ test('Kitchen bounded project page loads and searches within existing budgets', 
       closure: { require_manager_approval: true, manager_user_ids: [] }, exceptions: null,
       metrics: { hold_is_active: false, overdue_date: 'either', confirmed_value_include_completed: false, confirmed_value_include_cancelled: false },
       files: { allowed_types: ['application/pdf'], max_bytes: 786432 }, required_fields: null, history_corrections: null } });
-    if (url.pathname.endsWith('/dashboard')) return route.fulfill({ json: { configured: true, active_projects: 105,
-      stage_counts: { lead: 25, visit: 10, cad: 10, design: 10, quotation: 10, order: 10, production: 10, installation: 10, completed: 10 },
-      stage_customer_counts: { lead: 25, visit: 10, cad: 10, design: 10, quotation: 10, order: 10, production: 10, installation: 10, completed: 10 },
-      pending_approvals: 0, on_hold_projects: 2, next_action_overdue_projects: 10, completion_overdue_projects: 5, active_order_value: '100000.00', overdue_projects: 10, confirmed_order_value: '100000.00' } });
+    if (url.pathname.endsWith('/crm/overview')) return route.fulfill({ json: {
+      pipelines: { lead: { Hot: 0, Warm: 0, Cold: 0, Final: 0, Unrated: 25 }, visit: { Hot: 0, Warm: 0, Cold: 0, Final: 0, Unrated: 10 } },
+    } });
+    if (url.pathname.endsWith('/crm/reminders/pending')) return route.fulfill({ json: { pending: 0 } });
+    if (url.pathname.endsWith('/crm/reminders/summary')) return route.fulfill({ json: {
+      counts: { today: 0, overdue: 0, upcoming: 0, no_date: 0, completed: 0, all: 0 }, pending: 0, attention: [], recent: [],
+    } });
+    if (url.pathname.endsWith('/crm/projects')) {
+      const search = url.searchParams.get('search');
+      return route.fulfill({ json: { rows: search ? [rows[49]] : rows.slice(0, 25),
+        total: search ? 1 : 105, page: 1, limit: 25, cities: [], interiors: [], date_label: 'Lead date' } });
+    }
     if (url.pathname === '/api/kitchen-projects') {
       const search = url.searchParams.get('search');
       return route.fulfill({ json: { rows: search ? [rows[49]] : rows.slice(0, 25), total: search ? 1 : 105, page: 1, limit: 25 } });
@@ -96,7 +104,7 @@ test('Kitchen bounded project page loads and searches within existing budgets', 
   const readyMs = performance.now() - start;
   javascript.ready('/kitchen/stages/lead');
   expect(readyMs).toBeLessThan(2500);
-  const query = reads.filter(read => read.path === '/api/kitchen-projects');
+  const query = reads.filter(read => read.path === '/api/kitchen-projects/crm/projects');
   expect(query).toHaveLength(1);
   expect(query[0].limit).toBe('25');
   expect(query[0].floor).toBe('second-floor');
@@ -121,17 +129,17 @@ test('Kitchen bounded project page loads and searches within existing budgets', 
   const projectsReadyMs = performance.now() - projectsStart;
   javascript.ready('/kitchen/projects');
   expect(projectsReadyMs, 'All-project queue primary content').toBeLessThan(2500);
-  expect(reads.filter(read => read.path === '/api/kitchen-projects').at(-1)?.floor).toBe('second-floor');
-  expect(reads.filter(read => read.path === '/api/kitchen-projects').at(-1)?.limit).toBe('25');
+  expect(reads.filter(read => read.path === '/api/kitchen-projects/crm/projects').at(-1)?.floor).toBe('second-floor');
+  expect(reads.filter(read => read.path === '/api/kitchen-projects/crm/projects').at(-1)?.limit).toBe('25');
   javascript.begin();
   const dashboardStart = performance.now();
   await page.goto('/kitchen', { waitUntil: 'domcontentloaded' });
-  await expect(page.getByTestId('kitchen-dashboard-count-lead')).toHaveText('25');
-  await expect(page.getByTestId('kitchen-dashboard-stages').getByRole('link')).toHaveCount(8);
+  await expect(page.getByTestId('kitchen-kpi-open-leads')).toHaveAccessibleName('Open leads, 25. Before a showroom visit');
   const dashboardReadyMs = performance.now() - dashboardStart;
   javascript.ready('/kitchen');
   expect(dashboardReadyMs, 'Dashboard primary content').toBeLessThan(2500);
   if (browserName === 'chromium') await (await page.context().newCDPSession(page)).send('Emulation.setCPUThrottlingRate', { rate: 4 });
+  await page.getByTestId('kitchen-universal-search-open').click();
   const globalSearchStart = performance.now();
   await page.getByTestId('kitchen-universal-search').fill('customer 49');
   await expect(page.getByTestId('kitchen-search-project-kitchen-performance-49')).toBeVisible();
@@ -155,16 +163,6 @@ test('Kitchen stage, long history and private document lists meet existing prima
   const runtime = captureRuntimeHealth(page);
   const javascript = primaryContentJavascript(page, baseURL!);
   const unexpected: string[] = [];
-  await page.addInitScript(() => {
-    const observed = window as unknown as { kitchenHistoryFormats: number };
-    observed.kitchenHistoryFormats = 0;
-    const original = Date.prototype.toLocaleTimeString;
-    const activityTime = Date.parse('2026-10-20T10:00:00.000Z');
-    Date.prototype.toLocaleTimeString = function (this: Date, ...args: Parameters<Date["toLocaleTimeString"]>) {
-      if (this.getTime() === activityTime) observed.kitchenHistoryFormats++;
-      return original.apply(this, args);
-    };
-  });
   const project = {
     id: 'kitchen-heavy', reference: 'KIT-HEAVY', project_reference: 'KIT-HEAVY', customer_id: 'heavy-customer',
     customer: { id: 'heavy-customer', name: 'Synthetic long-running kitchen', phone: '9900000001' },
@@ -188,6 +186,15 @@ test('Kitchen stage, long history and private document lists meet existing prima
     if (route.request().method() !== 'GET') unexpected.push('unexpected mutation');
     const pathname = new URL(route.request().url()).pathname;
     await new Promise(done => setTimeout(done, 200));
+    const crmFixture = kitchenCRMReadFixture(pathname);
+    if (crmFixture) return route.fulfill({ json: crmFixture });
+    if (pathname === "/api/kitchen-projects/crm/projects/kitchen-heavy") return route.fulfill({ json: {
+      id: project.id,
+      history: [...project.activity].reverse().map(row => ({
+        id: row.id, type: "stage_changed", title: "Stage changed", actor_name: row.actor_name, at: row.at,
+        note: `Next step: ${row.payload.changes.next_action.before} → ${row.payload.changes.next_action.after}`,
+      })),
+    } });
     if (pathname.endsWith('/configuration')) return route.fulfill({ json: { version: 1, decision_contract: '2026-10-20', department_manager_user_ids: [], files: { max_bytes: 786432, allowed_types: ['application/pdf'] } } });
     if (pathname.endsWith('/assignees')) return route.fulfill({ json: { rows: [] } });
     if (pathname.endsWith('/file-transfers')) return route.fulfill({ json: { transfer: null } });
@@ -207,16 +214,16 @@ test('Kitchen stage, long history and private document lists meet existing prima
     javascript.ready(`/kitchen/kitchen-heavy${suffix}`);
     expect(timings[label], `${label} primary content`).toBeLessThan(2500);
     if (label === 'history') {
-      await expect(page.getByText('500 records', { exact: true })).toBeVisible();
-      const formattingWork = () => page.evaluate(() => (window as unknown as { kitchenHistoryFormats: number }).kitchenHistoryFormats);
-      expect(await formattingWork(), 'Only visible activity needs date formatting, including initial rerenders').toBeLessThan(250);
+      const timeline = page.getByTestId('kitchen-history-sheet').getByTestId('kitchen-crm-timeline');
+      await expect(timeline.getByText('500', { exact: true })).toBeVisible();
+      await expect(timeline.getByRole('listitem')).toHaveCount(30);
       if (browserName === 'chromium') await (await page.context().newCDPSession(page)).send('Emulation.setCPUThrottlingRate', { rate: 4 });
       const expand = performance.now();
-      await page.getByRole('button', { name: 'Show earlier records', exact: true }).click();
-      await expect(page.getByText('next action: Step 440 → Step 441', { exact: true })).toBeVisible();
+      await timeline.getByRole('button', { name: 'Show earlier records', exact: true }).click();
+      await expect(timeline.getByText('Next step: Step 440 → Step 441', { exact: true })).toBeVisible();
       timings.historyExpand = performance.now() - expand;
       expect(timings.historyExpand).toBeLessThan(1500);
-      expect(await formattingWork(), 'Expansion must not eagerly format all 500 records').toBeLessThan(250);
+      await expect(timeline.getByRole('listitem')).toHaveCount(60);
       if (browserName === 'chromium') await (await page.context().newCDPSession(page)).send('Emulation.setCPUThrottlingRate', { rate: 1 });
     }
     if (label === 'documents') {

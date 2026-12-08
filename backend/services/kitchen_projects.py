@@ -17,7 +17,8 @@ from pydantic import ValidationError
 from pymongo.errors import DuplicateKeyError, ExecutionTimeout
 
 from models_kitchen import (AdvancePayload, AttachmentDate, CadFields, ConfigurePolicy,
-                            LeadCustomer, LeadFields, LostPayload, MetadataPayload, PolicyFields, STAGES, VisitFields, AssignmentPayload)
+                            LeadCustomer, LeadFields, LostPayload, MetadataPayload, PolicyFields, STAGES, VisitFields, AssignmentPayload,
+                            CrmDetailsPayload, InterestPayload, INTEREST_STATUSES)
 from services import kitchen_access as access
 from services import kitchen_workflow as workflow
 from services.canonical_customers import reuse_customer_for_floor
@@ -182,6 +183,38 @@ def current_status(project):
     return project.get(stage, {}).get("status", "Pending")
 
 
+def previous_active_stage(project):
+    loss = project.get("lost_customer") or {}
+    if loss.get("stage") in STAGES[:-1]:
+        return loss["stage"]
+    for entry in reversed(project.get("activity") or []):
+        if entry.get("type") == "mark_lost":
+            stage = (entry.get("payload") or {}).get("from_stage")
+            return stage if stage in STAGES[:-1] else None
+    if project.get("stage") == "lead" and (project.get("lead") or {}).get("status") == "Lost":
+        return "lead"
+    return None
+
+
+def lost(project):
+    return project.get("lifecycle_status") == "Lost" or project.get("status") == "Lost"
+
+
+def restoration_fields(project, user, can_update):
+    is_lost = lost(project)
+    can_restore = is_lost and can_update and (project.get("duplicate_review") or {}).get("status") != "duplicate"
+    previous = previous_active_stage(project) if is_lost else None
+    return {
+        "previous_active_stage": previous if previous in access.allowed_stages(user) else None,
+        "restore_stages": [stage for stage in STAGES[:-1] if stage in access.allowed_stages(user)] if can_restore else [],
+        "can_restore": bool(can_restore),
+    }
+
+
+def valid_interest(value):
+    return value if value in INTEREST_STATUSES else None
+
+
 def required_fields_error(project, stage, policy):
     """Configured fields apply to creation and leaving a stage, allowing drafts."""
     fields = (policy.get("required_fields") or {}).get(stage, [])
@@ -232,6 +265,18 @@ def transition_error(project, target, policy):
             return "Design Status must be Completed and Design Progress must be 100%"
         return None
     return workflow.transition(project, target, policy)
+
+
+def require_crm_transition(project, target, policy):
+    """Validate each forward boundary reached by the compact stage picker."""
+    index = STAGES.index(project["stage"])
+    target_index = STAGES.index(target)
+    if index > target_index:
+        return
+    for current, following in zip(STAGES[index:target_index], STAGES[index + 1:target_index + 1]):
+        reason = transition_error({**project, "stage": current}, following, policy)
+        if reason:
+            raise HTTPException(422, reason)
 
 
 class KitchenProjectService:
@@ -407,6 +452,9 @@ class KitchenProjectService:
             can_choose_pdf=access.pdf_allowed(user, project["stage"], "choose"),
             can_open_pdf=access.pdf_allowed(user, project["stage"], "open"),
             can_download_pdf=access.pdf_allowed(user, project["stage"], "download"))
+        restoration = restoration_fields(project, user, result["permissions"]["can_update"])
+        result["permissions"]["can_restore"] = restoration.pop("can_restore")
+        result.update(restoration, interest_status=valid_interest(project.get("interest_status")))
         result["permissions"]["can_review_duplicate"] = access.owner(user)
         for scope in ("production", "closure"):
             result["permissions"][f"can_approve_{scope}"] = access.department_manager(user, policy) and result["permissions"]["can_update"]
@@ -709,12 +757,16 @@ class KitchenProjectService:
         selector = duplicate_selector(customer_id, project["customer_phone_normalized"], project["customer_name_normalized"], project_id)
         candidates = await self.db.kitchen_projects.find(selector, {"_id": 0, "id": 1}).limit(100).to_list(100)
         project["duplicate_review"] = {"status": "pending" if candidates else "cleared", "candidate_ids": [row["id"] for row in candidates]}
-        project["activity"] = [event(user, "project.created", {"customer_id": customer_id})]
+        project["activity"] = [event(user, "project.created", {
+            "customer_id": customer_id, "lead": {field: lead.get(field) for field in ("lead_date", "lead_source", "site_location", "kitchen_type", "notes", "status")},
+        })]
         project["command_receipts"] = [{"actor_id": user.id, "key": body.idempotency_key,
                                          "fingerprint": digest, "version": 1, "command": "create"}]
         required = required_fields_error(project, "lead", policy)
         if required:
             raise HTTPException(422, required)
+        if body.customer is not None and body.customer.city:
+            project["crm_details"] = {"city": body.customer.city}
         bounded(project)
         # This permanent, idempotent pin and customer deletion's tombstone
         # compete on the SAME Mongo document. Whichever wins excludes the
@@ -791,13 +843,13 @@ class KitchenProjectService:
                     raise HTTPException(403, "Choosing a PDF is not permitted")
                 if "amount" in body.payload:
                     raise HTTPException(403, "Commercial values are not permitted")
-        if project.get("lifecycle_status") == "Lost":
+        if project.get("lifecycle_status") == "Lost" and body.command not in {"set_interest", "restore_lost"}:
             raise HTTPException(422, "Lost projects cannot be changed")
         # Replays above are read-only acknowledgments of committed work. New
         # routine writes must respect an owner hold/cancellation in every stage,
         # including early-stage/plan commands outside workflow.apply. Duplicate
         # review retains its explicit authority checks below.
-        if project.get("lifecycle_status") in {"On Hold", "Cancelled"} and body.command not in {"order_status", "exception", "review_duplicate", "move_stage"}:
+        if project.get("lifecycle_status") in {"On Hold", "Cancelled"} and body.command not in {"order_status", "exception", "review_duplicate", "move_stage", "set_interest"}:
             raise HTTPException(422, "The owner must resume this held or cancelled project before routine changes")
         await access.require_current_task(self.db, user, project, policy)
         if body.expected_version != project["version"]:
@@ -818,6 +870,52 @@ class KitchenProjectService:
             loss = validate(LostPayload, payload)
             updated["lifecycle_status"] = "Lost"
             updated["lost_customer"] = {"reason": loss.reason, "stage": project["stage"], "at": timestamp(), "actor_id": user.id, "actor_name": user.full_name}
+        elif command == "set_interest":
+            updated["interest_status"] = validate(InterestPayload, payload).status
+        elif command == "restore_lost":
+            if not lost(project):
+                raise HTTPException(422, "Only lost projects can be restored")
+            target = validate(AdvancePayload, payload).target_stage
+            if target == "completed":
+                raise HTTPException(422, "Choose an ongoing stage")
+            if target not in access.allowed_stages(user):
+                raise HTTPException(403, "You do not have access to the selected stage")
+            if (project.get("duplicate_review") or {}).get("status") == "duplicate":
+                raise HTTPException(422, "Ask the owner to review this duplicate lead before restoring it")
+            updated["lifecycle_status"] = None
+            updated.pop("lost_customer", None)
+            if (updated.get("lead") or {}).get("status") == "Lost":
+                old_status = next((before["status"] for entry in reversed(project.get("activity") or [])
+                    if (before := ((entry.get("payload") or {}).get("changes", {}).get("lead", {}).get("before") or {}))
+                    and before.get("status") in {"New", "Contacted", "Qualified"}), "New")
+                updated["lead"] = {**updated["lead"], "status": old_status, "lost_reason": None}
+            require_crm_transition(updated, target, policy)
+            updated["stage"] = target
+        elif command == "crm_edit_details":
+            details = validate(CrmDetailsPayload, payload).model_dump(exclude_unset=True)
+            semantic_updates = access.semantic_stages(user, "update")
+            lead_fields = {"project_site": "site_location", "lead_date": "lead_date", "source": "lead_source",
+                           "budget": "budget", "kitchen_preference": "kitchen_type"}
+            lead_edits = {saved: details[field] for field, saved in lead_fields.items() if field in details}
+            if (lead_edits or "referrer_id" in details) and "lead" not in semantic_updates:
+                raise HTTPException(403, "Kitchen lead details are not editable for this account")
+            if "budget" in details and access.restricted(user):
+                raise HTTPException(403, "Commercial values are not permitted")
+            updated["lead"].update(lead_edits)
+            if "referrer_id" in details:
+                reference_fields = await self.referrer_fields(details["referrer_id"])
+                updated["lead"].update(reference_fields)
+                updated.update(reference_fields)
+            updated["crm_details"] = {**(project.get("crm_details") or {}),
+                **{field: details[field] for field in ("city", "site_address") if field in details}}
+        elif command == "crm_move_stage":
+            target = validate(AdvancePayload, payload).target_stage
+            require_crm_transition(project, target, policy)
+            updated["stage"] = target
+            updated["manual_stage_navigation"] = True
+            updated["closure_pending_reason"] = None
+            if target == "completed" and not updated.get("completion_date"):
+                updated["completion_date"] = datetime.now(timezone(timedelta(hours=5, minutes=30))).date().isoformat()
         elif command == "assign":
             assignment = validate(AssignmentPayload, payload)
             employee = await self.resolve_assignee(user, assignment.user_id)
@@ -938,23 +1036,24 @@ class KitchenProjectService:
             workflow.apply(updated, command, payload, policy, user, timestamp(), validate)
         else:
             raise HTTPException(422, "Unsupported Kitchen command")
-        if project["stage"] == "completed" and command not in {"exception", "move_stage", "attachment_date", "order_installment", "order_installment_edit", "order_installment_delete", "order_material_arrived"}:
+        if project["stage"] == "completed" and command not in {"exception", "move_stage", "set_interest", "crm_edit_details", "attachment_date", "order_installment", "order_installment_edit", "order_installment_delete", "order_material_arrived"}:
             raise HTTPException(422, "The owner must explicitly reopen a completed project before editing it")
-        if updated["stage"] != project["stage"] and command not in {"exception", "move_stage"}:
+        if updated["stage"] != project["stage"] and command not in {"exception", "move_stage", "restore_lost"}:
             required = required_fields_error(updated, project["stage"], policy)
             if required:
                 raise HTTPException(422, required)
         updated["version"] += 1
         updated["updated_at"], updated["updated_by"] = timestamp(), user.id
-        updated["status"] = current_status(updated)
-        updated["order_amount_paise"] = int(Decimal(updated.get("order_amount") or "0") * 100)
-        updated["approval_subjects"] = {scope: workflow.subject(updated, scope) for scope in ("production", "closure") if updated.get("orders")}
-        updated["approval_decisions"] = {scope: next((a for a in reversed(updated["approvals"]) if a["scope"] == scope), None)
-                                         for scope in ("production", "closure")}
-        updated["assigned_to"] = updated["assignments"].get(updated["stage"])
-        updated["assigned_to_name"] = updated["assignment_names"].get(updated["stage"])
+        if command != "set_interest":
+            updated["status"] = current_status(updated)
+            updated["order_amount_paise"] = int(Decimal(updated.get("order_amount") or "0") * 100)
+            updated["approval_subjects"] = {scope: workflow.subject(updated, scope) for scope in ("production", "closure") if updated.get("orders")}
+            updated["approval_decisions"] = {scope: next((a for a in reversed(updated["approvals"]) if a["scope"] == scope), None)
+                                             for scope in ("production", "closure")}
+            updated["assigned_to"] = updated["assignments"].get(updated["stage"])
+            updated["assigned_to_name"] = updated["assignment_names"].get(updated["stage"])
         record = {"fields": sorted(payload), "from_stage": project["stage"], "to_stage": updated["stage"], "changes": {}}
-        for field in ("lead", "visit", "cad", "production", "installation", "assignments", "next_action", "deadline", "target_completion_date", "duplicate_review", "lifecycle_status", "lost_customer", "workflow_cycle", "commercial_basis_invalidated", "manual_stage_navigation", "completion_date", "closure_pending_reason", "customer_order_confirmation", "final_design_version_id"):
+        for field in ("lead", "visit", "cad", "production", "installation", "assignments", "next_action", "deadline", "target_completion_date", "duplicate_review", "lifecycle_status", "lost_customer", "interest_status", "crm_details", "workflow_cycle", "commercial_basis_invalidated", "manual_stage_navigation", "completion_date", "closure_pending_reason", "customer_order_confirmation", "final_design_version_id"):
             if project.get(field) != updated.get(field):
                 record["changes"][field] = {"before": project.get(field), "after": updated.get(field)}
         if command == "attachment_date":
@@ -1000,7 +1099,8 @@ class KitchenProjectService:
                 record["changes"]["advance"] = {
                     "before": project["orders"][-1].get("advance"),
                     "after": updated["orders"][-1].get("advance")}
-        updated["activity"].append(event(user, command, record))
+        if command != "set_interest" or "interest_status" in record["changes"]:
+            updated["activity"].append(event(user, command, record))
         updated["command_receipts"].append({"actor_id": user.id, "key": body.idempotency_key, "fingerprint": digest,
                                               "version": updated["version"], "command": command, "source_stage": project["stage"]})
         bounded(updated)

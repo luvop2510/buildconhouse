@@ -181,14 +181,14 @@ test('retired view bookmarks use the compact list through width changes', async 
   const list = page.getByTestId('kitchen-compact-list');
   await expect(list).toBeVisible();
   await expect(page.getByTestId('kitchen-table')).toHaveCount(0);
-  for (const label of ['Phone', 'Architect / Interior']) await expect(list).toContainText(label);
+  for (const label of ['Contact Number', 'Interior Name']) await expect(list).toContainText(label);
   await expect(list).not.toContainText('Site location');
   await expect(list).not.toContainText('Budget');
   await expect(list).not.toContainText('Lead source');
   await health.assertHealthy();
 });
 
-test('Kitchen has no filters and navigation stays within the nine queues', async ({ page }, testInfo) => {
+test('Kitchen filters stay above the table and stage navigation reaches the Design queue', async ({ page }, testInfo) => {
   const health = captureRuntimeHealth(page);
   const pending = new Set<import('@playwright/test').Request>();
   let activity = Date.now();
@@ -199,12 +199,14 @@ test('Kitchen has no filters and navigation stays within the nine queues', async
   await seedBrowser(page);
   await page.goto('/kitchen/stages/visit');
   await expect(page.getByTestId('kitchen-filters-open')).toHaveCount(0);
-  await expect(page.getByTestId('kitchen-status-filter')).toHaveCount(0);
+  await expect(page.getByTestId('kitchen-crm-filters').getByRole('combobox', { name: 'Status', exact: true })).toBeVisible();
   await expect(page.getByTestId('kitchen-date-from')).toHaveCount(0);
-  const queueRead = page.waitForResponse(response => response.request().method() === 'GET' && new URL(response.url()).pathname === '/api/kitchen-projects' && new URL(response.url()).searchParams.get('stage') === 'design');
+  const queueRead = page.waitForResponse(response => response.request().method() === 'GET' && new URL(response.url()).pathname === '/api/kitchen-projects/crm/projects' && new URL(response.url()).searchParams.get('stage') === 'design');
   await expect(page.getByTestId('kitchen-stage-navigation')).toHaveCount(0);
   await page.getByTestId('kitchen-dashboard-link').click();
-  await page.getByTestId('kitchen-dashboard-stage-design').click();
+  const allStages = page.getByRole('button', { name: 'All stages', exact: true });
+  if (await allStages.isVisible()) await allStages.click();
+  await page.getByRole('link', { name: 'Design', exact: true }).click();
   await expect(page).toHaveURL(/\/kitchen\/stages\/design$/);
   const response = await queueRead;
   expect(response.ok()).toBeTruthy();

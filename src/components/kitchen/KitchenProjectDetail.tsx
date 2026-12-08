@@ -22,8 +22,11 @@ import { kitchenProjectPath, kitchenStage, useKitchenDraft, useKitchenProject } 
 import { useKitchenAutosave } from "./KitchenAutosave";
 import { kitchenHasFinalDesign, kitchenHasFinalQuotation } from "./KitchenVersions";
 import { formatPhone } from "@/src/utils/phone";
-import { KitchenFollowupHistory, KitchenStageFollowups } from "./KitchenStageFollowups";
+import { KitchenStageFollowups } from "./KitchenStageFollowups";
 import { KitchenCustomerDeletion } from "./KitchenCustomerDeletion";
+import { KitchenInterestSelect } from "./KitchenInterestSelect";
+import { KitchenRestoreButton, KitchenRestoreProject } from "./KitchenRestoreProject";
+import { KitchenCRMProjectHistory } from "./KitchenCRMProjectHistory";
 
 type ProjectPage = "overview" | "stage" | "documents" | "history" | "assignments" | "exceptions";
 
@@ -38,6 +41,7 @@ export function KitchenProjectDetail({ page = "stage" }: { page?: ProjectPage })
   const router = useRouter();
   const [panel, setPanel] = useState<ProjectPage | "workflow" | "assignee" | "advance" | "visits" | null>(["documents", "history", "assignments", "exceptions"].includes(page) ? page : null);
   const [lostOpen, setLostOpen] = useState(false);
+  const [restoreOpen, setRestoreOpen] = useState(false);
   const [lostReason, setLostReason] = useState("");
   const [detailsExpanded, setDetailsExpanded] = useState(details === "1");
   const lastStage = useRef(project?.stage);
@@ -92,6 +96,11 @@ export function KitchenProjectDetail({ page = "stage" }: { page?: ProjectPage })
       <ScrollView horizontal keyboardShouldPersistTaps="handled" showsHorizontalScrollIndicator={false} style={{ flexGrow: 0 }} contentContainerStyle={{ gap: spacing.sm }} testID="kitchen-project-stages" accessibilityLabel="Kitchen stages">
         {KITCHEN_VISIBLE_STAGES.map((stage, index) => hasAccess(`kitchen-${stage}`) ? <NavigationLink key={stage} href={path(`/stages/${stage}`) as any} testID={`kitchen-project-stage-${stage}`} accessibilityState={{ selected: selected === stage }} aria-current={selected === stage ? "page" : undefined} style={{ flexShrink: 0, minHeight: 44, justifyContent: "center", paddingHorizontal: spacing.md, borderWidth: 1, borderColor: selected === stage ? colors.brand : colors.border, borderRadius: 8, backgroundColor: selected === stage ? colors.brandTint : colors.surfaceSecondary }}><Text numberOfLines={1} style={type.body}>{index + 1}. {STAGE_LABELS[stage]}</Text></NavigationLink> : null)}
       </ScrollView>
+      <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: spacing.sm }}>
+        <Text style={type.label}>Interest status</Text>
+        <KitchenInterestSelect projectId={project.id} value={project.interest_status} version={project.version}
+          editable={canUpdate} disabled={disabled || state.dirty || submission.busy} onSaved={updateProject} />
+      </View>
       {selected === currentStage && canUpdate && !held ? <StageNavigation project={project} disabled={disabled} /> : null}
       {selected === currentStage && ["visit", "quotation"].includes(selected) && canUpdate && !held ? <Button label="Mark customer as lost" icon="user-x" variant="secondary" disabled={disabled || state.dirty} onPress={() => { setLostReason(""); setLostOpen(true); }} testID={`kitchen-${selected}-mark-lost`} /> : null}
       {state.dirty && ["visit", "quotation"].includes(selected) ? <Text style={type.caption}>Save your changes before marking the customer lost.</Text> : null}
@@ -101,7 +110,19 @@ export function KitchenProjectDetail({ page = "stage" }: { page?: ProjectPage })
       </View>
       {retainedDraft ? <Alert tone="info" title="Drafts retained" description="The latest saved record is loaded. Your unsaved entries are kept for review." /> : null}
       <ErrorNotice error={submission.error} stale={submission.stale} onReload={reload} />
-      {held ? <Alert tone="warning" title={`Project ${project.lifecycle_status}`} description={project.lifecycle_status === "Lost" ? `Lost reason: ${project.lost_customer?.reason || "Not recorded"}` : "The owner must resume the project before routine work can continue."} /> : null}
+      {held ? <View style={{ gap: spacing.sm, padding: spacing.md, borderWidth: 1, borderColor: colors.warningBorder, borderRadius: 8, backgroundColor: colors.warningBg, flexDirection: "row", flexWrap: "wrap", alignItems: "center", justifyContent: "space-between" }}>
+        <View role="status" style={{ flexGrow: 1, flexBasis: 200, gap: 4 }}>
+          <Text style={[type.bodyStrong, { color: colors.warning }]}>Project {project.lifecycle_status}</Text>
+          <Text style={[type.bodySm, { color: colors.warning }]}>{project.lifecycle_status === "Lost" ? `Lost reason: ${project.lost_customer?.reason || project.lead.lost_reason || "Not recorded"}` : "The owner must resume the project before routine work can continue."}</Text>
+        </View>
+        {project.permissions?.can_restore ? <KitchenRestoreButton disabled={loading || Boolean(failure) || submission.busy || state.dirty || state.deletionReview || state.documentSubmission.busy} onPress={() => setRestoreOpen(true)} testID="kitchen-project-restore" /> : null}
+      </View> : null}
+      {restoreOpen ? <KitchenRestoreProject project={project} onClose={() => setRestoreOpen(false)} onSaved={restored => {
+        setRestoreOpen(false);
+        updateProject(restored);
+        const restoredStage = kitchenDisplayStage(restored.stage);
+        if (restoredStage !== currentStage) router.replace(path(`/stages/${restoredStage}`) as any);
+      }} /> : null}
       <View testID="kitchen-current-task-region" style={{ gap: spacing.md, width: "100%", minWidth: 0 }}>
         {selected !== currentStage ? <Alert tone="info" title="Stage records" description={future ? `Preview of ${STAGE_LABELS[selected]}. Open the current stage to move this project.` : `This project is now in ${STAGE_LABELS[project.stage]}. Earlier records are read only.`} action={<Button label={actionLabel} variant="secondary" onPress={() => router.replace(path(`/stages/${kitchenDisplayStage(project.stage)}`) as any)} testID="kitchen-open-current-stage" />} /> : null}
         {!canUpdate ? <View testID="kitchen-read-only-notice"><Alert tone="info" title="View only" description="Changes and uploads require permission for this project's current stage." /></View> : null}
@@ -110,6 +131,7 @@ export function KitchenProjectDetail({ page = "stage" }: { page?: ProjectPage })
         <EarlyStage project={project} stage={selected} disabled={disabled || Boolean(held)} />
         <CommercialStages project={project} stage={selected} disabled={disabled || Boolean(held)} command={command} />
         <KitchenStageFollowups key={`${project.id}:${selected}`} project={project} stage={selected} disabled={disabled} />
+        <KitchenCRMProjectHistory projectId={project.id} version={project.version} />
       </View>
       <Sheet scroll visible={lostOpen} onClose={() => setLostOpen(false)} title="Mark customer as lost" testID="kitchen-lost-sheet"><View style={{ gap: spacing.md }}><Text style={type.body}>Record why this customer was lost. This closes the project for changes.</Text><TextField label="Lost reason" value={lostReason} onChangeText={setLostReason} multiline testID="kitchen-lost-reason" /><Button label="Mark customer as lost" variant="danger" disabled={!lostReason.trim() || disabled} loading={submission.busy} onPress={() => { void command("mark_lost", { reason: lostReason.trim() }).then(ok => { if (ok) setLostOpen(false); }); }} testID="kitchen-confirm-lost" /></View></Sheet>
       <KitchenCustomerDeletion project={project} />
@@ -264,7 +286,7 @@ function ProjectExceptions({ project, disabled }: { project: KitchenProject; dis
   </View>;
 }
 
-const historyCategories = { activity: "Activity", designs: "Design versions", quotations: "Quotation versions", revisions: "Customer revisions", orders: "Orders", visits: "Site visits", approvals: "Approvals", work: "Earlier work cycles", exceptions: "Owner changes & review" };
+const historyCategories = { activity: "Conversations & stages", audit: "Audit history", designs: "Design versions", quotations: "Quotation versions", revisions: "Customer revisions", orders: "Orders", visits: "Site visits", approvals: "Approvals", work: "Earlier work cycles", exceptions: "Owner changes & review" };
 function ProjectHistory({ project }: { project: KitchenProject }) {
   const params = useLocalSearchParams<{ category?: string }>();
   const { policy } = useKitchenProject();
@@ -274,7 +296,7 @@ function ProjectHistory({ project }: { project: KitchenProject }) {
   const documentName = (id?: string | null) => id ? project.attachments?.find(file => file.id === id)?.filename || "Saved project attachment" : "Not attached";
   const versionName = (id: string) => { const design = project.design_versions?.find(row => row.id === id); const quote = project.quotation_versions?.find(row => row.id === id); return design ? `Design version ${design.number}` : quote ? `Quotation ${quote.number}` : null; };
   let entries: { id: string; title: string; lines: string[]; url?: string }[] = [];
-  if (category === "activity") entries = (project.activity || []).slice(-limit).reverse().map(event => {
+  if (category === "audit") entries = (project.activity || []).slice(-limit).reverse().map(event => {
     const payload = event.payload || {};
     const stageNames = (stage: unknown) => KITCHEN_STAGES.includes(stage as KitchenStage) ? STAGE_LABELS[stage as KitchenStage] : String(stage);
     const subject = typeof payload.subject_id === "string" ? versionName(payload.subject_id) : null;
@@ -307,17 +329,16 @@ function ProjectHistory({ project }: { project: KitchenProject }) {
     entries = [...(project.exceptions || [])].reverse().map(event => ({ id: event.id, title: `${event.action.replaceAll("_", " ")}${event.status ? ` · ${event.status}` : ""}`, lines: [event.reason, `${actor(event.actor_id)} · ${displayDate(event.at)}`] }));
     if (project.duplicate_review?.reason) entries.push({ id: "duplicate-review", title: `Duplicate review · ${project.duplicate_review.status}`, lines: [project.duplicate_review.reason, `${actor(project.duplicate_review.reviewed_by)} · ${displayDate(project.duplicate_review.reviewed_at)}`] });
   }
-  const recordCount = category === "activity" ? project.activity?.length || 0 : entries.length;
+  const recordCount = category === "audit" ? project.activity?.length || 0 : entries.length;
   return <View style={{ gap: spacing.md, width: "100%", maxWidth: 860, alignSelf: "center" }}>
     <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center", gap: spacing.md }}>
-      <Menu triggerLabel="Choose history category" triggerTestID="kitchen-history-category" align="left" items={Object.entries(historyCategories).map(([key, label]) => ({ label, onPress: () => { setLimit(30); setCategory(key as keyof typeof historyCategories); } }))}><Text style={type.titleMd}>{historyCategories[category]} ▾</Text></Menu><Text style={type.caption}>{recordCount} records</Text>
+      <Menu triggerLabel="Choose history category" triggerTestID="kitchen-history-category" align="left" items={Object.entries(historyCategories).map(([key, label]) => ({ label, onPress: () => { setLimit(30); setCategory(key as keyof typeof historyCategories); } }))}><Text style={type.titleMd}>{historyCategories[category]} ▾</Text></Menu>{category !== "activity" ? <Text style={type.caption}>{recordCount} records</Text> : null}
     </View>
-    <KitchenPanel>{!entries.length ? <Text style={type.bodyMuted}>No {historyCategories[category].toLowerCase()} recorded.</Text> : entries.slice(0, limit).map(entry => <View key={entry.id} style={{ gap: spacing.sm, paddingVertical: spacing.md, borderBottomWidth: 1, borderColor: colors.border }}>
+    {category === "activity" ? <KitchenCRMProjectHistory projectId={project.id} version={project.version} /> : <KitchenPanel>{!entries.length ? <Text style={type.bodyMuted}>No {historyCategories[category].toLowerCase()} recorded.</Text> : entries.slice(0, limit).map(entry => <View key={entry.id} style={{ gap: spacing.sm, paddingVertical: spacing.md, borderBottomWidth: 1, borderColor: colors.border }}>
       <Text style={type.bodyStrong}>{entry.title}</Text>{entry.lines.map((line, index) => <Text key={index} style={type.bodyMuted}>{line}</Text>)}
       {entry.url ? <Button label="Open reference" variant="secondary" onPress={() => void Linking.openURL(entry.url!)} /> : null}
-    </View>)}</KitchenPanel>
+    </View>)}</KitchenPanel>}
     {recordCount > limit ? <Button label="Show earlier records" variant="secondary" onPress={() => setLimit(value => value + 30)} /> : null}
-    {category === "activity" ? <KitchenFollowupHistory projectId={project.id} /> : null}
   </View>;
 }
 function auditChangeLines(changes: unknown, actor: (id?: string) => string) {

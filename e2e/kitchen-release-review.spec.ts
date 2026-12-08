@@ -206,10 +206,11 @@ for (const stage of ['visit', 'quotation'] as const) {
     await page.getByTestId('kitchen-list-lost-reason').fill('Selected another supplier');
     await clickCommand(page, 'kitchen-list-confirm-lost', 'mark_lost');
     await expect(page.getByText('No matching projects')).toBeVisible();
-    await page.getByRole('link', { name: 'Lost Customers', exact: true }).click();
+    await page.goto('/kitchen/lost');
     await expect(page).toHaveURL(/\/kitchen\/lost/);
     await page.getByTestId('kitchen-search').fill(project.reference);
-    await expect(page.getByRole('link').filter({ hasText: project.reference })).toContainText('Selected another supplier');
+    await page.getByTestId(`kitchen-project-${project.id}`).click();
+    await expect(page.getByText('Lost reason: Selected another supplier')).toBeVisible();
   });
 
   test(`Mark a customer lost from ${stage} and find their details`, async ({ page, context }) => {
@@ -234,11 +235,9 @@ for (const stage of ['visit', 'quotation'] as const) {
     await page.getByTestId('kitchen-dashboard-lost').click();
     await expect(page).toHaveURL(/\/kitchen\/lost/);
     await page.getByTestId('kitchen-search').fill(project.reference);
-    const row = page.getByRole('link').filter({ hasText: project.reference });
+    const row = page.getByRole('row').filter({ hasText: project.reference });
     await expect(row).toContainText(project.customer.name);
-    await expect(row).toContainText(reason);
-    await expect(row).toContainText(stage === 'visit' ? 'Visit' : 'Quotation');
-    await row.click();
+    await row.getByRole('link', { name: /^View Details/ }).click();
     await expect(page.getByText(`Lost reason: ${reason}`)).toBeVisible();
   });
 }
@@ -309,7 +308,7 @@ test('Retired Kitchen filters cannot hide a project and controls stay removed', 
   const project = await created.json();
   const health = captureRuntimeHealth(page);
   await seed(page);
-  const response = page.waitForResponse(r => r.request().method() === 'GET' && new URL(r.url()).pathname === '/api/kitchen-projects');
+  const response = page.waitForResponse(r => r.request().method() === 'GET' && new URL(r.url()).pathname === '/api/kitchen-projects/crm/projects');
   await page.goto(`/kitchen/stages/lead?search=${encodeURIComponent(project.reference)}&view=list&assignee=unassigned&attention=next_action_overdue&sort=next_action&date_field=deadline`);
   const read = await response;
   expect(read.ok(), await read.text()).toBe(true);

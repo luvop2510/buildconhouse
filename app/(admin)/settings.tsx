@@ -1,3 +1,4 @@
+import { employeeDisplayName } from "@/src/utils/employeeDisplayName";
 // BuildCon House · Settings
 import Feather from "@expo/vector-icons/Feather";
 import { useRouter } from "expo-router";
@@ -115,7 +116,7 @@ function SettingsWorkspace() {
 
   const sections = [
     { title: "Profile", items: [
-      { label: "Name", value: staff?.full_name, icon: "user" as const },
+      { label: "Name", value: employeeDisplayName(staff?.full_name), icon: "user" as const },
       { label: "Email", value: staff?.email, icon: "mail" as const },
       { label: "Role", value: roleLabels[staff?.role || ""], icon: "shield" as const },
     ] },
@@ -143,9 +144,9 @@ function SettingsWorkspace() {
     <AdminPage title="Settings" subtitle="Profile, organization & preferences">
       {/* Profile hero */}
       <View style={styles.hero}>
-        <Avatar name={staff?.full_name} size={64} tone="brand" />
+        <Avatar name={employeeDisplayName(staff?.full_name)} size={64} tone="brand" />
         <View style={{ flex: 1, minWidth: 0, gap: 4 }}>
-          <Text style={type.titleLg}>{staff?.full_name || "—"}</Text>
+          <Text style={type.titleLg}>{employeeDisplayName(staff?.full_name) || "—"}</Text>
           <Text style={type.bodyMuted}>{staff?.email}</Text>
           <View style={styles.rolePill}>
             <Feather name="shield" size={11} color={colors.brand} />
