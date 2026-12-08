@@ -67,7 +67,7 @@ def test_excel_preserves_historical_and_explicit_box_rates_and_zero_totals():
         ],
     })
 
-    assert [line["RATE / BOX"] for line in products] == [1800, 562.5, 0, 1250, None]
+    assert [line["RATE / BOX"] for line in products] == [1920, 562.5, 0, 1250, "—"]
     assert products[0]["AMOUNT"] == 0
     assert products[1]["AMOUNT"] == 1012.5
     assert products[2]["OFFER RATE"] == 0
@@ -83,7 +83,7 @@ def test_excel_preserves_historical_and_explicit_box_rates_and_zero_totals():
 
 def test_excel_does_not_invent_missing_amounts():
     sheet, products = workbook_rows({"items": [{"name": "Historical", "qty": 1, "rate_sqft": 50}]})
-    assert products[0]["RATE / BOX"] is None
+    assert products[0]["RATE / BOX"] == "—"
     assert products[0]["AMOUNT"] is None
     assert sheet.max_row == 5
 
@@ -95,7 +95,25 @@ def test_excel_prints_billed_square_feet_without_a_box_rate():
     }]})
     assert products[0]["UNIT"] == "Sq. Ft."
     assert products[0]["QUANTITY"] == 12.5
-    assert products[0]["RATE / BOX"] is None
+    assert products[0]["RATE / BOX"] == "—"
     assert products[0]["SQ. FT. / BOX"] is None
     assert products[0]["AMOUNT"] == 2500
     assert 'sq. ft.' in sheet["H5"].number_format
+
+
+def test_excel_box_equivalents_use_actual_packaging_and_keep_billed_amounts():
+    _, products = workbook_rows({"items": [
+        {"name": "Per piece", "quantity_unit": "Pieces", "price_basis": "piece", "pcs_per_box": "4",
+         "offer_rate": 2.515, "unit_price": 50, "qty": 3, "net_amount": 145},
+        {"name": "Per area", "quantity_unit": "Sq. Ft.", "price_basis": "sqft", "box_sqft": 10,
+         "unit_price": 120, "qty": 15, "net_amount": 1680},
+        {"name": "Per box", "quantity_unit": "Box", "price_basis": "box", "box_sqft": 12,
+         "offer_rate": 900, "unit_price": 850, "qty": 3, "net_amount": 2550},
+        {"name": "Invalid pack count", "quantity_unit": "Pieces", "price_basis": "piece", "pcs_per_box": "3.5",
+         "offer_rate": 10.075, "unit_price": 50, "qty": 3, "net_amount": 130},
+        {"name": "Price rounding", "quantity_unit": "Pieces", "price_basis": "piece", "pcs_per_box": "1",
+         "offer_rate": 10.075, "unit_price": 50, "qty": 3, "net_amount": 125},
+    ]})
+
+    assert [line["RATE / BOX"] for line in products] == [10.06, 1200, 900, "—", 10.08]
+    assert [line["AMOUNT"] for line in products] == [145, 1680, 2550, 130, 125]

@@ -28,6 +28,7 @@ def test_tiles_pdf_uses_offer_rate_and_quantity_unit():
             "unit_price": 2170,
             "rate_sqft": 70,
             "offer_rate": None,
+            "box_sqft": 31,
             "quantity_unit": "Box",
             "pcs_per_box": "3",
             "name": "Tile",
@@ -63,14 +64,14 @@ def test_tiles_pdf_prints_direct_square_foot_rates_and_billable_area():
         }],
     })
     assert "TOTAL QUANTITY 12.5 SQ. FT." in text
-    assert "220 ₹ 200.00 12.5 sq. ft. ₹ 2,500.00" in text
+    assert "220 ₹ 200.00 — 12.5 sq. ft. ₹ 2,500.00" in text
 
 
 def test_tiles_pdf_keeps_large_amounts_and_currency_header_on_single_lines():
     pdf = build_tiles_quotation_pdf({
         "customer_name": "Large Amount Contract",
         "items": [{"name": "Tile", "room": "Living", "qty": 2, "unit_price": 12345678.9,
-                   "rate_box": 12345678.9, "offer_rate": 123456.7, "quantity_unit": "Box"}],
+                   "box_sqft": 100, "offer_rate": 123456.789, "quantity_unit": "Box"}],
         "subtotal": 24691357.8, "grand_total": 24691357.8,
     }, {"name": "Large Amount Contract"})
     pages = PdfReader(BytesIO(pdf)).pages
@@ -79,7 +80,7 @@ def test_tiles_pdf_keeps_large_amounts_and_currency_header_on_single_lines():
     assert f"TOTAL ({symbol})" in detail_lines
     assert f"{symbol} 2,46,91,357.80" in detail_lines
     assert f"{symbol} 1,23,45,678.90" in detail_lines
-    assert f"{symbol} 1,23,456.70" in detail_lines
+    assert f"{symbol} 1,23,456.79" in detail_lines
 
 
 def test_tiles_pdf_renders_piece_as_the_quantity_unit():
@@ -101,8 +102,7 @@ def test_tiles_pdf_renders_piece_as_the_quantity_unit():
     })
 
     assert "1 piece ₹ 900.00" in text
-    assert text.count("₹ 900.00 1 piece") == 1
-    assert "₹ 900.00 ₹ 900.00 1 piece" not in text
+    assert "₹ 30.00 ₹ 30.00 1 piece ₹ 900.00" in text
     assert "N/A" not in text
     assert "TRANSPORTATION" not in text
 
@@ -142,7 +142,7 @@ def test_tiles_pdf_normalizes_legacy_lowercase_piece_unit():
     })
 
     assert "TOTAL QUANTITY 2 PIECES" in text
-    assert "2 piece ₹ 1,800.00" in text
+    assert "₹ 900.00 ₹ 3,600.00 2 piece ₹ 1,800.00" in text
 
 
 def test_tiles_quotation_detail_rows_separate_numeric_quantity_from_unit():
@@ -230,9 +230,9 @@ def test_tiles_quotation_keeps_the_cover_on_page_one_and_starts_details_on_page_
     ({"rate_sqft": 170, "offer_rate": 120, "box_sqft": 12.5}, 120, 1500, 7500),
     ({"rate_sqft": 170, "offer_rate": 120, "box_sqft": 12.5,
       "rate_box": 1900, "unit_price": 1800, "net_amount": 8550,
-      "catalog_price": 6000}, 120, 1800, 8550),
+      "catalog_price": 6000}, 120, 1500, 8550),
     ({"price_basis": "box", "rate_box": 200, "rate_sqft": 120, "box_sqft": 16}, 200, 200, 1000),
-    ({"rate_sqft": 120, "box_sqft": 16, "unit_price": 0, "net_amount": 0}, 120, 0, 0),
+    ({"rate_sqft": 120, "box_sqft": 16, "unit_price": 0, "net_amount": 0}, 120, 1920, 0),
 ])
 def test_tiles_pdf_uses_box_basis_and_preserves_saved_prices(line, offer, rate_box, net):
     text = _pdf_text({
@@ -253,6 +253,7 @@ def test_tiles_quotation_paginates_products_and_places_saved_transport_before_to
             "rate_sqft": 360,
             "offer_rate": 360,
             "rate_box": 11160,
+            "box_sqft": 31,
             "quantity_unit": "Box",
             "pcs_per_box": "3",
             "name": f"Tile-{index:02}",

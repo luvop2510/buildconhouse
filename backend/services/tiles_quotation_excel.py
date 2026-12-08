@@ -5,7 +5,7 @@ from openpyxl import Workbook
 from openpyxl.styles import Alignment, Font, PatternFill
 from openpyxl.utils import get_column_letter
 
-from services.pricing import saved_tile_unit_price
+from services.pricing import saved_tile_unit_price, tile_quotation_rates
 from services.product_display import tile_product_name
 from services.tile_transportation import transportation_details
 
@@ -62,31 +62,33 @@ def build_tiles_quotation_excel(doc: dict, customer: dict) -> bytes:
         piece = str(item.get("quantity_unit") or "").strip().lower() in {"piece", "pieces", "pc", "pcs"}
         area = item.get("quantity_unit") == "Sq. Ft."
         boxed = not piece and not area
+        quantity_unit = "Pieces" if piece else "Sq. Ft." if area else "Box"
         size = item.get("size")
         per_sqft = not piece and item.get("price_basis") != "box"
-        base = item.get("rate_sqft") if per_sqft else None
         unit_price = saved_tile_unit_price(item, per_piece=piece)
-        offer = item.get("offer_rate")
-        if per_sqft:
-            offer = offer if offer is not None else base
-        else:
-            offer = unit_price
+        basis, source_offer, box_rate = tile_quotation_rates(item, quantity_unit, unit_price)
+        # Keep the preexisting offer display when the source packaging is unknown.
+        if box_rate is None:
+            basis = "piece" if piece else "sqft" if per_sqft else "box"
+            source_offer = item.get("offer_rate") if per_sqft else unit_price
+        base = item.get("rate_sqft") if basis == "sqft" else None
+        offer = source_offer if source_offer is not None else base
         amount = item.get("net_amount")
         if amount is None and unit_price is not None and item.get("qty") is not None:
             amount = round(float(item["qty"]) * unit_price * (1 - float(item.get("discount_pct") or 0) / 100), 2)
         row = _write_row(sheet, header_row + index, (
             index, item.get("room") or item.get("area"), tile_product_name(item.get("name"), size),
             size, item.get("finish"), item.get("box_sqft") if boxed else None,
-            base, offer, unit_price if boxed else None, item.get("qty"), "Piece" if piece else "Sq. Ft." if area else "Box",
+            base, offer, box_rate if box_rate is not None else "—", item.get("qty"), "Piece" if piece else quantity_unit,
             amount,
         ))
         for column in (1, 2, 3, 4):
             row[column].alignment = Alignment(wrap_text=True, vertical="center")
         for column in (6, 7, 8, 11):
             row[column].number_format = _RUPEES
-        if piece:
+        if basis == "piece":
             row[7].number_format += '" / piece"'
-        elif item.get("price_basis") == "box":
+        elif basis == "box":
             row[7].number_format += '" / box"'
         else:
             row[7].number_format += '" / sq. ft."'

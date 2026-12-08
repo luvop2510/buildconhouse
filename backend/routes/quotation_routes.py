@@ -172,7 +172,7 @@ def _normalize_tile_items(items: list[QuotationLineItem], doc_type: str) -> list
     if doc_type not in TILES_DOC_TYPES:
         return items
     for item in items:
-        normalize_tile_line_item(item)
+        normalize_tile_line_item(item, keep_box_coverage=doc_type == "tiles_quotation")
     return items
 
 
@@ -183,14 +183,16 @@ def _with_saved_tile_unit_price(item: dict) -> dict:
     return {**item, "unit_price": rate} if rate is not None else item
 
 
-def _normalize_tiles_quotation_update(items: list[dict], saved_items: list[dict]) -> list[QuotationLineItem]:
+def _normalize_tiles_quotation_update(items: list[dict], saved_items: list[dict], *, keep_box_coverage: bool = False) -> list[QuotationLineItem]:
     saved_by_id = {item["id"]: QuotationLineItem(**_with_saved_tile_unit_price(item)) for item in saved_items}
-    pricing_fields = ("product_id", "unit_price", "rate_box", "rate_sqft", "offer_rate", "box_sqft", "price_basis", "quantity_unit")
+    pricing_fields = ("product_id", "unit_price", "rate_box", "rate_sqft", "offer_rate", "price_basis", "quantity_unit")
     normalized = [QuotationLineItem(**_with_saved_tile_unit_price(item)) for item in items]
     for item in normalized:
         saved = saved_by_id.get(item.id)
-        if saved is None or any(getattr(item, key) != getattr(saved, key) for key in pricing_fields):
-            normalize_tile_line_item(item)
+        coverage_drives_price = not keep_box_coverage or (item.quantity_unit == "Box" and item.price_basis != "box")
+        if (saved is None or any(getattr(item, key) != getattr(saved, key) for key in pricing_fields)
+                or (coverage_drives_price and item.box_sqft != saved.box_sqft)):
+            normalize_tile_line_item(item, keep_box_coverage=keep_box_coverage)
     return normalized
 
 
@@ -1223,7 +1225,7 @@ async def update_quotation(
         saved_items = doc.get("items", [])
         items_to_price = update.get("items", saved_items)
         if is_ground_tiles_doc:
-            items_for_calc = _normalize_tiles_quotation_update(items_to_price, saved_items)
+            items_for_calc = _normalize_tiles_quotation_update(items_to_price, saved_items, keep_box_coverage=is_ground_tiles_quote)
         else:
             items_for_calc = _normalize_tile_items([QuotationLineItem(**item) for item in items_to_price], doc.get("doc_type", "standard"))
         update["items"] = [i.model_dump() for i in items_for_calc]
@@ -1744,7 +1746,12 @@ def _enriched_items_for_pdf(doc: dict) -> list[dict]:
         doc.get("category_discounts", {}) or {},
         {k: RoomDiscountCfg(**v) for k, v in (doc.get("room_discounts") or {}).items()},
     )
-    return [{**raw, "offer_rate": raw.get("offer_rate") if raw.get("offer_rate") is not None else (raw.get("rate_sqft") if raw.get("rate_sqft") is not None else raw.get("unit_price")), "discount_pct": round(row["pct"], 2)} for raw, row in zip(raws, rows, strict=True)]
+    items = [{**raw, "discount_pct": round(row["pct"], 2)} for raw, row in zip(raws, rows, strict=True)]
+    if doc.get("doc_type") != "tiles_quotation":
+        for item in items:
+            if item.get("offer_rate") is None:
+                item["offer_rate"] = item.get("rate_sqft") if item.get("rate_sqft") is not None else item.get("unit_price")
+    return items
 
 
 async def _pdf_items(doc: dict) -> list[dict]:

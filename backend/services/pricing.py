@@ -14,6 +14,8 @@ Order is generated at.
 from __future__ import annotations
 
 from collections import defaultdict
+from decimal import Decimal, ROUND_HALF_UP, localcontext
+from math import isfinite
 from typing import Any
 from models import QuotationLineItem, RoomDiscountCfg
 
@@ -37,7 +39,52 @@ def saved_tile_unit_price(item: dict, *, per_piece: bool) -> float | None:
     return None
 
 
-def normalize_tile_line_item(item: QuotationLineItem) -> QuotationLineItem:
+def _tile_rate_number(value: object) -> float | None:
+    if isinstance(value, bool):
+        return None
+    try:
+        number = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    return number if isfinite(number) and number >= 0 else None
+
+
+def tile_quotation_rates(item: dict, quantity_unit: str, unit_price: float | None) -> tuple[str, float | None, float | None]:
+    """Resolve the displayed offer and one-box equivalent from the saved line."""
+    basis = item.get("price_basis")
+    if basis not in ("sqft", "piece", "box"):
+        basis = "piece" if quantity_unit == "Pieces" else "sqft"
+
+    offer = item.get("offer_rate")
+    if offer is None:
+        if basis == "sqft":
+            offer = item.get("rate_sqft")
+            if offer is None and quantity_unit == "Sq. Ft.":
+                offer = unit_price
+        elif (basis == "piece" and quantity_unit == "Pieces") or (basis == "box" and quantity_unit == "Box"):
+            offer = unit_price
+    offer_rate = _tile_rate_number(offer)
+    if offer_rate is None:
+        return basis, None, None
+
+    units = 1.0
+    if basis == "sqft":
+        units = _tile_rate_number(item.get("box_sqft"))
+    elif basis == "piece":
+        units = _tile_rate_number(item.get("pcs_per_box"))
+        if units is not None and not units.is_integer():
+            units = None
+    if not units:
+        return basis, offer_rate, None
+
+    box_rate = Decimal(str(offer_rate)) * Decimal(str(units))
+    with localcontext() as context:
+        context.prec = max(context.prec, box_rate.adjusted() + 3)
+        rounded = box_rate.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+    return basis, offer_rate, _tile_rate_number(rounded)
+
+
+def normalize_tile_line_item(item: QuotationLineItem, *, keep_box_coverage: bool = False) -> QuotationLineItem:
     """Normalize tile-only display/pricing fields at the pricing boundary.
 
     `unit_price` is the persisted per-unit amount used by the existing
@@ -52,7 +99,8 @@ def normalize_tile_line_item(item: QuotationLineItem) -> QuotationLineItem:
         item.offer_rate = item.unit_price
         item.price_basis = "sqft"
         item.rate_box = None
-        item.box_sqft = None
+        if not keep_box_coverage:
+            item.box_sqft = None
         return item
 
     # Individual tiles are priced per *piece*, not per square foot or box.

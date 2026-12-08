@@ -15,7 +15,7 @@ pdf_generator so there is exactly one implementation of those in the codebase.
 from __future__ import annotations
 from services.product_display import tile_product_name
 from services.phone_format import format_department_phone
-from services.pricing import saved_tile_unit_price
+from services.pricing import saved_tile_unit_price, tile_quotation_rates
 from services.referrer_identity import pdf_reference_label
 from services.tile_transportation import transportation_details
 
@@ -599,6 +599,12 @@ def build_tiles_quotation_pdf(quotation: dict, customer: dict, branding: dict | 
             offer_rate = unit_price
         if offer_rate is None:
             offer_rate = item.get("rate_sqft") if item.get("rate_sqft") is not None else unit_price
+        box_rate = None
+        if product_quotation:
+            basis, source_offer, box_rate = tile_quotation_rates(item, quantity_unit, unit_price)
+            if box_rate is not None:
+                per_sqft = basis == "sqft"
+                offer_rate = source_offer
         rate_sqft_text = _fmt_rate_sqft(item.get("rate_sqft")) if per_sqft else ""
         detail = Paragraph(_escape(tile_product_name(item.get("name"), item.get("size"))), styles["cellBold"])
         size = Paragraph(_escape(item.get("size") or ""), styles["cell"])
@@ -627,7 +633,7 @@ def build_tiles_quotation_pdf(quotation: dict, customer: dict, branding: dict | 
             if item.get("finish"):
                 row[3] = [detail, Paragraph(_escape(item["finish"]), styles["cell"])]
             row[4] = _SingleLineParagraph(_escape(item.get("size")), styles["cell"])
-            rate_box = _money(unit_price) if quantity_unit == "Box" and unit_price is not None else ""
+            rate_box = _money(box_rate) if box_rate is not None else "—"
             row.insert(7, _SingleLineParagraph(rate_box, styles["cell"]))
         rows.append(row)
 

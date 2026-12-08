@@ -10,7 +10,17 @@ import { KITCHEN_FLOOR_ID } from "@/src/constants/floors";
 import { formatDepartmentPhone } from "@/src/utils/phone";
 
 type Source = { source_kind: "customer" | "walkin" | "followup"; source_id: string; name: string; phone: string; address?: string; floor_id: string };
-export function ExistingTileCustomer({ onPick, onLookupActive }: { onPick: (customer: Customer) => void; onLookupActive: (active: boolean, owner: object) => void }) {
+export type TileCustomerSourceDetails = {
+  phone?: string | null;
+  address?: string | null;
+  referrer_name?: string | null;
+  reference_source?: string | null;
+};
+
+export function ExistingTileCustomer({ onPick, onLookupActive }: {
+  onPick: (customer: Customer, source?: TileCustomerSourceDetails) => void;
+  onLookupActive: (active: boolean, owner: object) => void;
+}) {
   const [open, setOpen] = useState(false), [search, setSearch] = useState("");
   const [rows, setRows] = useState<Source[]>([]), [more, setMore] = useState(false), [offset, setOffset] = useState(0);
   const [busy, setBusy] = useState(false), [error, setError] = useState("");
@@ -34,8 +44,8 @@ export function ExistingTileCustomer({ onPick, onLookupActive }: { onPick: (cust
     if (selecting.current) return;
     selecting.current = true; const current = generation.current; setBusy(true); setError("");
     try {
-      const result = await api.post<{customer: Customer}>("/quotations/customer-sources/reuse", { source_kind: source.source_kind, source_id: source.source_id }, { floorId: "ground-floor" });
-      if (generation.current === current) { onPick(result.customer); setOpen(false); }
+      const result = await api.post<{ customer: Customer; source?: TileCustomerSourceDetails }>("/quotations/customer-sources/reuse", { source_kind: source.source_kind, source_id: source.source_id }, { floorId: "ground-floor" });
+      if (generation.current === current) { onPick(result.customer, result.source); setOpen(false); }
     } catch (e: any) { if (generation.current === current) setError(e?.detail || "Could not use this person. Try again."); }
     finally { selecting.current = false; if (generation.current === current) setBusy(false); }
   };

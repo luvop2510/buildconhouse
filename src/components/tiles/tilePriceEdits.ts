@@ -35,10 +35,20 @@ export function savedTileUnitRate(item: { unit_price?: number | null; rate_box?:
   const savedRate = item.unit_price ?? item.rate_box;
   return savedRate == null ? undefined : Number(savedRate);
 }
-export function tileQuotationBoxRate(row: TilePriceRow): number | null {
-  if (row.quantityUnit !== "Box") return null;
-  if (row.savedUnitRate != null || number(row.boxSqft) > 0 || row.rateBox.trim() || row.priceBasis === "box") return tileUnitRate(row);
-  return null;
+export function tileQuotationBoxRate(row: TilePriceRow & { pcsBox: string }): number | null {
+  const basis = row.priceBasis ?? (row.quantityUnit === "Pieces" ? "piece" : "sqft");
+  const offerText = row.offerRate.trim() || (basis === "sqft" ? row.rateSqft.trim() : "");
+  const billsInPriceUnit = (basis === "piece" && row.quantityUnit === "Pieces")
+    || (basis === "sqft" && row.quantityUnit === "Sq. Ft.")
+    || (basis === "box" && row.quantityUnit === "Box");
+  const offer = offerText ? Number(offerText.replace(/,/g, "")) : billsInPriceUnit ? row.savedUnitRate : undefined;
+  const packSize = basis === "box" ? 1 : Number(basis === "piece" ? row.pcsBox : row.boxSqft);
+  if (offer == null || !Number.isFinite(offer) || offer < 0 || !Number.isFinite(packSize) || packSize <= 0
+    || (basis === "piece" && !Number.isInteger(packSize))) return null;
+  const result = offer * packSize;
+  if (!Number.isFinite(result)) return null;
+  const cents = result * 100;
+  return Number.isSafeInteger(Math.trunc(cents)) ? Math.round(cents + cents * Number.EPSILON) / 100 : result;
 }
 export function tileRateWithoutCoverage(previous: TilePriceRow, offer: string): string {
   const previousOffer = previous.offerRate.trim() ? number(previous.offerRate) : number(previous.rateSqft);

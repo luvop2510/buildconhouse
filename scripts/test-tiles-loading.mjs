@@ -20,6 +20,23 @@ vm.runInNewContext(ts.transpileModule(readFileSync(new URL('../src/components/qu
   compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
 }).outputText, { exports: autosaveExports });
 
+test('Tiles Quotation converts the offer using its saved package without using the billed unit rate', () => {
+  const { tileQuotationBoxRate, tileUnitRate } = tilePriceExports;
+  const squareFoot = { priceBasis: 'sqft', offerRate: '120', rateSqft: '140', boxSqft: '16', pcsBox: '4',
+    savedUnitRate: 1700, quantityUnit: 'Box' };
+  assert.equal(tileQuotationBoxRate(squareFoot), 1920);
+  assert.equal(tileUnitRate(squareFoot), 1700);
+  assert.equal(tileQuotationBoxRate({ ...squareFoot, quantityUnit: 'Sq. Ft.', offerRate: '125' }), 2000);
+  assert.equal(tileQuotationBoxRate({ ...squareFoot, boxSqft: '' }), null);
+  const perPiece = { ...squareFoot, priceBasis: 'piece', quantityUnit: 'Pieces', offerRate: '175', savedUnitRate: 175 };
+  assert.equal(tileQuotationBoxRate(perPiece), 700);
+  assert.equal(tileQuotationBoxRate({ ...perPiece, offerRate: '', pcsBox: '4' }), 700);
+  assert.equal(tileQuotationBoxRate({ ...perPiece, offerRate: '', quantityUnit: 'Box' }), null);
+  assert.equal(tileQuotationBoxRate({ ...perPiece, pcsBox: '4.5' }), null);
+  assert.equal(tileQuotationBoxRate({ ...perPiece, offerRate: '0' }), 0);
+  assert.equal(tileQuotationBoxRate({ ...perPiece, offerRate: '2.675', pcsBox: '3' }), 8.03);
+});
+
 const source = readFileSync(new URL('../app/(admin)/tiles/index.tsx', import.meta.url), 'utf8');
 const marker = '  return (\n    <SafeAreaView';
 assert.ok(source.includes(marker));
@@ -733,7 +750,7 @@ test('name field unmount releases autosave and refocus cancels the obsolete dela
   const exports={};
   vm.runInNewContext(compiled,{...react,exports,require:()=>({jsx:(type,props)=>({type,props}),jsxs:(type,props)=>({type,props})}),
     AbortController,useAuth:()=>({staff:{id:'owner'}}),api:{get:()=>new Promise(()=>{})},TILES_FLOOR_ID:'ground-floor',
-    View:'View',TextInput:'TextInput',ScrollView:'ScrollView',Text:'Text',Button:'Button',ExistingTileCustomer:'ExistingTileCustomer',cellStyles:{input:{}},suggestStyles:{},colors:{},
+    View:'View',TextInput:'TextInput',ScrollView:'ScrollView',Text:'Text',Button:'Button',ExistingTileCustomer:'ExistingTileCustomer',cellStyles:{input:{}},customerNameStyles:{},suggestStyles:{},colors:{},
     setTimeout:(fn,delay)=>{const id=++next;timers.set(id,{fn,delay});return id;},clearTimeout:id=>timers.delete(id),
   });
   const props={value:'Existing visitor',customerId:null,onChangeText(){},onPickCustomer(){},onLookupActive:(active,owner)=>changes.push({active,owner})};
