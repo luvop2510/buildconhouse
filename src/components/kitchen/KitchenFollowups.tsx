@@ -1,12 +1,14 @@
-import { createElement, useCallback, useEffect, useRef, useState } from "react";
+import { createElement, useEffect, useRef, useState } from "react";
 import { Linking, Platform, Pressable, View, type ViewStyle } from "react-native";
-import { useFocusEffect, useLocalSearchParams } from "expo-router";
+import { useIsFocused } from "@react-navigation/native";
+import { useLocalSearchParams } from "expo-router";
 import Feather from "@expo/vector-icons/Feather";
 import { Text } from "@/src/components/AppText";
 import { Alert, ErrorState, LoadingState } from "@/src/components/ds";
 import { useBp } from "@/src/design/responsive";
+import { NavigationTabs } from "@/src/design/NavigationTabs";
 import { NavigationLink } from "@/src/design/NavigationLink";
-import { Menu, Tabs } from "@/src/design/navigationControls";
+import { Menu } from "@/src/design/navigationControls";
 import { useModuleAccess } from "@/src/hooks/use-permissions";
 import { STAGE_LABELS } from "@/src/api/kitchenProjects";
 import {
@@ -139,6 +141,7 @@ export function KitchenFollowups() {
 }
 
 function Workspace() {
+  const focused = useIsFocused();
   const { tab: routeTab } = useLocalSearchParams<{ tab?: string }>();
   const selected = tabs.find(([value]) => value === routeTab)?.[0];
   const [tab, setTab] = useState<KitchenReminderTab>(selected ?? "today");
@@ -159,7 +162,8 @@ function Workspace() {
   const limit = 25;
 
   useEffect(() => { if (selected) { setTab(selected); setPage(1); } }, [selected]);
-  useFocusEffect(useCallback(() => {
+  useEffect(() => {
+    if (!focused) return;
     const controller = new AbortController();
     void kitchenRemindersApi.members(undefined, controller.signal).then(value => {
       if (!controller.signal.aborted) { setMembers(value.rows); setTeamError(""); }
@@ -167,8 +171,9 @@ function Workspace() {
       if (!controller.signal.aborted) setTeamError(cause instanceof Error ? cause.message : "Try loading the team again.");
     });
     return () => controller.abort();
-  }, [retry]));
-  useFocusEffect(useCallback(() => {
+  }, [focused, retry]);
+  useEffect(() => {
+    if (!focused) return;
     const controller = new AbortController();
     setLoading(true); setError("");
     const timeout = setTimeout(() => {
@@ -184,7 +189,7 @@ function Workspace() {
       }).finally(() => { if (!controller.signal.aborted) setLoading(false); });
     }, search ? 180 : 0);
     return () => { clearTimeout(timeout); controller.abort(); };
-  }, [tab, search, assignee, page, retry, revision]));
+  }, [focused, tab, search, assignee, page, retry, revision]);
 
   const total = counts?.[tab] ?? 0;
   const teamLabel = members.find(member => member.id === assignee)?.name || "All team members";
@@ -214,7 +219,8 @@ function Workspace() {
       </View>
       {teamError ? <Alert title="Team filter unavailable" description={teamError} tone="error"
         action={<Button label="Retry" variant="ghost" onPress={() => setRetry(value => value + 1)} />} /> : null}
-      <Tabs items={tabs.map(([key, label]) => ({ key, label, count: counts?.[key] }))} value={tab} onChange={changeTab} />
+      <NavigationTabs options={tabs.map(([key, label]) => ({ value: key, label, count: counts?.[key] }))}
+        value={tab} onChange={changeTab} testID="kitchen-reminder-tabs" accessibilityLabel="Follow-up status" wrap={isPhone} />
     </View>
     <View style={[panel, { overflow: "hidden" }]} testID="kitchen-reminder-list">
       {error ? <ErrorState title="Follow-ups unavailable" subtitle={error} onRetry={() => setRetry(value => value + 1)} />

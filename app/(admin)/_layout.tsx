@@ -99,11 +99,11 @@ function useKitchenFollowupBadge() {
   const staffId = staff?.id;
   useEffect(() => {
     if (!enabled || !staffId) { setCount(null); return; }
-    const controller = new AbortController();
-    void kitchenRemindersApi.pendingCount(controller.signal)
-      .then(value => { if (!controller.signal.aborted) setCount({ staffId, pending: value.pending }); })
-      .catch(() => { if (!controller.signal.aborted) setCount(null); });
-    return () => controller.abort();
+    let current = true;
+    void kitchenRemindersApi.pendingCount()
+      .then(value => { if (current) setCount({ staffId, pending: value.pending }); })
+      .catch(() => { if (current) setCount(null); });
+    return () => { current = false; };
   }, [enabled, revision, staffId]);
   return enabled && count && count.staffId === staffId ? count.pending : undefined;
 }

@@ -1,5 +1,6 @@
-import { useCallback, useState, type ComponentProps } from "react";
-import { useFocusEffect, useRouter } from "expo-router";
+import { useEffect, useState, type ComponentProps } from "react";
+import { useIsFocused } from "@react-navigation/native";
+import { useRouter } from "expo-router";
 import { Pressable, View } from "react-native";
 import Feather from "@expo/vector-icons/Feather";
 import { Text } from "@/src/components/AppText";
@@ -33,6 +34,7 @@ export function KitchenDashboard() {
 
 function DashboardContent() {
   const router = useRouter();
+  const focused = useIsFocused();
   const canAccess = useModuleAccess();
   const canCreateLead = useActionAccess("kitchen_lead", "create");
   const canRecordVisit = useActionAccess("kitchen_visit", "update");
@@ -52,23 +54,25 @@ function DashboardContent() {
   const wide = width >= 840;
   const kpiWidth = width ? (width - (wide ? 36 : 12)) / (wide ? 4 : 2) : "48%";
 
-  useFocusEffect(useCallback(() => {
+  useEffect(() => {
+    if (!focused) return;
     const controller = new AbortController();
     setOverviewError(null);
     void kitchenCRMOverviewApi.overview(controller.signal)
       .then(value => { if (!controller.signal.aborted) setOverview(value); })
       .catch(error => { if (!controller.signal.aborted) setOverviewError(error.message); });
     return () => controller.abort();
-  }, [revision, retry]));
+  }, [focused, revision, retry]);
 
-  useFocusEffect(useCallback(() => {
+  useEffect(() => {
+    if (!focused) return;
     const controller = new AbortController();
     setReminderError(null);
     void kitchenRemindersApi.summary(controller.signal)
       .then(value => { if (!controller.signal.aborted) setSummary(value); })
       .catch(error => { if (!controller.signal.aborted) setReminderError(error.message); });
     return () => controller.abort();
-  }, [reminderRevision, retry]));
+  }, [focused, reminderRevision, retry]);
 
   const recent = [...(overview?.recent || []), ...(summary?.recent || [])]
     .sort((first, second) => (second.at || "").localeCompare(first.at || ""))
