@@ -6,7 +6,7 @@ from uuid import uuid4
 import pytest
 
 from services.kitchen_reminders import IST, reminder_bucket_expression
-from tests.integration.test_kitchen_projects_mongo import create_project, environment, headers
+from tests.integration.test_kitchen_projects_mongo import command, create_project, environment, headers
 
 ROOT = "/api/kitchen-projects/crm/reminders"
 
@@ -102,3 +102,49 @@ async def test_ist_day_boundaries_and_completed_precedence():
         tomorrow = await env["db"].kitchen_stage_followups.aggregate(
             [{"$match": {"id": "midnight"}}, {"$project": {"bucket": reminder_bucket_expression(date(2026, 1, 12))}}]).to_list(1)
         assert tomorrow[0]["bucket"] == "overdue"
+
+
+@pytest.mark.asyncio
+async def test_project_followup_tabs_count_distinct_projects_with_the_same_customer():
+    async with environment() as env:
+        first, _ = await create_project(env)
+        second, _ = await create_project(env, lead={"site_location": "Separate site", "lead_date": "2026-10-20"})
+        assert first["customer_id"] == second["customer_id"]
+        assert first["id"] != second["id"]
+        api = env["api"]
+        owner = headers(env)
+        changed = await command(env, first, "set_interest", {"status": "Hot"})
+        assert changed.status_code == 200, changed.text
+        await env["db"].kitchen_projects.update_one({"id": second["id"]}, {"$set": {"stage_confirmation_required": True}})
+
+        day = datetime.now(IST).date().isoformat()
+        for row, detail in [(first, reminder(env, "First call", day)),
+                            (first, reminder(env, "Second call", day)),
+                            (second, reminder(env, "Third call"))]:
+            added = await api.patch(f"{ROOT}/{row['id']}", headers=owner, json=detail)
+            assert added.status_code == 200, added.text
+
+        projects = "/api/kitchen-projects/crm/projects"
+        response = await api.get(projects, headers=owner, params={"followup": "today", "interest": "Hot", "interior": "direct"})
+        assert response.status_code == 200, response.text
+        page = response.json()
+        assert [row["id"] for row in page["rows"]] == [first["id"]]
+        assert page["total"] == page["followup_counts"]["today"] == 1
+
+        response = await api.get(projects, headers=owner, params={"followup": "all"})
+        assert response.status_code == 200, response.text
+        consolidated = response.json()
+        assert {row["id"] for row in consolidated["rows"]} == {first["id"], second["id"]}
+        assert consolidated["followup_counts"]["today"] == consolidated["followup_counts"]["no_date"] == 1
+
+        response = await api.get("/api/kitchen-projects/crm/overview", headers=owner)
+        assert response.status_code == 200, response.text
+        overview = response.json()
+        assert overview["pipelines"]["lead"]["Hot"] == overview["pipelines"]["lead"]["Unrated"] == 1
+        assert overview["stages_to_confirm"] == 1
+        confirmations = await api.get(projects, headers=owner, params={"stages_to_confirm": True})
+        assert confirmations.status_code == 200, confirmations.text
+        assert [row["id"] for row in confirmations.json()["rows"]] == [second["id"]]
+
+        rejected = await api.get(projects, headers=headers(env, "denied"))
+        assert rejected.status_code == 403
