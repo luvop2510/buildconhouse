@@ -770,15 +770,19 @@ test('name field unmount releases autosave and refocus cancels the obsolete dela
   const exports={};
   vm.runInNewContext(compiled,{...react,exports,require:()=>({jsx:(type,props)=>({type,props}),jsxs:(type,props)=>({type,props})}),
     AbortController,useAuth:()=>({staff:{id:'owner'}}),api:{get:()=>new Promise(()=>{})},TILES_FLOOR_ID:'ground-floor',
-    View:'View',TextInput:'TextInput',ScrollView:'ScrollView',Text:'Text',Button:'Button',ExistingTileCustomer:'ExistingTileCustomer',cellStyles:{input:{}},customerNameStyles:{},suggestStyles:{},colors:{},
+    View:'View',TextInput:'TextInput',ScrollView:'ScrollView',Text:'Text',Button:'Button',ExistingTileCustomer:'ExistingTileCustomer',cellStyles:{input:{}},customerNameStyles:{},suggestStyles:{},colors:{},type:{},
     setTimeout:(fn,delay)=>{const id=++next;timers.set(id,{fn,delay});return id;},clearTimeout:id=>timers.delete(id),
   });
   const props={value:'Existing visitor',customerId:null,onChangeText(){},onPickCustomer(){},onLookupActive:(active,owner)=>changes.push({active,owner})};
+  const findInput = node => {
+    if (node?.type === 'TextInput') return node;
+    return [node?.props?.children].flat().filter(Boolean).map(findInput).find(Boolean);
+  };
   const render = () => {
     cursor = 0;
     const tree = exports.CustomerNameField(props);
     while (effects.length) effects.shift()();
-    const input = tree.props.children.flatMap(child => child?.props.children ?? []).find(child => child?.type === 'TextInput');
+    const input = findInput(tree);
     assert.ok(input);
     return input.props;
   };

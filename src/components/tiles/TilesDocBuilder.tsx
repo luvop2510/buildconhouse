@@ -1524,7 +1524,9 @@ const cellStyles = StyleSheet.create({
 const customerNameStyles = StyleSheet.create({
   field: { minWidth: 0, zIndex: 400 },
   inline: { flexDirection: "row", alignItems: "flex-end", gap: spacing.s8 },
+  wrap: { flexWrap: "wrap" },
   name: { flex: 1, minWidth: 0, gap: spacing.xs },
+  compactName: { minWidth: 144 },
   label: { textAlign: "center" },
   input: { minHeight: 44, textAlign: "center" },
 });
@@ -1580,9 +1582,9 @@ function CustomerNameField({
   const show = focused && query.length >= 2 && !exactPicked;
   return (
     <View style={customerNameStyles.field}>
-      <View style={customerNameStyles.inline}>
-        <ExistingTileCustomer onPick={onPickCustomer} onLookupActive={onLookupActive} />
-        <View style={customerNameStyles.name}>
+      <View style={[customerNameStyles.inline, !paper && customerNameStyles.wrap]}>
+        <View><ExistingTileCustomer onPick={onPickCustomer} onLookupActive={onLookupActive} /></View>
+        <View style={[customerNameStyles.name, !paper && customerNameStyles.compactName]}>
           <Text style={paper ? metaStyles.label : [type.bodyStrong, customerNameStyles.label]}>
             {paper ? "CUSTOMER NAME" : "Customer name"}
           </Text>

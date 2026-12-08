@@ -78,7 +78,14 @@ for (const kind of ['selection', 'quotation']) test(`critical Ground ${kind} reu
   const picker = page.getByTestId('tiles-existing-customer');
   await expect(input).toHaveAttribute('placeholder', 'Name');
   await expect(input).toHaveCSS('text-align', 'center');
-  expect((await picker.boundingBox())!.x).toBeLessThan((await input.boundingBox())!.x);
+  const pickerBox = (await picker.boundingBox())!;
+  const inputBox = (await input.boundingBox())!;
+  if (pickerBox.y + pickerBox.height <= inputBox.y) {
+    expect(pickerBox.x).toBeLessThanOrEqual(inputBox.x);
+    expect(inputBox.width).toBeGreaterThan(pickerBox.width);
+  } else {
+    expect(pickerBox.x).toBeLessThan(inputBox.x);
+  }
   await input.fill('Walkin');
   await expect(page.getByTestId('tiles-customer-option-exact-walkin')).toContainText('12 Exact Walk-in Road');
   await page.getByTestId('tiles-customer-option-exact-walkin').click();
