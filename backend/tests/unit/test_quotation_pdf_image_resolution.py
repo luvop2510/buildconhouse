@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import asyncio
+from copy import deepcopy
+import re
 from base64 import b64encode
 from io import BytesIO
 from unittest.mock import AsyncMock
@@ -192,3 +194,39 @@ def test_pdf_reports_a_genuinely_missing_exact_sku(caplog, monkeypatch):
     pdf = pdf_generator.build_quotation_pdf({"items": [resolved]}, {"name": "Test"})
     assert "Image unavailable" in (PdfReader(BytesIO(pdf)).pages[-1].extract_text() or "")
     assert "product_id=white sku=7536B403H7216 reason=missing_reference" in caplog.text
+
+
+@pytest.mark.parametrize("doc_type", ["tiles_selection", "tiles_quotation"])
+def test_tiles_pdf_prints_saved_and_legacy_exact_finish_below_the_name(monkeypatch, doc_type):
+    image = f"data:image/png;base64,{b64encode(_png((30, 20))).decode()}"
+    tile = _product("ivory", "IVORY", floor_id="ground-floor", finish="Glossy", images=[image])
+    sibling = _product("wrong-sku", "DIFFERENT", floor_id="ground-floor", finish="Unrelated finish")
+    foreign = _product("foreign", "FOREIGN", finish="Foreign finish")
+    _, lookup = _set_catalogue(monkeypatch, [tile, sibling, foreign], [])
+    monkeypatch.setattr(quotation_routes, "_pdf_branding", AsyncMock(return_value={}))
+    document = {
+        "floor_id": "ground-floor", "doc_type": doc_type, "number": "TILES-1",
+        "customer_name": "Finish acceptance", "address_snapshot": "Synthetic address",
+        "items": [
+            {"product_id": "ivory", "sku": "IVORY", "name": "Ivory Floor Tile", "finish": "Satin & Matt"},
+            {"product_id": "ivory", "sku": "IVORY", "name": "Legacy Ivory Tile", "finish": ""},
+            {"product_id": "wrong-sku", "sku": "HISTORICAL", "name": "Retired Tile"},
+            {"product_id": "foreign", "sku": "FOREIGN", "name": "Unknown Tile"},
+        ],
+    }
+    for item in document["items"]:
+        item.update(qty=1, unit_price=100, image=image)
+    # A foreign-floor catalogue match deliberately loses its image.
+    if doc_type == "tiles_selection":
+        document["items"].pop()
+    original = deepcopy(document)
+
+    data, _ = asyncio.run(quotation_routes._build_quotation_file(document, {"name": "Finish acceptance"}))
+    lines = [line.strip() for page in PdfReader(BytesIO(data)).pages[1:]
+             for line in (page.extract_text() or "").splitlines()]
+    detail = "\n".join(lines)
+    assert re.search(r"Ivory\s+Floor\s+Tile\nSatin & Matt\n", detail)
+    assert re.search(r"Legacy\s+Ivory\s+Tile\nGlossy\n", detail)
+    assert "Unrelated finish" not in lines and "Foreign finish" not in lines
+    assert document == original
+    lookup.assert_awaited_once()

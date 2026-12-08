@@ -33,7 +33,7 @@ async def test_saved_transportation_matches_pdf_and_excel(monkeypatch, caplog, s
     async def update(_, operation):
         doc.update(operation["$set"])
 
-    async def canonical(items, floor, *, include_candidates=False):
+    async def canonical(items, floor, *, include_candidates=False, include_tile_finishes=False):
         assert floor == "ground-floor" and include_candidates
         return items
 

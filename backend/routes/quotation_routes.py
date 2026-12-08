@@ -1755,8 +1755,11 @@ def _enriched_items_for_pdf(doc: dict) -> list[dict]:
 
 
 async def _pdf_items(doc: dict) -> list[dict]:
-    """Return discount-enriched rows with current media URLs."""
-    items = await _canonicalize_item_images(doc.get("items", []), floor_inherit(doc), include_candidates=True)
+    """Return discount-enriched rows with current media and legacy tile finishes."""
+    items = await _canonicalize_item_images(
+        doc.get("items", []), floor_inherit(doc), include_candidates=True,
+        include_tile_finishes=doc.get("doc_type") in TILES_DOC_TYPES,
+    )
     return _enriched_items_for_pdf({**doc, "items": items})
 
 

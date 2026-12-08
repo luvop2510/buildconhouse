@@ -341,3 +341,38 @@ test('PROGETTO picker selects the exact alternate finish and size', async ({ pag
   await expect(rate(page)).toHaveValue('195');
   await expect(page.locator('[data-testid="tiles-total-0"], [data-testid="mobile-total-0"]')).toHaveValue('5372.25');
 });
+
+test('critical selection saves the chosen finish on the exact line before export', async ({ page }) => {
+  await fixtures(page);
+  await page.route('**/api/products/finish-glossy', route => route.fulfill({ json: glossy }));
+  let document = {
+    id: 'finish-selection', doc_type: 'tiles_selection', floor_id: 'ground-floor', status: 'draft',
+    customer_id: 'customer', customer_name: 'Finish test customer', address_snapshot: '12 Ring Road',
+    updated_at: '2026-11-01T01:00:00Z',
+    items: [{ id: 'tile-line', product_id: matt.id, sku: matt.sku, name: matt.name, finish: matt.finish,
+      image, size: matt.size, unit_price: 160, rate_box: 160, qty: 1, quantity_unit: 'Pieces', price_basis: 'piece' }],
+  };
+  await page.route(/\/api\/quotations\/finish-selection(?:\?.*)?$/, async route => {
+    if (route.request().method() === 'PATCH') {
+      const { items } = route.request().postDataJSON();
+      expect(items[0]).toMatchObject({ id: 'tile-line', product_id: glossy.id, sku: glossy.sku, finish: 'Glossy' });
+      document = { ...document, items, updated_at: '2026-11-01T01:00:01Z' };
+    }
+    await route.fulfill({ json: document });
+  });
+  await page.goto('/tiles/selection?id=finish-selection');
+  await expect(finish(page)).toContainText('Matt');
+  await finish(page).click();
+  await page.getByRole('button', { name: 'Glossy', exact: true }).click();
+  await expect.poll(() => document.items[0].finish).toBe('Glossy');
+  await page.reload();
+  await expect(finish(page)).toContainText('Glossy');
+
+  await page.route('**/api/quotations/finish-selection/pdf', route => {
+    expect(document.items[0]).toMatchObject({ sku: glossy.sku, finish: 'Glossy' });
+    return route.fulfill({ contentType: 'application/pdf', body: '%PDF-1.4 mock document' });
+  });
+  const exported = page.waitForResponse(response => response.url().endsWith('/finish-selection/pdf'));
+  await page.getByRole('button', { name: /^(Download PDF|Generate selection PDF)$/i }).click();
+  expect((await exported).ok()).toBe(true);
+});
