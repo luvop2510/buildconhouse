@@ -14,6 +14,7 @@ from uuid import uuid4
 from fastapi import HTTPException
 from pymongo.errors import ConnectionFailure, ExecutionTimeout, PyMongoError, WriteConcernError
 from pymongo.write_concern import WriteConcern
+from starlette.responses import JSONResponse
 
 from services.mutation_scopes import classify_http_mutation, is_mutating_read
 
@@ -75,6 +76,21 @@ class AdmissionBusy(HTTPException):
 class AdmissionUnavailable(HTTPException):
     def __init__(self):
         super().__init__(503, "The database could not start this operation. Please try again.")
+
+
+async def admission_busy_response(database, error, *, operation, exclusive):
+    detail = error.detail
+    reason = "conflicting_mutation"
+    try:
+        status = await admission_status(database)
+        logger.warning("Mutation admission blocked: operation=%s gate=%s", operation, status)
+        if ((exclusive and any(not entry["owner_known"] for entry in status["writers"]))
+                or (status["exclusive"] and not status["exclusive"]["owner_known"])):
+            reason = "unverified_legacy_operation"
+            detail = "This operation is paused while an earlier database write is checked. Ask an administrator to review it."
+    except Exception:
+        logger.warning("Mutation admission blocked: operation=%s; gate diagnostics unavailable", operation)
+    return JSONResponse({"detail": detail, "code": "mutation_admission_busy", "reason": reason}, status_code=error.status_code)
 
 
 def _scope_overlaps(scope, other):
@@ -265,8 +281,8 @@ class MutationAdmissionMiddleware:
         if scope["method"] in {"GET", "HEAD", "OPTIONS"} and not is_mutating_read(scope):
             return await self.app(scope, receive, send)
         from db import db
-        from starlette.responses import JSONResponse
         exclusive, mutation_scope = classify_http_mutation(scope)
+        operation = http_operation(scope)
         ending = None
 
         async def send_before_release(message):
@@ -277,24 +293,14 @@ class MutationAdmissionMiddleware:
                 await send(message)
 
         try:
-            async with admission(db, exclusive=exclusive, operation=http_operation(scope), scope=mutation_scope):
+            async with admission(db, exclusive=exclusive, operation=operation, scope=mutation_scope):
                 await finish_on_cancel(self.app(scope, receive, send_before_release))
             # An immediate delete after a confirmed save must observe the
             # released admission. Earlier streaming frames still pass through.
             if ending is not None:
                 await send(ending)
         except AdmissionBusy as error:
-            detail = error.detail
-            reason = "conflicting_mutation"
-            try:
-                status = await admission_status(db)
-                logger.warning("Mutation admission blocked: operation=%s gate=%s", http_operation(scope), status)
-                if ((exclusive and any(not entry["owner_known"] for entry in status["writers"]))
-                        or (status["exclusive"] and not status["exclusive"]["owner_known"])):
-                    reason = "unverified_legacy_operation"
-                    detail = "This operation is paused while an earlier database write is checked. Ask an administrator to review it."
-            except Exception:
-                logger.warning("Mutation admission blocked: operation=%s; gate diagnostics unavailable", http_operation(scope))
-            await JSONResponse({"detail": detail, "code": "mutation_admission_busy", "reason": reason}, status_code=error.status_code)(scope, receive, send)
+            response = await admission_busy_response(db, error, operation=operation, exclusive=exclusive)
+            await response(scope, receive, send)
         except HTTPException as error:
             await JSONResponse({"detail": error.detail}, status_code=error.status_code)(scope, receive, send)

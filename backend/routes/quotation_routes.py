@@ -46,6 +46,8 @@ from services.domain_outbox import (
     enqueue_after_primary_commit,
 )
 from services.followup_engine import quotation_send_schedule, reconcile_followups
+from services.mutation_admission import AdmissionBusy, admission, admission_busy_response
+from services.mutation_scopes import quotation_deletion_scope
 from services.pricing import _resolve_line_rows, net_amount_list, normalize_tile_line_item, per_line_net_amounts, saved_tile_unit_price, stamp_net_amounts
 from services.pagination import normalize_pagination
 from services.multi_filters import filter_values
@@ -512,32 +514,39 @@ async def get_client_tile_draft(client_draft_id: str, doc_type: Literal["standar
 async def cancel_client_tile_draft(client_draft_id: str, doc_type: Literal["tiles_selection", "tiles_quotation"],
                                    user: UserPublic = Depends(require_min_role("manager"))):
     receipt_id = _tile_draft_receipt_id(client_draft_id, doc_type, user)
-    async def discard_saved():
-        receipt = await db.settings.find_one({"_id": receipt_id}, {"_id": 0})
-        if receipt.get("cancelled"):
-            return {"ok": True, "quotation_id": None, "cancelled": True}
+    receipt = await db.settings.find_one({"_id": receipt_id}, {"_id": 0})
+    if not receipt:
+        from db import client
+
+        async def cancel(session):
+            await db.settings.insert_one({"_id": receipt_id, "id": receipt_id, "kind": "tile_draft_receipt",
+                "cancelled": True, "floor_id": TILES_FLOOR_ID, "created_by": user.id,
+                "source_doc_type": doc_type}, session=session)
+
         try:
-            # Reuse order/payment, floor and transactional graph-deletion guards.
-            return await delete_quotation(receipt["quotation_id"], user=user)
-        except HTTPException as exc:
-            if exc.status_code != 404:
+            async with await client.start_session() as session:
+                await session.with_transaction(cancel)
+            return {"ok": True, "quotation_id": None, "cancelled": True}
+        except DuplicateKeyError:
+            # Create and discard compete on the same immutable receipt ID.
+            receipt = await db.settings.find_one({"_id": receipt_id}, {"_id": 0})
+            if not receipt:
                 raise
-            return {"ok": True, "quotation_id": receipt["quotation_id"], "cancelled": True}
-    if await db.settings.find_one({"_id": receipt_id}, {"_id": 0}):
-        return await discard_saved()
-    from db import client
-    async def cancel(session):
-        await db.settings.insert_one({"_id": receipt_id, "id": receipt_id, "kind": "tile_draft_receipt",
-            "cancelled": True, "floor_id": TILES_FLOOR_ID, "created_by": user.id,
-            "source_doc_type": doc_type}, session=session)
+
+    if receipt.get("cancelled"):
+        return {"ok": True, "quotation_id": None, "cancelled": True}
+
+    quotation_id = receipt["quotation_id"]
+    operation = "http:DELETE:quotations"
     try:
-        async with await client.start_session() as session:
-            await session.with_transaction(cancel)
-    except DuplicateKeyError:
-        # A concurrent create won the same receipt: remove that actual saved
-        # document, preserving its ordinary order/payment protections.
-        return await discard_saved()
-    return {"ok": True, "quotation_id": None, "cancelled": True}
+        async with admission(db, exclusive=True, operation=operation, scope=quotation_deletion_scope(quotation_id)):
+            return await delete_quotation(quotation_id, user=user)
+    except AdmissionBusy as error:
+        return await admission_busy_response(db, error, operation=operation, exclusive=True)
+    except HTTPException as exc:
+        if exc.status_code != 404:
+            raise
+        return {"ok": True, "quotation_id": quotation_id, "cancelled": True}
 
 
 @router.post("", response_model=Quotation)

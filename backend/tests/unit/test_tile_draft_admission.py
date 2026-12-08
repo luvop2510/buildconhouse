@@ -1,4 +1,4 @@
-"""Key-based discard uses the same exclusive admission as document deletion."""
+"""The draft receipt path leaves the quotation fence to the route handler."""
 import asyncio
 from contextlib import asynccontextmanager
 
@@ -8,7 +8,7 @@ from services import mutation_admission
 
 
 @pytest.mark.parametrize("method,path,exclusive", [
-    ("DELETE", "/api/quotations/client-draft/draft-key", True),
+    ("DELETE", "/api/quotations/client-draft/draft-key", False),
     ("DELETE", "/api/quotations/document-id", True),
     ("DELETE", "/api/customers/customer-id", True),
     ("POST", "/api/quotations", False),
