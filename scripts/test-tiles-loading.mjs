@@ -309,6 +309,26 @@ test('empty quotation result settles its own view while optional selections rema
 });
 const restoredDoc = id => ({ id, updated_at: '2026-10-27T00:00:00Z', number: id, doc_type: 'tiles_quotation', customer_id: `customer-${id}`, customer_name: `Customer ${id}`, phone_snapshot: '123', address_snapshot: `Address ${id}`, items: [] });
 
+test('editing a legacy per-piece quantity does not save the old square-foot field as its offer', async () => {
+  const fixture = builder(); fixture.render(); fixture.navigate('saved-per-piece');
+  fixture.requests[0].resolve({
+    ...restoredDoc('saved-per-piece'),
+    items: [{ id: 'line', product_id: 'tile', sku: 'PIECE', name: 'Piece tile',
+      quantity_unit: 'Pieces', price_basis: 'piece', pcs_per_box: '4', qty: 1,
+      unit_price: 100, rate_box: 100, rate_sqft: 10, offer_rate: null }],
+  });
+  await fixture.settle();
+  const [row] = fixture.state.rows;
+  assert.equal(tilePriceExports.tileQuotationBoxRate(row), 400);
+  fixture.state.updateRow(row.key, { totalBox: '2' });
+  await fixture.settle();
+  fixture.fireAutosave(); await fixture.settle();
+  const [line] = fixture.requests.find(request => request.method === 'PATCH').payload.items;
+  assert.equal(line.qty, 2);
+  assert.equal(line.unit_price, 100);
+  assert.equal(line.offer_rate, null);
+});
+
 test('a held customer correction cannot save document A into newly opened document B', async () => {
   const fixture = builder(); fixture.render(); fixture.navigate('A');
   fixture.requests[0].resolve(restoredDoc('A')); await fixture.settle();

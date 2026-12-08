@@ -803,9 +803,13 @@ function useTilesDoc(docType: TilesDocType, initialProductId?: string | null, in
           ? Math.round(manualTotal / qty * 100) / 100
           : baseRateBox;
         const unitPrice = rateBox;
-        const offerRate = row.quantityUnit === "Sq. Ft." && row.totalEdited && manualTotal > 0
-          ? unitPrice
-          : row.offerRate.trim() ? num(row.offerRate) : (row.rateSqft.trim() ? num(row.rateSqft) : unitPrice);
+        const priceBasis = row.priceBasis || (row.quantityUnit === "Pieces" ? "piece" : "sqft");
+        let offerRate = row.offerRate.trim() ? num(row.offerRate) : null;
+        if (row.quantityUnit === "Sq. Ft." && row.totalEdited && manualTotal > 0) {
+          offerRate = unitPrice;
+        } else if (offerRate == null && (docType === "tiles_selection" || priceBasis === "sqft")) {
+          offerRate = row.rateSqft.trim() ? num(row.rateSqft) : docType === "tiles_selection" ? unitPrice : null;
+        }
         const item: any = {
           product_id: row.productId, sku: row.sku, name: row.name.trim(),
           image: row.image, category_id: row.categoryId,
@@ -818,7 +822,7 @@ function useTilesDoc(docType: TilesDocType, initialProductId?: string | null, in
           offer_rate: offerRate,
           pcs_per_box: row.pcsBox.trim() || null,
           quantity_unit: row.quantityUnit,
-          price_basis: row.priceBasis || (row.quantityUnit === "Pieces" ? "piece" : "sqft"),
+          price_basis: priceBasis,
           ...(docType === "tiles_quotation" ? { finish: row.finish || null, discount_pct: row.savedDiscountPct ?? null } : {}),
           sort_order: index,
         };
