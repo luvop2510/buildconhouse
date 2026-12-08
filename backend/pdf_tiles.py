@@ -374,6 +374,12 @@ SELECTION_PRODUCT_IMAGE_WIDTH_MM = 40.0
 SELECTION_PRODUCT_IMAGE_HEIGHT_MM = SELECTION_PRODUCT_IMAGE_WIDTH_MM / (16 / 10)
 
 
+def _product_detail(item: dict, styles: dict) -> Paragraph | list[Paragraph]:
+    name = Paragraph(_escape(tile_product_name(item.get("name"), item.get("size"))), styles["cellBold"])
+    finish = (item.get("finish") or "").strip()
+    return [name, Paragraph(_escape(finish), styles["cell"])] if finish else name
+
+
 def build_tiles_selection_pdf(quotation: dict, customer: dict, branding: dict | None = None) -> bytes:
     b = branding or {}
     image_bytes = prefetch_product_images(quotation.get("items") or []) or {}
@@ -446,7 +452,7 @@ def build_tiles_selection_pdf(quotation: dict, customer: dict, branding: dict | 
                 cover=True,
             ),
             Paragraph(_escape(item.get("room") or ""), styles["cell"]),
-            Paragraph(_escape(tile_product_name(item.get("name"), item.get("size"))), styles["cellBold"]),
+            _product_detail(item, styles),
             Paragraph(_escape(item.get("size") or ""), styles["cell"]),
             Paragraph(f"{_money(rate)} / {rate_label}" if rate is not None else "", styles["cellRed"]),
         ])
@@ -606,7 +612,6 @@ def build_tiles_quotation_pdf(quotation: dict, customer: dict, branding: dict | 
                 per_sqft = basis == "sqft"
                 offer_rate = source_offer
         rate_sqft_text = _fmt_rate_sqft(item.get("rate_sqft")) if per_sqft else ""
-        detail = Paragraph(_escape(tile_product_name(item.get("name"), item.get("size"))), styles["cellBold"])
         size = Paragraph(_escape(item.get("size") or ""), styles["cell"])
         row = [
             Paragraph(str(index), serial_style),
@@ -617,7 +622,7 @@ def build_tiles_quotation_pdf(quotation: dict, customer: dict, branding: dict | 
                 cover=True,
             ),
             Paragraph(_escape(item.get("room") or ""), area_style),
-            detail,
+            _product_detail(item, styles),
             size,
             Paragraph(rate_sqft_text, styles["cellRed"]),
             _SingleLineParagraph(_money(offer_rate) if offer_rate is not None and (product_quotation or offer_rate) else "", styles["cellOffer"]),
@@ -630,8 +635,6 @@ def build_tiles_quotation_pdf(quotation: dict, customer: dict, branding: dict | 
             _SingleLineParagraph(_money(line_total), styles["cell"]),
         ]
         if product_quotation:
-            if item.get("finish"):
-                row[3] = [detail, Paragraph(_escape(item["finish"]), styles["cell"])]
             row[4] = _SingleLineParagraph(_escape(item.get("size")), styles["cell"])
             rate_box = _money(box_rate) if box_rate is not None else "—"
             row.insert(7, _SingleLineParagraph(rate_box, styles["cell"]))

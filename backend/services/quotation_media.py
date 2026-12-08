@@ -16,7 +16,8 @@ def _belongs_to_sibling(url: str, product: dict, catalogue: catalog_service.Cata
     )
 
 
-async def canonicalize_item_images(items, floor_id: str | None = None, *, include_candidates: bool = False) -> list[dict]:
+async def canonicalize_item_images(items, floor_id: str | None = None, *, include_candidates: bool = False,
+                                   include_tile_finishes: bool = False) -> list[dict]:
     """Resolve the exact SKU, retaining the saved photo as a historical fallback."""
     rows = [item.model_dump() if isinstance(item, QuotationLineItem) else dict(item) for item in (items or [])]
     for row in rows:
@@ -38,6 +39,12 @@ async def canonicalize_item_images(items, floor_id: str | None = None, *, includ
             continue
         if str(product.get("sku") or "").strip() != str(row.get("sku") or "").strip():
             continue
+
+        if include_tile_finishes and floor_id == "ground-floor" and not (row.get("finish") or "").strip():
+            # Older selections did not save the finish; use only the exact SKU.
+            finish = (product.get("finish") or "").strip()
+            if finish:
+                row["finish"] = finish
 
         if product_id not in photos_by_product:
             photos_by_product[product_id] = catalog_service.product_photo_urls(product, catalogue)

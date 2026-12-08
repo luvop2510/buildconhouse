@@ -524,11 +524,11 @@ function useTilesDoc(docType: TilesDocType, initialProductId?: string | null, in
           priceBasis: it.price_basis || (restoredQuantityUnit(it.quantity_unit) === "Pieces" ? "piece" : "sqft"),
           total: it.net_amount != null ? String(it.net_amount) : "",
           totalEdited: false,
+          finish: it.finish || undefined,
           ...(docType === "tiles_quotation" ? {
             savedUnitRate: savedTileUnitRate(it),
             savedLineTotal: it.net_amount == null ? undefined : Number(it.net_amount),
             savedDiscountPct: it.discount_pct == null ? undefined : Number(it.discount_pct),
-            finish: it.finish || undefined,
           } : {}),
         }));
         setRows(restored.length ? restored : [emptyRow()]);
@@ -823,7 +823,8 @@ function useTilesDoc(docType: TilesDocType, initialProductId?: string | null, in
           pcs_per_box: row.pcsBox.trim() || null,
           quantity_unit: row.quantityUnit,
           price_basis: priceBasis,
-          ...(docType === "tiles_quotation" ? { finish: row.finish || null, discount_pct: row.savedDiscountPct ?? null } : {}),
+          finish: row.finish?.trim() || null,
+          ...(docType === "tiles_quotation" ? { discount_pct: row.savedDiscountPct ?? null } : {}),
           sort_order: index,
         };
         if (row.lineId) item.id = row.lineId;
