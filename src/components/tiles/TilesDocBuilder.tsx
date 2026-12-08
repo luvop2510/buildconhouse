@@ -1522,9 +1522,9 @@ const cellStyles = StyleSheet.create({
 });
 
 const customerNameStyles = StyleSheet.create({
-  inline: { flex: 1, flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: spacing.s8, minWidth: 0, zIndex: 400 },
-  input: { width: "auto", flexBasis: 112, flexGrow: 1, flexShrink: 1, minHeight: 44 },
-  suggestions: { width: "100%", marginTop: 0 },
+  field: { flex: 1, minWidth: 0, zIndex: 400 },
+  inline: { flexDirection: "row", alignItems: "center", gap: spacing.s8 },
+  input: { flex: 1, width: 0, minHeight: 44 },
 });
 
 function CustomerNameField({
@@ -1577,21 +1577,23 @@ function CustomerNameField({
   const exactPicked = customerId && matches.length === 1 && matches[0].id === customerId;
   const show = focused && query.length >= 2 && !exactPicked;
   return (
-    <View style={customerNameStyles.inline}>
-      <TextInput
-        value={value}
-        onChangeText={onChangeText}
-        onFocus={() => { cancelBlur(); setFocused(true); onLookupActive(true, lookupOwner); }}
-        onBlur={() => { cancelBlur(); blurTimer.current = setTimeout(() => { blurTimer.current = null; setFocused(false); onLookupActive(false, lookupOwner); }, 180); }}
-        accessibilityLabel="Customer name"
-        placeholder="Name or phone"
-        placeholderTextColor="#999"
-        testID={testID}
-        style={[cellStyles.input, customerNameStyles.input, inputStyle, { textAlign: "left" }]}
-      />
-      <ExistingTileCustomer onPick={onPickCustomer} onLookupActive={onLookupActive} />
+    <View style={customerNameStyles.field}>
+      <View style={customerNameStyles.inline}>
+        <TextInput
+          value={value}
+          onChangeText={onChangeText}
+          onFocus={() => { cancelBlur(); setFocused(true); onLookupActive(true, lookupOwner); }}
+          onBlur={() => { cancelBlur(); blurTimer.current = setTimeout(() => { blurTimer.current = null; setFocused(false); onLookupActive(false, lookupOwner); }, 180); }}
+          accessibilityLabel="Customer name"
+          placeholder="Name or phone"
+          placeholderTextColor="#999"
+          testID={testID}
+          style={[cellStyles.input, customerNameStyles.input, inputStyle, { textAlign: "left" }]}
+        />
+        <ExistingTileCustomer onPick={onPickCustomer} onLookupActive={onLookupActive} />
+      </View>
       {show ? (
-        <View style={[suggestStyles.panel, customerNameStyles.suggestions]}>
+        <View style={suggestStyles.panel}>
           {searching ? <Text role="status" style={suggestStyles.hint}>Finding customers…</Text> : null}
           {lookupError ? <Button label="Retry customer search" variant="secondary" onPress={() => setAttempt(n => n + 1)} /> : null}
           <ScrollView keyboardShouldPersistTaps="handled" style={{ maxHeight: 240 }}>
