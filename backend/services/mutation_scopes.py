@@ -31,6 +31,10 @@ CUSTOMER_WRITES = {("PATCH", ()), ("POST", ("send-invite",)), ("POST", ("reset-p
 WALKIN_SCOPE_WRITES = {("PATCH", ()), ("PATCH", ("reassign",)), ("POST", ("visit-showroom",))}
 
 
+def quotation_deletion_scope(identity):
+    return _record("quotations", identity, *QUOTATION_GRAPH_RELATED)
+
+
 def is_mutating_read(scope):
     """Quotation PDF generation records a durable outbox event."""
     parts = scope["path"].rstrip("/").split("/")
@@ -91,12 +95,12 @@ def classify_http_mutation(scope):
             return False, _keys("customers", "drafts", "catalog", "walkins", "stock")
         if identity == "client-draft":
             if method == "DELETE" and len(subpath) == 1:
-                # May resolve an existing quotation through a receipt, or
-                # race creation of a new draft. The path alone cannot tell.
-                return True, _record("drafts", subpath[0], "quotations", *QUOTATION_GRAPH_RELATED)
+                # The unique draft receipt arbitrates a concurrent create.
+                # The handler acquires the deletion fence if a quotation exists.
+                return False, _record("drafts", subpath[0])
             return False, _keys(*BUSINESS_GRAPH)
         if method == "DELETE" and not subpath:
-            return True, _record("quotations", identity, *QUOTATION_GRAPH_RELATED)
+            return True, quotation_deletion_scope(identity)
         if method == "GET" and subpath == ("pdf",):
             return False, _record("quotations", identity)
         if method == "PATCH" and not subpath:

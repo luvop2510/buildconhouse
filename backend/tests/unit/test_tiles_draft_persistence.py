@@ -1,5 +1,6 @@
 """Incomplete tile drafts save immediately; first creation has no serial line reads."""
 import asyncio
+from contextlib import asynccontextmanager
 from types import SimpleNamespace
 
 from bson import ObjectId
@@ -273,9 +274,18 @@ def test_key_discard_reuses_ordered_document_deletion_guard(keyed_drafts, monkey
     async def run():
         original = await routes.create_quotation(keyed_body(), user=user())
         keyed_drafts[0][original.id]["status"] = "ordered"
+
+        @asynccontextmanager
+        async def admitted(database, *, exclusive, operation, scope):
+            assert database is routes.db
+            assert exclusive
+            assert scope == routes.quotation_deletion_scope(original.id)
+            yield
+
         async def protected_delete(quotation_id, user):
             assert quotation_id == original.id
             raise HTTPException(409, "This quotation has an order")
+        monkeypatch.setattr(routes, "admission", admitted)
         monkeypatch.setattr(routes, "delete_quotation", protected_delete)
         with pytest.raises(HTTPException) as exc:
             await routes.cancel_client_tile_draft(keyed_body().client_draft_id, "tiles_quotation", user=user())

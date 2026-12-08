@@ -1,7 +1,8 @@
 """Contract tests for the tile-only quotation defaults and totals."""
 
 from models import QuotationLineItem
-from routes.quotation_routes import _normalize_tile_items, _require_tile_item_images, _require_tiles_quotation_address, _tile_totals
+from services.pricing import tile_quotation_rates
+from routes.quotation_routes import _enriched_items_for_pdf, _normalize_tile_items, _normalize_tiles_quotation_update, _require_tile_item_images, _require_tiles_quotation_address, _tile_totals
 
 
 def _item(**kwargs) -> QuotationLineItem:
@@ -34,6 +35,29 @@ def test_tile_offer_rate_defaults_to_rate_per_sqft_not_derived_box_rate():
 
     assert tile.unit_price == 2170
     assert tile.offer_rate == 70
+
+
+def test_square_foot_quotation_keeps_box_coverage_as_display_metadata():
+    quote = _item(quantity_unit="Sq. Ft.", rate_sqft=150, offer_rate=120, box_sqft=16)
+    selection = quote.model_copy()
+
+    _normalize_tile_items([quote], "tiles_quotation")
+    _normalize_tile_items([selection], "tiles_selection")
+
+    assert (quote.box_sqft, quote.unit_price, quote.rate_box) == (16, 120, None)
+    assert (selection.box_sqft, selection.unit_price, selection.rate_box) == (None, 120, None)
+
+    saved = quote.model_dump()
+    saved["unit_price"] = 125
+    amended = _normalize_tiles_quotation_update([{**saved, "box_sqft": 15}], [saved], keep_box_coverage=True)[0]
+    assert (amended.box_sqft, amended.unit_price, amended.rate_box) == (15, 125, None)
+
+
+def test_quotation_pdf_uses_saved_piece_rate_when_legacy_square_foot_field_is_present():
+    line = _item(price_basis="piece", quantity_unit="Pieces", rate_sqft=20, pcs_per_box="4").model_dump()
+    [pdf_line] = _enriched_items_for_pdf({"doc_type": "tiles_quotation", "items": [line]})
+
+    assert tile_quotation_rates(pdf_line, "Pieces", pdf_line["unit_price"]) == ("piece", 125, 500)
 
 
 def test_tile_transportation_fee_is_separate_from_subtotal_and_in_grand_total():

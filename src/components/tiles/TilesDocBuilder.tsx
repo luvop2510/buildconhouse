@@ -1,5 +1,5 @@
 import { MarkQuotationSentSheet } from "@/src/components/MarkQuotationSentSheet";
-import { ExistingTileCustomer } from "./ExistingTileCustomer";
+import { ExistingTileCustomer, type TileCustomerSourceDetails } from "./ExistingTileCustomer";
 import { clearsManualTileTotal, savedTileUnitRate, tileBoxesForArea, tileLineTotal, tileQuotationBoxRate, tileRateWithoutCoverage, tileUnitRate } from "./tilePriceEdits";
 import { formatDepartmentPhone } from "@/src/utils/phone";
 import { tileProductName } from "./tileProductName";
@@ -481,7 +481,7 @@ function useTilesDoc(docType: TilesDocType, initialProductId?: string | null, in
         setCustomerId(doc.customer_id || null);
         customerIdRef.current = doc.customer_id || null;
         setCustomerSnapshot({ name: doc.customer_name || "", phone: doc.phone_snapshot || "" });
-        setLegacyPartnerLabel(doc.referrer_name || "");
+        setLegacyPartnerLabel(doc.referrer_name || doc.reference_source || "");
         setPartner(doc.referrer_id && doc.referrer_type ? { id: doc.referrer_id, type: doc.referrer_type, name: doc.referrer_name || "", company: doc.referrer_company } : null);
         const transportAmount = doc.transportation ? doc.transportation.amount : doc.transportation_fee || null;
         setHeader({
@@ -512,11 +512,14 @@ function useTilesDoc(docType: TilesDocType, initialProductId?: string | null, in
           size: it.size || "",
           rateSqft: it.rate_sqft != null ? String(it.rate_sqft) : "",
           boxSqft: it.box_sqft != null ? String(it.box_sqft) : "",
-          offerRate: it.offer_rate != null ? String(it.offer_rate) : (it.rate_sqft != null ? String(it.rate_sqft) : ""),
+          offerRate: it.offer_rate != null ? String(it.offer_rate) : (
+            it.rate_sqft != null && (docType === "tiles_selection" || (it.price_basis !== "piece" && it.price_basis !== "box" && restoredQuantityUnit(it.quantity_unit) !== "Pieces"))
+              ? String(it.rate_sqft) : ""
+          ),
           offerRateIsFallback: it.offer_rate == null || it.offer_rate === it.rate_sqft,
           rateBox: it.rate_box != null ? String(it.rate_box) : (it.unit_price != null ? String(it.unit_price) : ""),
           totalBox: it.qty ? String(it.qty) : "",
-          pcsBox: it.pcs_per_box || "",
+          pcsBox: it.pcs_per_box == null ? "" : String(it.pcs_per_box),
           quantityUnit: restoredQuantityUnit(it.quantity_unit),
           priceBasis: it.price_basis || (restoredQuantityUnit(it.quantity_unit) === "Pieces" ? "piece" : "sqft"),
           total: it.net_amount != null ? String(it.net_amount) : "",
@@ -713,7 +716,9 @@ function useTilesDoc(docType: TilesDocType, initialProductId?: string | null, in
         rateBox: priceBasis === "sqft" ? derivedRateBox : String(sourceRate),
         offerRate: priceBasis === "sqft" ? rateSqft : String(sourceRate),
         offerRateIsFallback: true,
-        pcsBox: quantityUnit === "Pieces" ? "" : specText("pcs_per_box", "pcs_box", "pcs"),
+        pcsBox: docType === "tiles_quotation"
+          ? specText("pcs_per_box", "pcs_box", "box_pieces")
+          : quantityUnit === "Pieces" ? "" : specText("pcs_per_box", "pcs_box", "pcs"),
         // Quantities from a previous variant cannot be reused across units.
         totalBox: !row.productId || docType === "tiles_selection" ? row.totalBox || "1" : row.quantityUnit === quantityUnit ? row.totalBox : "",
         quantityUnit,
@@ -798,9 +803,13 @@ function useTilesDoc(docType: TilesDocType, initialProductId?: string | null, in
           ? Math.round(manualTotal / qty * 100) / 100
           : baseRateBox;
         const unitPrice = rateBox;
-        const offerRate = row.quantityUnit === "Sq. Ft." && row.totalEdited && manualTotal > 0
-          ? unitPrice
-          : row.offerRate.trim() ? num(row.offerRate) : (row.rateSqft.trim() ? num(row.rateSqft) : unitPrice);
+        const priceBasis = row.priceBasis || (row.quantityUnit === "Pieces" ? "piece" : "sqft");
+        let offerRate = row.offerRate.trim() ? num(row.offerRate) : null;
+        if (row.quantityUnit === "Sq. Ft." && row.totalEdited && manualTotal > 0) {
+          offerRate = unitPrice;
+        } else if (offerRate == null && (docType === "tiles_selection" || priceBasis === "sqft")) {
+          offerRate = row.rateSqft.trim() ? num(row.rateSqft) : docType === "tiles_selection" ? unitPrice : null;
+        }
         const item: any = {
           product_id: row.productId, sku: row.sku, name: row.name.trim(),
           image: row.image, category_id: row.categoryId,
@@ -813,7 +822,7 @@ function useTilesDoc(docType: TilesDocType, initialProductId?: string | null, in
           offer_rate: offerRate,
           pcs_per_box: row.pcsBox.trim() || null,
           quantity_unit: row.quantityUnit,
-          price_basis: row.priceBasis || (row.quantityUnit === "Pieces" ? "piece" : "sqft"),
+          price_basis: priceBasis,
           ...(docType === "tiles_quotation" ? { finish: row.finish || null, discount_pct: row.savedDiscountPct ?? null } : {}),
           sort_order: index,
         };
@@ -1259,13 +1268,16 @@ function useTilesDoc(docType: TilesDocType, initialProductId?: string | null, in
     finally { setBusy(null); }
   }, [recoveryDraft, busy, applyLocalDraft, router, docType, routeId, draftRouteId, accountId]);
 
-  const pickCustomer = useCallback((customer: Customer) => {
+  const pickCustomer = useCallback((customer: Customer, source?: TileCustomerSourceDetails) => {
+    const phone = customer.phone || source?.phone || "";
+    const address = customer.address || source?.address || "";
+    const reference = customer.referrer_name || source?.referrer_name || source?.reference_source || "";
     setCustomerId(customer.id);
     customerIdRef.current = customer.id;
-    setCustomerSnapshot({ name: customer.name, phone: customer.phone || "" });
-    setLegacyPartnerLabel(customer.referrer_name || "");
+    setCustomerSnapshot({ name: customer.name, phone });
+    setLegacyPartnerLabel(reference);
     setPartner(customer.referrer_id && customer.referrer_type ? { id: customer.referrer_id, type: customer.referrer_type, name: customer.referrer_name || "", company: customer.referrer_company } : null);
-    setHeader((cur) => ({ ...cur, customerName: customer.name, phone: customer.phone || "", address: customer.address || "", reference: customer.referrer_name || "" }));
+    setHeader((cur) => ({ ...cur, customerName: customer.name, phone, address, reference }));
     markDirty();
   }, [markDirty]);
 
@@ -1509,12 +1521,18 @@ const cellStyles = StyleSheet.create({
   },
 });
 
+const customerNameStyles = StyleSheet.create({
+  field: { flex: 1, minWidth: 0, zIndex: 400 },
+  inline: { flexDirection: "row", alignItems: "center", gap: spacing.s8 },
+  input: { flex: 1, width: 0, minHeight: 44 },
+});
+
 function CustomerNameField({
   value, onChangeText, customerId, onPickCustomer, onLookupActive, inputStyle, testID,
 }: {
   value: string; onChangeText: (t: string) => void;
   customers: Customer[]; customerId: string | null;
-  onPickCustomer: (c: Customer) => void;
+  onPickCustomer: (customer: Customer, source?: TileCustomerSourceDetails) => void;
   onLookupActive: (active: boolean, owner: object) => void;
   inputStyle?: any; testID?: string;
 }) {
@@ -1559,19 +1577,21 @@ function CustomerNameField({
   const exactPicked = customerId && matches.length === 1 && matches[0].id === customerId;
   const show = focused && query.length >= 2 && !exactPicked;
   return (
-    <View style={{ flex: 1, zIndex: 400 }}>
-      <ExistingTileCustomer onPick={onPickCustomer} onLookupActive={onLookupActive} />
-      <TextInput
-        value={value}
-        onChangeText={onChangeText}
-        onFocus={() => { cancelBlur(); setFocused(true); onLookupActive(true, lookupOwner); }}
-        onBlur={() => { cancelBlur(); blurTimer.current = setTimeout(() => { blurTimer.current = null; setFocused(false); onLookupActive(false, lookupOwner); }, 180); }}
-        accessibilityLabel="Customer name"
-        placeholder="Search customer name or phone"
-        placeholderTextColor="#999"
-        testID={testID}
-        style={[cellStyles.input, { textAlign: "left" }, inputStyle]}
-      />
+    <View style={customerNameStyles.field}>
+      <View style={customerNameStyles.inline}>
+        <TextInput
+          value={value}
+          onChangeText={onChangeText}
+          onFocus={() => { cancelBlur(); setFocused(true); onLookupActive(true, lookupOwner); }}
+          onBlur={() => { cancelBlur(); blurTimer.current = setTimeout(() => { blurTimer.current = null; setFocused(false); onLookupActive(false, lookupOwner); }, 180); }}
+          accessibilityLabel="Customer name"
+          placeholder="Name or phone"
+          placeholderTextColor="#999"
+          testID={testID}
+          style={[cellStyles.input, customerNameStyles.input, inputStyle, { textAlign: "left" }]}
+        />
+        <ExistingTileCustomer onPick={onPickCustomer} onLookupActive={onLookupActive} />
+      </View>
       {show ? (
         <View style={suggestStyles.panel}>
           {searching ? <Text role="status" style={suggestStyles.hint}>Finding customers…</Text> : null}
@@ -1797,7 +1817,7 @@ function MetaGrid({ doc }: { doc: ReturnType<typeof useTilesDoc> }) {
       {!doc.partner && doc.legacyPartnerLabel ? <Text style={type.caption}>Recorded reference: {documentReferenceText(doc.legacyPartnerLabel)}</Text> : null}
       <View style={{ marginBottom: 20 }}><ReferrerField key={doc.referenceScope} label="Architect / interior designer" floorId={TILES_FLOOR_ID} value={doc.partner} onChange={doc.pickPartner} showCode={false} /></View>
       <View style={metaStyles.row}>
-        <View style={metaStyles.cell}>
+        <View style={[metaStyles.cell, metaStyles.customerCell]}>
           <Text style={metaStyles.label}>CUSTOMER NAME</Text>
           <CustomerNameField
             value={doc.header.customerName}
@@ -1916,6 +1936,7 @@ const metaStyles = StyleSheet.create({
   row: { flexDirection: "row" },
   rowSpacing: { marginTop: 10 },
   cell: { flex: 1, paddingHorizontal: 6 },
+  customerCell: { flex: 1.8, minWidth: 0 },
   label: { fontSize: 10, fontWeight: "700", color: "#111", textAlign: "center", marginBottom: 4 },
   value: { fontSize: 13, color: "#111", textAlign: "center", borderBottomWidth: 1, borderColor: "#333", paddingBottom: 4 },
 });
@@ -2192,8 +2213,7 @@ function QuotationPaper(doc: ReturnType<typeof useTilesDoc>) {
               <CellInput value={row.offerRate} onChangeText={(t) => doc.updateRow(row.key, { offerRate: t })} bold testID={`tiles-offer-rate-${index}`} />
             </View>
             <View style={[quoStyles.td, flex(7)]}>
-              {row.quantityUnit === "Sq. Ft." ? <TileBoxCoverage row={row} onApply={patch => doc.updateRow(row.key, patch)} /> :
-                <Text style={quoStyles.rateBox} testID={`tiles-rate-box-${index}`}>{row.productId ? boxRateText(row) : ""}</Text>}
+              <Text style={quoStyles.rateBox} testID={`tiles-rate-box-${index}`}>{row.productId ? boxRateText(row) : ""}</Text>
               {row.quantityUnit === "Box" && num(row.boxSqft) > 0 ? <Text style={quoStyles.coverage}>{num(row.boxSqft)} sq.ft / box</Text> : null}
             </View>
             <View style={[quoStyles.td, flex(8)]}>
@@ -2201,6 +2221,7 @@ function QuotationPaper(doc: ReturnType<typeof useTilesDoc>) {
             </View>
             <View style={[quoStyles.td, flex(9)]}>
               <Text style={quoStyles.cellText} testID={`tiles-quantity-unit-${index}`}>{row.productId ? quantityUnitLabel(row.quantityUnit) : ""}</Text>
+              {row.productId && row.quantityUnit === "Sq. Ft." ? <TileBoxCoverage row={row} onApply={patch => doc.updateRow(row.key, patch)} /> : null}
             </View>
             <View style={[quoStyles.td, flex(10), { borderRightWidth: 0 }]}>
               <CellInput value={lineTotalInputValue(row)} onChangeText={(t) => doc.updateRow(row.key, { total: t })} testID={`tiles-total-${index}`} />
@@ -2424,7 +2445,7 @@ function MobileRowCard({
       </View>
 
       <View style={[mobileStyles.fieldStack, compact && mobileStyles.fieldGrid]}>
-        {fields.filter(f => !(f.key === "finish" && (docType === "tiles_selection" ? (row.finishVariants?.length || 0) < 2 : !row.finish)) && !(f.key === "rateSqft" && (row.quantityUnit === "Pieces" || row.priceBasis === "box")) && !(f.key === "pieceRate" && (row.quantityUnit !== "Pieces" || row.catalogRate == null)) && !(f.key === "rateBox" && (!row.productId || row.quantityUnit === "Pieces"))).map((f) => (
+        {fields.filter(f => !(f.key === "finish" && (docType === "tiles_selection" ? (row.finishVariants?.length || 0) < 2 : !row.finish)) && !(f.key === "rateSqft" && (row.quantityUnit === "Pieces" || row.priceBasis === "box")) && !(f.key === "pieceRate" && (row.quantityUnit !== "Pieces" || row.catalogRate == null)) && !(f.key === "rateBox" && !row.productId)).map((f) => (
           <View key={f.key} style={compact && !(isPhone && f.key === "area") ? { width: fieldColumns === 3 ? "32%" : "49%", minWidth: 0 } : mobileStyles.fieldFull}>
             {f.key === "size" ? (
               <View style={{ gap: spacing.sm }}>
@@ -2442,8 +2463,6 @@ function MobileRowCard({
               <View style={{ gap: spacing.sm }}><TileFinishField row={row} onSelect={(id) => doc.selectRowFinish(row.key, id)} testID={`mobile-tiles-finish-${index}`} mobile /></View>
             ) : f.key === "pieceRate" ? (
               <><Text style={type.label}>Rate / Piece</Text><Text style={type.body} testID={`mobile-piece-rate-${index}`}>{money(row.catalogRate || 0)}</Text></>
-            ) : f.key === "rateBox" && row.quantityUnit === "Sq. Ft." ? (
-              <TileBoxCoverage row={row} onApply={patch => doc.updateRow(row.key, patch)} />
             ) : f.key === "rateBox" ? (
               <>
                 <Text style={type.label}>{f.label}</Text>
@@ -2454,6 +2473,7 @@ function MobileRowCard({
               <>
                 <Text style={type.label}>Unit</Text>
                 <Text style={type.body} testID={`mobile-quantity-unit-${index}`}>{row.productId ? quantityUnitLabel(row.quantityUnit) : "—"}</Text>
+                {row.productId && row.quantityUnit === "Sq. Ft." ? <TileBoxCoverage row={row} onApply={patch => doc.updateRow(row.key, patch)} /> : null}
               </>
             ) : (
               <TextField
@@ -2480,7 +2500,7 @@ function MobileTilesEditor({
   // Pair short fields where they fit; larger accessibility text reclaims a column.
   const fieldWidth = workspaceWidth / Math.max(1, fontScale);
   const fieldColumns = fieldWidth >= 720 ? 3 : fieldWidth >= 360 ? 2 : 1;
-  const splitCustomerFields = !isPhone && fieldColumns > 1;
+  const splitCustomerFields = !isPhone && fieldWidth >= 560;
   const insets = useSafeAreaInsets();
   const inputActive = useInputActive();
   const [pickerRow, setPickerRow] = useState<string | null>(null);

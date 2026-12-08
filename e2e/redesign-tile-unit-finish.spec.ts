@@ -16,6 +16,7 @@ async function fixtures(page: any) {
 
 function rate(page: any) { return page.locator('[data-testid="tiles-rate-0"], [data-testid="tiles-offer-rate-0"], [data-testid="mobile-offerRate-0"]'); }
 function finish(page: any) { return page.locator('[data-testid="tiles-finish-0"], [data-testid="mobile-tiles-finish-0"]'); }
+function boxRate(page: any) { return page.locator('[data-testid="tiles-rate-box-0"], [data-testid="mobile-rate-box-0"]'); }
 
 test('critical legacy branded square-foot tile keeps its price basis in picker and quotation', async ({ page }) => {
   await fixtures(page);
@@ -28,6 +29,7 @@ test('critical legacy branded square-foot tile keeps its price basis in picker a
   await expect(card).toContainText('per sq.ft');
   await card.click();
   await expect(rate(page)).toHaveValue('100');
+  await expect(boxRate(page)).toHaveText('₹400.00');
   await expect(page.locator('[data-testid="tiles-quantity-unit-0"], [data-testid="mobile-quantity-unit-0"]')).toContainText('Box');
   await expect(page.locator('[data-testid="tiles-total-0"], [data-testid="mobile-total-0"]')).toHaveValue('400');
 });
@@ -44,6 +46,7 @@ test('square-foot tile uses billable area until verified box coverage is entered
   const quantity = page.locator('[data-testid="tiles-total-box-0"], [data-testid="mobile-totalBox-0"]');
   const total = page.locator('[data-testid="tiles-total-0"], [data-testid="mobile-total-0"]');
   await expect(rate(page)).toHaveValue('220');
+  await expect(boxRate(page)).toHaveText('—');
   await expect(unit).toHaveText('Sq. Ft.');
   await quantity.fill('12.5');
   await expect(total).toHaveValue('2750');
@@ -56,6 +59,23 @@ test('square-foot tile uses billable area until verified box coverage is entered
   await expect(unit).toHaveText('Box');
   await expect(quantity).toHaveValue('4');
   await expect(total).toHaveValue('3520');
+  await expect(boxRate(page)).toHaveText('₹880.00');
+});
+
+test('Tiles Quotation displays the changing offer per box when the quantity is in pieces', async ({ page }) => {
+  await fixtures(page);
+  const product = { ...matt, specs: { rate_unit: 'pcs', pcs_per_box: '6' } };
+  await page.route('**/api/products?**', route => route.fulfill({ json: { items: [product], total: 1 } }));
+  await page.goto('/tiles/quotation');
+  await page.getByRole('button', { name: 'Select a product', exact: true }).first().click();
+  await page.getByTestId('tiles-picker-card-finish-matt').click();
+  const quantity = page.locator('[data-testid="tiles-total-box-0"], [data-testid="mobile-totalBox-0"]');
+  const total = page.locator('[data-testid="tiles-total-0"], [data-testid="mobile-total-0"]');
+  await expect(boxRate(page)).toHaveText('₹960.00');
+  await quantity.fill('2');
+  await rate(page).fill('175');
+  await expect(boxRate(page)).toHaveText('₹1,050.00');
+  await expect(total).toHaveValue('350');
 });
 
 test('critical imported piece price, optimistic finish and back navigation', async ({ page }) => {
@@ -142,7 +162,7 @@ test('critical saved box rate and transportation stay in sync with the quotation
   const status = page.getByTestId('tiles-transportation-status');
   const note = page.getByTestId('tiles-transportation-note');
   const grandTotal = page.getByText(/₹\s*8,100/).last();
-  await expect(boxRate).toContainText(/₹\s*1,700/);
+  await expect(boxRate).toContainText(/₹\s*1,920/);
   await expect(transportation).toHaveValue('100');
   await expect(grandTotal).toBeVisible();
   expect((await boxRate.boundingBox())!.y).toBeLessThan((await transportation.boundingBox())!.y);
@@ -157,7 +177,7 @@ test('critical saved box rate and transportation stay in sync with the quotation
   await expect(page.getByText(/₹\s*8,240/).last()).toBeVisible();
   await expect.poll(() => saves).toBe(1);
   expect(saved.transportation).toEqual({ status: null, amount: 240, note: '' });
-  await expect(boxRate).toContainText(/₹\s*1,700/);
+  await expect(boxRate).toContainText(/₹\s*1,920/);
 
   for (const scenario of [
     { label: 'Not Paid / Pending', status: 'pending', amount: 2500, note: '', total: '10,500' },

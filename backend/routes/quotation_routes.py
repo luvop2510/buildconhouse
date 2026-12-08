@@ -46,6 +46,8 @@ from services.domain_outbox import (
     enqueue_after_primary_commit,
 )
 from services.followup_engine import quotation_send_schedule, reconcile_followups
+from services.mutation_admission import AdmissionBusy, admission, admission_busy_response
+from services.mutation_scopes import quotation_deletion_scope
 from services.pricing import _resolve_line_rows, net_amount_list, normalize_tile_line_item, per_line_net_amounts, saved_tile_unit_price, stamp_net_amounts
 from services.pagination import normalize_pagination
 from services.multi_filters import filter_values
@@ -170,7 +172,7 @@ def _normalize_tile_items(items: list[QuotationLineItem], doc_type: str) -> list
     if doc_type not in TILES_DOC_TYPES:
         return items
     for item in items:
-        normalize_tile_line_item(item)
+        normalize_tile_line_item(item, keep_box_coverage=doc_type == "tiles_quotation")
     return items
 
 
@@ -181,14 +183,16 @@ def _with_saved_tile_unit_price(item: dict) -> dict:
     return {**item, "unit_price": rate} if rate is not None else item
 
 
-def _normalize_tiles_quotation_update(items: list[dict], saved_items: list[dict]) -> list[QuotationLineItem]:
+def _normalize_tiles_quotation_update(items: list[dict], saved_items: list[dict], *, keep_box_coverage: bool = False) -> list[QuotationLineItem]:
     saved_by_id = {item["id"]: QuotationLineItem(**_with_saved_tile_unit_price(item)) for item in saved_items}
-    pricing_fields = ("product_id", "unit_price", "rate_box", "rate_sqft", "offer_rate", "box_sqft", "price_basis", "quantity_unit")
+    pricing_fields = ("product_id", "unit_price", "rate_box", "rate_sqft", "offer_rate", "price_basis", "quantity_unit")
     normalized = [QuotationLineItem(**_with_saved_tile_unit_price(item)) for item in items]
     for item in normalized:
         saved = saved_by_id.get(item.id)
-        if saved is None or any(getattr(item, key) != getattr(saved, key) for key in pricing_fields):
-            normalize_tile_line_item(item)
+        coverage_drives_price = not keep_box_coverage or (item.quantity_unit == "Box" and item.price_basis != "box")
+        if (saved is None or any(getattr(item, key) != getattr(saved, key) for key in pricing_fields)
+                or (coverage_drives_price and item.box_sqft != saved.box_sqft)):
+            normalize_tile_line_item(item, keep_box_coverage=keep_box_coverage)
     return normalized
 
 
@@ -512,32 +516,39 @@ async def get_client_tile_draft(client_draft_id: str, doc_type: Literal["standar
 async def cancel_client_tile_draft(client_draft_id: str, doc_type: Literal["tiles_selection", "tiles_quotation"],
                                    user: UserPublic = Depends(require_min_role("manager"))):
     receipt_id = _tile_draft_receipt_id(client_draft_id, doc_type, user)
-    async def discard_saved():
-        receipt = await db.settings.find_one({"_id": receipt_id}, {"_id": 0})
-        if receipt.get("cancelled"):
-            return {"ok": True, "quotation_id": None, "cancelled": True}
+    receipt = await db.settings.find_one({"_id": receipt_id}, {"_id": 0})
+    if not receipt:
+        from db import client
+
+        async def cancel(session):
+            await db.settings.insert_one({"_id": receipt_id, "id": receipt_id, "kind": "tile_draft_receipt",
+                "cancelled": True, "floor_id": TILES_FLOOR_ID, "created_by": user.id,
+                "source_doc_type": doc_type}, session=session)
+
         try:
-            # Reuse order/payment, floor and transactional graph-deletion guards.
-            return await delete_quotation(receipt["quotation_id"], user=user)
-        except HTTPException as exc:
-            if exc.status_code != 404:
+            async with await client.start_session() as session:
+                await session.with_transaction(cancel)
+            return {"ok": True, "quotation_id": None, "cancelled": True}
+        except DuplicateKeyError:
+            # Create and discard compete on the same immutable receipt ID.
+            receipt = await db.settings.find_one({"_id": receipt_id}, {"_id": 0})
+            if not receipt:
                 raise
-            return {"ok": True, "quotation_id": receipt["quotation_id"], "cancelled": True}
-    if await db.settings.find_one({"_id": receipt_id}, {"_id": 0}):
-        return await discard_saved()
-    from db import client
-    async def cancel(session):
-        await db.settings.insert_one({"_id": receipt_id, "id": receipt_id, "kind": "tile_draft_receipt",
-            "cancelled": True, "floor_id": TILES_FLOOR_ID, "created_by": user.id,
-            "source_doc_type": doc_type}, session=session)
+
+    if receipt.get("cancelled"):
+        return {"ok": True, "quotation_id": None, "cancelled": True}
+
+    quotation_id = receipt["quotation_id"]
+    operation = "http:DELETE:quotations"
     try:
-        async with await client.start_session() as session:
-            await session.with_transaction(cancel)
-    except DuplicateKeyError:
-        # A concurrent create won the same receipt: remove that actual saved
-        # document, preserving its ordinary order/payment protections.
-        return await discard_saved()
-    return {"ok": True, "quotation_id": None, "cancelled": True}
+        async with admission(db, exclusive=True, operation=operation, scope=quotation_deletion_scope(quotation_id)):
+            return await delete_quotation(quotation_id, user=user)
+    except AdmissionBusy as error:
+        return await admission_busy_response(db, error, operation=operation, exclusive=True)
+    except HTTPException as exc:
+        if exc.status_code != 404:
+            raise
+        return {"ok": True, "quotation_id": quotation_id, "cancelled": True}
 
 
 @router.post("", response_model=Quotation)
@@ -1214,7 +1225,7 @@ async def update_quotation(
         saved_items = doc.get("items", [])
         items_to_price = update.get("items", saved_items)
         if is_ground_tiles_doc:
-            items_for_calc = _normalize_tiles_quotation_update(items_to_price, saved_items)
+            items_for_calc = _normalize_tiles_quotation_update(items_to_price, saved_items, keep_box_coverage=is_ground_tiles_quote)
         else:
             items_for_calc = _normalize_tile_items([QuotationLineItem(**item) for item in items_to_price], doc.get("doc_type", "standard"))
         update["items"] = [i.model_dump() for i in items_for_calc]
@@ -1735,7 +1746,12 @@ def _enriched_items_for_pdf(doc: dict) -> list[dict]:
         doc.get("category_discounts", {}) or {},
         {k: RoomDiscountCfg(**v) for k, v in (doc.get("room_discounts") or {}).items()},
     )
-    return [{**raw, "offer_rate": raw.get("offer_rate") if raw.get("offer_rate") is not None else (raw.get("rate_sqft") if raw.get("rate_sqft") is not None else raw.get("unit_price")), "discount_pct": round(row["pct"], 2)} for raw, row in zip(raws, rows, strict=True)]
+    items = [{**raw, "discount_pct": round(row["pct"], 2)} for raw, row in zip(raws, rows, strict=True)]
+    if doc.get("doc_type") != "tiles_quotation":
+        for item in items:
+            if item.get("offer_rate") is None:
+                item["offer_rate"] = item.get("rate_sqft") if item.get("rate_sqft") is not None else item.get("unit_price")
+    return items
 
 
 async def _pdf_items(doc: dict) -> list[dict]:

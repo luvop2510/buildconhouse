@@ -20,6 +20,8 @@ def test_tile_draft_recovery_and_cancellation_use_real_transactions(monkeypatch)
         import db as connection
         from models import UserPublic
         from routes import quotation_routes, customer_routes
+        from services.mutation_admission import MutationAdmissionMiddleware, admission
+        from services.mutation_scopes import FOLLOWUP_AUTOMATION, classify_http_mutation
         client = AsyncIOMotorClient(uri, serverSelectionTimeoutMS=3000)
         name = "forge_tile_draft_qa_" + uuid4().hex
         database = client[name]
@@ -29,6 +31,7 @@ def test_tile_draft_recovery_and_cancellation_use_real_transactions(monkeypatch)
         async def number():
             return f"FQ-QA-{next(serial)}"
         monkeypatch.setattr(connection, "client", client)
+        monkeypatch.setattr(connection, "db", database)
         monkeypatch.setattr(quotation_routes, "db", database)
         monkeypatch.setattr(customer_routes, "db", database)
         monkeypatch.setattr(quotation_routes, "log_event", noop)
@@ -38,6 +41,7 @@ def test_tile_draft_recovery_and_cancellation_use_real_transactions(monkeypatch)
         actor = UserPublic(id="draft-qa-manager", email="draft-qa@example.invalid", full_name="Draft QA",
                            role="manager", floor_ids=["ground-floor"], active_floor_id="ground-floor")
         app = FastAPI()
+        app.add_middleware(MutationAdmissionMiddleware)
         app.dependency_overrides[auth.get_current_user] = lambda: actor
         app.include_router(quotation_routes.router, prefix="/api")
         app.include_router(customer_routes.router, prefix="/api")
@@ -73,17 +77,29 @@ def test_tile_draft_recovery_and_cancellation_use_real_transactions(monkeypatch)
                 assert (await database.quotations.find_one({"id": original["id"]}))["notes"] == "Saved after recovery"
                 lookup = f"/api/quotations/client-draft/{key}?doc_type=tiles_quotation"
                 assert (await http.get(lookup)).json()["id"] == original["id"]
+                cancelled_key = str(uuid4())
+                cancel_url = f"/api/quotations/client-draft/{cancelled_key}?doc_type=tiles_quotation"
+                async with admission(database, scope=FOLLOWUP_AUTOMATION):
+                    cancelled = await http.delete(cancel_url)
+                    assert cancelled.status_code == 200, cancelled.text
+                    assert (await http.delete(cancel_url)).json() == cancelled.json()
+                    busy = await http.delete(lookup)
+                    assert busy.status_code == 409
+                    assert busy.json()["code"] == "mutation_admission_busy"
+                    assert await database.quotations.count_documents({}) == 1
+                assert (await http.post("/api/quotations", json={**body, "client_draft_id": cancelled_key})).status_code == 410
                 await database.quotations.update_one({"id": original["id"]}, {"$set": {"status": "ordered"}})
                 assert (await http.delete(lookup)).status_code == 409
                 await database.quotations.update_one({"id": original["id"]}, {"$set": {"status": "draft"}})
-                discarded = await http.delete(lookup)
+                _, same_pdf = classify_http_mutation({"method": "GET", "path": f"/api/quotations/{original['id']}/pdf"})
+                async with admission(database, scope=same_pdf):
+                    assert (await http.delete(lookup)).status_code == 409
+                _, other_pdf = classify_http_mutation({"method": "GET", "path": "/api/quotations/unrelated/pdf"})
+                async with admission(database, scope=other_pdf):
+                    discarded = await http.delete(lookup)
                 assert discarded.status_code == 200, discarded.text
                 assert await database.quotations.count_documents({}) == 0
                 assert (await http.post("/api/quotations", json=body)).status_code == 410
-                cancelled_key = str(uuid4())
-                assert (await http.delete(f"/api/quotations/client-draft/{cancelled_key}?doc_type=tiles_quotation")).status_code == 200
-                assert (await http.post("/api/quotations", json={**body, "client_draft_id": cancelled_key})).status_code == 410
-                assert await database.quotations.count_documents({}) == 0
                 await database.customers.delete_one({"id": customer_id})
                 assert (await http.post("/api/customers", json=contact_body)).status_code == 410
         finally:
