@@ -13,7 +13,7 @@ from urllib.parse import quote
 import boto3
 import httpx
 from botocore.config import Config
-from botocore.exceptions import ClientError
+from botocore.exceptions import BotoCoreError, ClientError
 
 from settings import settings
 from .base import MediaStorage, StoredObject, StorageError, StorageObjectExists, StorageProviderError
@@ -208,6 +208,17 @@ class R2StorageDriver(MediaStorage):
         if bucket != self.cfg.supabase_public_bucket:
             raise StorageError("Private R2 objects have no public URL")
         return self.cfg.r2_public_url.rstrip("/") + "/" + quote(key, safe="/")
+
+    def catalogue_image_read_url(self, key: str) -> str | None:
+        """Sign a short-lived server-side read of a public catalogue object."""
+        bucket = self.cfg.supabase_public_bucket
+        self._scope(bucket, key)
+        try:
+            return self._client.generate_presigned_url(
+                "get_object", Params={"Bucket": bucket, "Key": key}, ExpiresIn=30,
+            )
+        except (BotoCoreError, ClientError):
+            return None
 
     async def get_signed_url(self, *, bucket, key, expires_in=3600):
         self._scope(bucket, key)

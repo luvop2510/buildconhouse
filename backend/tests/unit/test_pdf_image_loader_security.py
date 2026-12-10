@@ -5,6 +5,7 @@ from io import BytesIO
 import socket
 import threading
 import time
+from types import SimpleNamespace
 
 from PIL import Image
 
@@ -39,6 +40,23 @@ def test_configured_storage_origins_keep_the_same_public_dns_requirement(monkeyp
     assert loader.validate_image_url("https://public-media.example.test/photo.png", resolver=_resolver(["8.8.8.8"]))
     assert loader.validate_image_url("https://historical-media.example.test/photo.png", resolver=_resolver(["8.8.8.8"]))
     assert not loader.validate_image_url("https://public-media.example.test/photo.png", resolver=_resolver(["10.0.0.1"]))
+
+
+def test_direct_r2_read_is_limited_to_our_content_addressed_catalogue(monkeypatch):
+    from media_storage import factory
+
+    origin = "https://public-media.example.test"
+    key = f"catalogue-management/ab/ab{'0' * 62}.jpg"
+    monkeypatch.setenv("MEDIA_STORAGE_DRIVER", "r2")
+    monkeypatch.setenv("R2_PUBLIC_URL", origin)
+    monkeypatch.setattr(factory, "get_media_storage", lambda: SimpleNamespace(
+        catalogue_image_read_url=lambda image_key: f"signed:{image_key}",
+    ))
+    assert loader._catalogue_image_read_url(f"{origin}/{key}") == f"signed:{key}"
+    assert loader._catalogue_image_read_url(f"{origin}.other.test/{key}") is None
+    assert loader._catalogue_image_read_url(f"{origin}/{key}?query") is None
+    assert loader._catalogue_image_read_url(f"{origin}/{key.replace('/ab/', '/ac/')}") is None
+    assert loader._catalogue_image_read_url(f"{origin}/private/record.jpg") is None
 
 
 def test_image_validation_rejects_animated_gif_unsupported_mime_and_bombs():

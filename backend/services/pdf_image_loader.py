@@ -14,6 +14,7 @@ from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from dataclasses import dataclass
 import ipaddress
 import os
+import re
 import socket
 from threading import BoundedSemaphore, Event, Lock
 from time import monotonic
@@ -208,6 +209,19 @@ def embedded_image_bytes(reference: str) -> bytes | None:
     return data if len(data) <= MAX_IMAGE_BYTES and _valid_image(data, mime) else None
 
 
+def _catalogue_image_read_url(url: str) -> str | None:
+    origin = os.environ.get("R2_PUBLIC_URL", "").rstrip("/")
+    if os.environ.get("MEDIA_STORAGE_DRIVER") != "r2" or not origin or not url.startswith(origin + "/"):
+        return None
+    key = url.removeprefix(origin + "/")
+    match = re.fullmatch(r"catalogue-management/([0-9a-f]{2})/([0-9a-f]{64})\.(?:jpg|png|webp)", key)
+    if not match or not match[2].startswith(match[1]):
+        return None
+    from media_storage.factory import get_media_storage
+
+    return get_media_storage().catalogue_image_read_url(key)
+
+
 def _fetch_uncached(url: str) -> bytes | None:
     current = url
     deadline = monotonic() + FETCH_STREAM_BUDGET_SECONDS
@@ -216,9 +230,14 @@ def _fetch_uncached(url: str) -> bytes | None:
             raise ImageDependencyUnavailable()
         if not validate_image_url(current):
             return None
+        # A cold or slow public edge must not lose an imported product photo.
+        # The signed URL is generated only for our own content-addressed objects.
+        direct_url = _catalogue_image_read_url(current)
         try:
-            with _client.stream("GET", current, headers={"Accept": "image/jpeg,image/png,image/webp"}) as response:
+            with _client.stream("GET", direct_url or current, headers={"Accept": "image/jpeg,image/png,image/webp"}) as response:
                 if response.is_redirect:
+                    if direct_url:
+                        raise ImageDependencyUnavailable()
                     location = response.headers.get("location")
                     if not location:
                         return None
