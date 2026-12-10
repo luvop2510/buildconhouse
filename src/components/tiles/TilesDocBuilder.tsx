@@ -1,6 +1,6 @@
 import { MarkQuotationSentSheet } from "@/src/components/MarkQuotationSentSheet";
 import { ExistingTileCustomer, type TileCustomerSourceDetails } from "./ExistingTileCustomer";
-import { clearsManualTileTotal, savedTileUnitRate, tileBoxesForArea, tileLineTotal, tileQuotationBoxRate, tileRateWithoutCoverage, tileUnitRate } from "./tilePriceEdits";
+import { clearsManualTileTotal, savedTileUnitRate, tileAreaForBoxes, tileBoxesForArea, tileLineTotal, tileQuotationBoxRate, tileRateWithoutCoverage, tileUnitRate } from "./tilePriceEdits";
 import { formatDepartmentPhone } from "@/src/utils/phone";
 import { tileProductName } from "./tileProductName";
 import { useAuth } from "@/src/state/auth";
@@ -666,10 +666,14 @@ function useTilesDoc(docType: TilesDocType, initialProductId?: string | null, in
   const applyProduct = useCallback((key: string, product: Product, history?: ProductHistory) => {
     variantRequests.current[key] = (variantRequests.current[key] || 0) + 1;
     if (pendingFinishes.current.delete(key)) setFinishRevision(value => value + 1);
+    if (product.price_unknown) {
+      toast.error(`Verify the supplier rate for ${product.name} in the catalogue before adding this tile.`);
+      return false;
+    }
     const [image = null, ...imageCandidates] = productImageList(product);
     if (!image && docType === "tiles_selection") {
       toast.error("This product has no image. Add a product image before including it in a tile selection.");
-      return;
+      return false;
     }
     const specs = product.specs || {};
     const specText = (...keys: string[]): string => {
@@ -735,6 +739,7 @@ function useTilesDoc(docType: TilesDocType, initialProductId?: string | null, in
     // The full product response may already include the metadata; querying
     // this canonical endpoint also covers catalog pages that omit it.
     void loadRowSizes(key, product.id);
+    return true;
   }, [markDirty, customerId, loadRowSizes, docType]);
 
   // Catalog's Ground Floor CTA deep-links here with a concrete product. Seed
@@ -777,19 +782,14 @@ function useTilesDoc(docType: TilesDocType, initialProductId?: string | null, in
     try {
       const product = await api.get<Product>(`/products/${encodeURIComponent(productId)}`, { floorId: TILES_FLOOR_ID });
       if (variantRequests.current[key] !== request) return false;
-      if (docType === "tiles_selection" && !productImageList(product)[0]) {
-        toast.error("This product has no image. Add a product image before including it in a tile selection.");
-        return false;
-      }
-      applyProduct(key, product);
-      return true;
+      return applyProduct(key, product);
     } catch (e: any) {
       if (variantRequests.current[key] === request) toast.error(e?.detail || "Couldn't change tile finish");
       return false;
     } finally {
       if (variantRequests.current[key] === request && pendingFinishes.current.delete(key)) setFinishRevision(value => value + 1);
     }
-  }, [applyProduct, docType]);
+  }, [applyProduct]);
 
   // ---- Persistence -------------------------------------------------------
   const buildItems = useCallback(() => {
@@ -2080,7 +2080,7 @@ function SelectionPaper(doc: ReturnType<typeof useTilesDoc>) {
       <TilesProductPicker
         open={pickerRow !== null}
         onClose={() => setPickerRow(null)}
-        onPick={(product, history) => { if (pickerRow) doc.applyProduct(pickerRow, product, history); }}
+        onPick={(product, history) => pickerRow !== null && doc.applyProduct(pickerRow, product, history)}
         customerId={doc.customerId}
       />
     </View>
@@ -2114,12 +2114,25 @@ const selStyles = StyleSheet.create({
 const QUO_COLS = [10, 42, 20, 43, 27, 21, 23, 29, 22, 16, 31];
 const QUO_COL_TOTAL = QUO_COLS.reduce((total, width) => total + width, 0);
 
-function TileBoxCoverage({ row, onApply }: { row: TileRow; onApply: (patch: Partial<TileRow>) => void }) {
+function TileQuoteUnitAction({ row, onApply }: { row: TileRow; onApply: (patch: Partial<TileRow>) => void }) {
   const [open, setOpen] = useState(false);
   const [coverageText, setCoverageText] = useState("");
   const triggerRef = useRef<View>(null);
-  const coverage = Number(coverageText);
-  const boxes = Number.isFinite(coverage) && coverage > 0 ? tileBoxesForArea(Number(row.totalBox), coverage) : 0;
+  const knownCoverage = num(row.boxSqft);
+  if (!row.productId || row.priceBasis !== "sqft") return null;
+  if (row.quantityUnit === "Box" && knownCoverage > 0) {
+    const area = tileAreaForBoxes(num(row.totalBox), knownCoverage);
+    return (
+      <Pressable accessibilityRole="button" onPress={() => onApply({
+        quantityUnit: "Sq. Ft.", totalBox: area > 0 ? String(area) : "",
+      })} style={{ minHeight: 44, justifyContent: "center" }}>
+        <Text style={type.label}>Use sq. ft.</Text>
+      </Pressable>
+    );
+  }
+  if (row.quantityUnit !== "Sq. Ft.") return null;
+  const coverage = knownCoverage || num(coverageText);
+  const boxes = coverage > 0 ? tileBoxesForArea(num(row.totalBox), coverage) : 0;
   const canApply = Number.isFinite(boxes) && boxes > 0;
   return (
     <>
@@ -2127,15 +2140,16 @@ function TileBoxCoverage({ row, onApply }: { row: TileRow; onApply: (patch: Part
         <Text style={type.label}>Use boxes</Text>
       </Pressable>
       {open ? (
-        <Overlay open onClose={() => setOpen(false)} returnFocusRef={triggerRef} title="Enter box coverage"
-          subtitle={row.name} footer={<Button label="Apply box coverage" disabled={!canApply} onPress={() => {
+        <Overlay open onClose={() => setOpen(false)} returnFocusRef={triggerRef} title={knownCoverage > 0 ? "Use full boxes" : "Enter box coverage"}
+          subtitle={row.name} footer={<Button label={knownCoverage > 0 ? "Use boxes" : "Apply box coverage"} disabled={!canApply} onPress={() => {
             onApply({ boxSqft: String(coverage), quantityUnit: "Box", totalBox: String(boxes) });
             setOpen(false);
           }} />}>
-          <TextField label="Verified square feet per box" keyboardType="decimal-pad" value={coverageText} onChangeText={setCoverageText} />
+          {knownCoverage > 0 ? <Text style={type.body}>{knownCoverage} sq. ft. per box</Text> :
+            <TextField label="Verified square feet per box" keyboardType="decimal-pad" value={coverageText} onChangeText={setCoverageText} />}
           <Text style={type.caption}>{canApply
             ? `${row.totalBox} sq. ft. requires ${boxes} ${boxes === 1 ? "box" : "boxes"}. The line total will update to the full box quantity.`
-            : "Enter the supplier’s confirmed coverage to round the billable area up to full boxes."}</Text>
+            : knownCoverage > 0 ? "Enter the area before converting it to boxes." : "Enter the supplier’s confirmed coverage to round the billable area up to full boxes."}</Text>
         </Overlay>
       ) : null}
     </>
@@ -2225,13 +2239,14 @@ function QuotationPaper(doc: ReturnType<typeof useTilesDoc>) {
             </View>
             <View style={[quoStyles.td, flex(7)]}>
               <Text style={quoStyles.rateBox} testID={`tiles-rate-box-${index}`}>{row.productId ? boxRateText(row) : ""}</Text>
+              <TileBoxPackaging row={row} />
             </View>
             <View style={[quoStyles.td, flex(8)]}>
               <CellInput value={row.totalBox} onChangeText={(t) => doc.updateRow(row.key, { totalBox: t })} bold testID={`tiles-total-box-${index}`} />
             </View>
             <View style={[quoStyles.td, flex(9)]}>
               <Text style={quoStyles.cellText} testID={`tiles-quantity-unit-${index}`}>{row.productId ? quantityUnitLabel(row.quantityUnit) : ""}</Text>
-              {row.productId && row.quantityUnit === "Sq. Ft." ? <TileBoxCoverage row={row} onApply={patch => doc.updateRow(row.key, patch)} /> : null}
+              <TileQuoteUnitAction row={row} onApply={patch => doc.updateRow(row.key, patch)} />
             </View>
             <View style={[quoStyles.td, flex(10), { borderRightWidth: 0 }]}>
               <CellInput value={lineTotalInputValue(row)} onChangeText={(t) => doc.updateRow(row.key, { total: t })} testID={`tiles-total-${index}`} />
@@ -2264,7 +2279,7 @@ function QuotationPaper(doc: ReturnType<typeof useTilesDoc>) {
       <TilesProductPicker
         open={pickerRow !== null}
         onClose={() => setPickerRow(null)}
-        onPick={(product, history) => { if (pickerRow) doc.applyProduct(pickerRow, product, history); }}
+        onPick={(product, history) => pickerRow !== null && doc.applyProduct(pickerRow, product, history)}
         customerId={doc.customerId}
       />
     </View>
@@ -2293,6 +2308,15 @@ const quoStyles = StyleSheet.create({
 function boxRateText(row: TileRow): string {
   const rate = tileQuotationBoxRate(row);
   return rate == null ? "—" : money(rate);
+}
+
+function TileBoxPackaging({ row }: { row: TileRow }) {
+  if (!row.productId || !row.boxSqft && !row.pcsBox) return null;
+  return (
+    <Text style={type.caption}>
+      {[row.pcsBox && `${row.pcsBox} pcs/box`, row.boxSqft && `${row.boxSqft} sq. ft./box`].filter(Boolean).join(" · ")}
+    </Text>
+  );
 }
 
 function TransportationFields({ doc, compact = false }: { doc: ReturnType<typeof useTilesDoc>; compact?: boolean }) {
@@ -2476,12 +2500,13 @@ function MobileRowCard({
               <>
                 <Text style={type.label}>{f.label}</Text>
                 <Text style={type.body} testID={`mobile-rate-box-${index}`}>{boxRateText(row)}</Text>
+                <TileBoxPackaging row={row} />
               </>
             ) : f.key === "quantityUnit" ? (
               <>
                 <Text style={type.label}>Unit</Text>
                 <Text style={type.body} testID={`mobile-quantity-unit-${index}`}>{row.productId ? quantityUnitLabel(row.quantityUnit) : "—"}</Text>
-                {row.productId && row.quantityUnit === "Sq. Ft." ? <TileBoxCoverage row={row} onApply={patch => doc.updateRow(row.key, patch)} /> : null}
+                <TileQuoteUnitAction row={row} onApply={patch => doc.updateRow(row.key, patch)} />
               </>
             ) : (
               <TextField
@@ -2662,7 +2687,7 @@ function MobileTilesEditor({
       <TilesProductPicker
         open={pickerRow !== null}
         onClose={() => setPickerRow(null)}
-        onPick={(product, history) => { if (pickerRow) doc.applyProduct(pickerRow, product, history); }}
+        onPick={(product, history) => pickerRow !== null && doc.applyProduct(pickerRow, product, history)}
         customerId={doc.customerId}
       />
     </SafeAreaView>

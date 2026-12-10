@@ -1,6 +1,8 @@
 from io import BytesIO
+from base64 import b64encode
 
 from openpyxl import load_workbook
+from PIL import Image
 
 from services.tiles_quotation_excel import build_tiles_quotation_excel
 
@@ -14,6 +16,25 @@ def workbook_rows(doc):
         for row in sheet.iter_rows(min_row=5, max_row=4 + len(doc["items"]), values_only=True)
     ] if doc["items"] else []
     return sheet, products
+
+
+def test_excel_embeds_the_available_product_photo_and_preserves_numeric_rates():
+    photo = BytesIO()
+    Image.new("RGB", (150, 240), "blue").save(photo, format="PNG")
+    reference = "data:image/png;base64," + b64encode(photo.getvalue()).decode()
+    sheet, products = workbook_rows({"items": [
+        {"name": "BOOST PEARL CEMENTO", "size": "600 × 1200", "price_basis": "sqft",
+         "offer_rate": 85, "box_sqft": 15.5, "qty": 2, "quantity_unit": "Box",
+         "image_candidates": [reference]},
+        {"name": "Tile without a photo", "qty": 1},
+    ]})
+    assert products[0]["RATE / BOX"] == 1317.50
+    assert products[0]["AMOUNT"] == 2635
+    assert sheet["M4"].value == "PRODUCT IMAGE"
+    assert len(sheet._images) == 1
+    photo = sheet._images[0]
+    assert (photo.anchor._from.col, photo.anchor._from.row) == (12, 4)
+    assert photo.width < photo.height <= 66
 
 
 def test_excel_reads_saved_offer_rate_box_coverage_and_amounts():

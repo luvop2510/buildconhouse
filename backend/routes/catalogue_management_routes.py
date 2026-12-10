@@ -25,7 +25,7 @@ from catalog_pipeline.self_service_files import PRODUCT_COLUMNS, SPEC_FIELDS, ne
 from catalog_policy import removed_brand_document
 from db import db
 from models import UserPublic, now_iso
-from services import catalog_service, catalogue_jobs as jobs
+from services import catalog_service, catalogue_jobs as jobs, media_service
 from services.catalogue_changes import applicable_categories, effective_mrp, get_or_create_brand, get_or_create_category, new_product, scoped_brand
 from services.catalogue_permissions import OPERATION_PERMISSIONS, capabilities, require_capabilities
 
@@ -207,21 +207,28 @@ async def export(floor_id: Floor, operation: Operation, brand_id: str, user: Use
     brand = await _brand(floor_id, brand_id)
     categories = await applicable_categories(db, floor_id, brand_id)
     category_names = {category["id"]: category["name"] for category in categories.values()}
+    include_photos = floor_id == "ground-floor" and operation != "prices"
     export_fields = {"sku", "name", "category_id", "mrp", "catalog_mrp_override",
-                     "catalog_mrp_only_override", "catalog_entries.mrp"}
+                     "catalog_mrp_only_override", "catalog_entries.mrp", "price_status"}
     if operation != "prices":
         export_fields.update(PRODUCT_COLUMNS.keys() - SPEC_FIELDS)
         export_fields.update(f"specs.{key}" for key in SPEC_FIELDS)
+    if include_photos:
+        export_fields.update(("id", "images", "catalogue_image_key"))
     products = await db.products.find({"floor_id": floor_id, "brand_id": brand_id, "active": {"$ne": False}},
         {"_id": 0, **dict.fromkeys(export_fields, 1)}).sort("sku", 1).limit(50001).to_list(50001)
     if len(products) > 50000:
         raise HTTPException(422, "This brand exceeds the workbook row limit.")
+    if include_photos:
+        await media_service.hydrate_media_batch(products)
     rows = [
         {**product, "brand": brand["name"], "category": category_names.get(product.get("category_id")),
-         "current_mrp": effective_mrp(product)}
+         **({"mrp": None, "price": None, "current_mrp": None} if product.get("price_status") == "unspecified"
+           else {"current_mrp": effective_mrp(product)})}
         for product in products
     ]
-    return _workbook(await run_in_threadpool(write_template, floor_id, operation, rows), f"buildcon-{floor_id}-{operation}-export.xlsx")
+    data = await run_in_threadpool(write_template, floor_id, operation, rows, include_photos=include_photos)
+    return _workbook(data, f"buildcon-{floor_id}-{operation}-export.xlsx")
 
 
 @router.post("/jobs")

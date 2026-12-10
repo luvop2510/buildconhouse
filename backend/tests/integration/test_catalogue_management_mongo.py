@@ -204,6 +204,23 @@ async def test_tiles_price_unit_and_authorized_archive_preserve_history(tile_rep
             assert (await api.get(product)).json()["specs"]["price_unit"] == "sqft"
             assert (await api.get(product)).json()["price"] == 215
 
+            await database.products.update_one({"id": piece_id}, {"$set": {
+                "price_status": "unspecified", "mrp": 0, "price": 0,
+                "specs": {"source_rate": "85P", "needs_pricing": True, "pcs_per_box": "2", "sqft_per_box": 15.5},
+            }})
+            await catalog_service.refresh_catalog_snapshot()
+            assert (await api.get(product)).json()["price_unknown"] is True
+            assert (await api.patch(product, json={"price": 85})).status_code == 422
+            assert (await api.patch(product, json={"price": 0, "price_unit": "sqft"})).status_code == 422
+            assert (await api.patch(product, json={"description": "Description correction"})).is_success
+            verified = await api.patch(product, json={"price": 85, "price_unit": "sqft"})
+            assert verified.is_success, verified.text
+            assert verified.json()["price_status"] == "known"
+            assert verified.json()["price"] == verified.json()["mrp"] == 85
+            assert (await api.get(product)).json()["price_unknown"] is False
+            assert verified.json()["specs"] == {"source_rate": "85P", "needs_pricing": False,
+                "pcs_per_box": "2", "sqft_per_box": 15.5, "price_unit": "sqft"}
+
             embedded = {"sku": "LEGACY-FINISH", "price": 80, "mrp": 80, "specs": {"finish_code": "MATTE"}}
             await database.products.update_one({"id": area_id}, {"$set": {"variants": [embedded]}})
             variants_path = f"/api/products/{area_id}/variants"

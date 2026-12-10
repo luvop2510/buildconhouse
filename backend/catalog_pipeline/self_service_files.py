@@ -55,6 +55,7 @@ PRINTED_NUMBER = re.compile(r"(?:page\s+)?([0-9]{1,5})(?:\s+(?:of\s+|/\s*)[0-9]{
 PDF_PRICE = re.compile(r"(?P<sku>[A-Za-z0-9][A-Za-z0-9./_+-]{1,199})\s+(?P<price>.+)\Z")
 MIXED_TILE_HEADERS = ("SR.", "NAME", "IMAGE", "SIZE", "RATE PER PCS", "COMPANY NAME")
 MIXED_TILE_BRAND_LABELS = {"sanit": "sanitdesign", "orbitimpex": "obit"}
+REVIEWED_TILE_HEADERS = ("SR.", "PRODUCT NAME", "IMAGE", "PRODUCT SIZE", "FINISHES", "BOX IN PIS", "BOX SQFT")
 
 
 @dataclass(frozen=True)
@@ -174,7 +175,7 @@ def _normalized_unit(value) -> str:
     return unit
 
 
-def new_product_issues(fields: dict, floor_id: str) -> list[str]:
+def new_product_issues(fields: dict, floor_id: str, *, allow_unpriced: bool = False) -> list[str]:
     """Check fields required for a new SKU, including in an otherwise partial sync."""
     absent = [PRODUCT_COLUMNS[key] for key in ("name", "category", "mrp") if key not in fields]
     if floor_id == "ground-floor":
@@ -182,10 +183,10 @@ def new_product_issues(fields: dict, floor_id: str) -> list[str]:
             absent.append("Size")
         specs = fields.get("specs", {})
         unit = specs.get("price_unit")
-        if not unit:
+        if not unit and not allow_unpriced:
             absent.append("Price Unit")
-        elif unit == "box" or unit == "sqft" and {"pcs_per_box", "sqft_per_box"} & specs.keys():
-            for key in ("pcs_per_box", "sqft_per_box") if unit == "sqft" else ("pcs_per_box",):
+        elif allow_unpriced or unit == "box" or unit == "sqft" and {"pcs_per_box", "sqft_per_box"} & specs.keys():
+            for key in ("pcs_per_box",) if unit == "box" else ("pcs_per_box", "sqft_per_box"):
                 if not specs.get(key):
                     absent.append(TILE_COLUMNS[key])
     return [f"{label} is required for a new product." for label in absent]
@@ -395,7 +396,7 @@ def _mixed_tiles_workbook(data, worksheet, *, brand, operation, include_images):
 
 
 def _reviewed_workbook(path, data, *, floor_id, brand, operation, worksheet, headers, include_images):
-    """Use the existing reviewed BIANA and MCM source geometry."""
+    """Use the reviewed supplier worksheet shapes for article-less imports."""
     recognized = _identity(brand or "")
     if recognized == "biana" and floor_id == "first-floor" and worksheet == "Table 1" and headers == (
         "SR.", None, "IMAGES", "SIZE", None, None,
@@ -404,18 +405,21 @@ def _reviewed_workbook(path, data, *, floor_id, brand, operation, worksheet, hea
 
         records = extract_rows(path)
         source = "biana"
-    elif recognized == "mcm" and floor_id == "ground-floor" and headers == (
-        "SR.", "PRODUCT NAME", "IMAGE", "PRODUCT SIZE", "FINISHES", "BOX IN PIS", "BOX SQFT", "RATE SQFT",
+    elif (recognized, headers) in (
+        ("mcm", (*REVIEWED_TILE_HEADERS, "RATE SQFT")), ("granoland", (*REVIEWED_TILE_HEADERS, "RATE")),
     ):
+        if floor_id != "ground-floor":
+            raise ValueError(f"This {recognized.upper()} sheet belongs to Ground Floor Tiles.")
         if operation == "prices":
-            raise ValueError("This MCM sheet has no supplier article numbers. Export a price workbook for a price-only update.")
-        from .adapters.tile_catalog_2026 import MCMAdapter
+            raise ValueError(f"This {recognized.upper()} sheet has no supplier article numbers. Export a price workbook for a price-only update.")
+        from .adapters.tile_catalog_2026 import GranolandAdapter, MCMAdapter
 
-        extracted, report = MCMAdapter().extract(data, path.name, sheet=worksheet, include_images=include_images)
+        adapter = MCMAdapter() if recognized == "mcm" else GranolandAdapter()
+        extracted, report = adapter.extract(data, path.name, sheet=worksheet, include_images=include_images)
         if not extracted or report.warnings:
-            raise ValueError("The selected MCM worksheet could not be mapped reliably.")
+            raise ValueError(f"The selected {recognized.upper()} worksheet could not be mapped reliably.")
         records = [{**item.to_public(), "variant": item.variant, "specs": item.specs} for item in extracted]
-        source = "mcm"
+        source = recognized
     else:
         return None
 
@@ -423,21 +427,23 @@ def _reviewed_workbook(path, data, *, floor_id, brand, operation, worksheet, hea
     total = [0]
     for item in records:
         sku = item["sku"]
-        row = {"sku": sku, "row": item["specs"]["source_row"], "sheet": worksheet,
+        specs = item["specs"]
+        pending = source == "granoland" and specs.get("needs_pricing") and specs.get("source_rate", "").upper() == "85P"
+        row = {"sku": sku, "row": specs["source_row"], "sheet": worksheet,
                "fields": {}, "errors": [], "image_hashes": []}
         if operation == "prices":
             row["fields"]["new_mrp"] = item["mrp"]
         elif operation != "images":
             row["fields"] = {
                 key: item[key] for key in ("name", "category", "size", "dimensions", "description", "family_key",
-                    "family_name", "finish", "finish_code", "mrp")
+                    "family_name", "finish", "finish_code", "collection", "mrp")
                 if item.get(key) not in (None, MISSING, "")
             }
             if item.get("variant") not in (None, MISSING, ""):
                 row["fields"]["variant_label"] = item["variant"]
-            if source == "mcm":
-                specs = item["specs"]
-                if specs.get("needs_pricing") or str(specs.get("source_rate") or "").strip() == "":
+            if source in {"mcm", "granoland"}:
+                if not pending and (specs.get("needs_pricing") or not specs.get("source_rate")
+                                    or source == "granoland" and specs.get("price_unit") != "sqft"):
                     row["errors"].append("A valid supplier rate is required.")
                 row["fields"]["specs"] = {key: specs[key] for key in (
                     "price_unit", "pcs_per_box", "sqft_per_box",
@@ -451,13 +457,25 @@ def _reviewed_workbook(path, data, *, floor_id, brand, operation, worksheet, hea
                             row["fields"]["specs"][key] = str(int(value)) if key == "pcs_per_box" else value
                 except ValueError:
                     row["errors"].append("Invalid pieces or square feet per box.")
-        if source == "mcm":
-            if not item["specs"].get("source_serial"):
-                row["errors"].append("The MCM source serial is required for reviewed identity matching.")
+                if source == "granoland":
+                    row["reviewed_source"] = source
+                    row["fields"].update(price=item["dealer_price"], price_status="unspecified" if pending else "known")
+                    row["fields"]["specs"].update({key: specs[key] for key in (
+                        "source_row", "source_serial", "source_rate", "price_unit", "needs_pricing",
+                    )})
+                    if pending:
+                        result.warnings.append(f"Confirm the 85P pricing unit for {item['name']} (serial {specs['source_serial']}) before quoting.")
+                    if not all(row["fields"]["specs"].get(key) for key in ("pcs_per_box", "sqft_per_box")):
+                        row["errors"].append("Pieces and square feet per box are required for GRANOLAND.")
+        if source in {"mcm", "granoland"}:
+            if not specs.get("source_serial"):
+                row["errors"].append(f"The {source.upper()} source serial is required for reviewed identity matching.")
             row["legacy_identity"] = {key: item.get(key) for key in ("name", "size", "finish")}
         if operation == "add":
-            row["errors"].extend(new_product_issues(row["fields"], floor_id))
+            row["errors"].extend(new_product_issues(row["fields"], floor_id, allow_unpriced=pending))
         if include_images and operation != "prices":
+            if source == "granoland" and len(item["images"]) != 1:
+                row["errors"].append("Expected one image anchored to this source row.")
             for url in item.get("images") or []:
                 _stage_image(result, row, url, image_bytes=total)
         result.rows.append(row)
@@ -748,7 +766,7 @@ def read_catalogue(
     return result
 
 
-def write_template(floor_id: str, operation: str, rows: Iterable[dict] = ()) -> bytes:
+def write_template(floor_id: str, operation: str, rows: Iterable[dict] = (), *, include_photos: bool = False) -> bytes:
     """Return an editable workbook or a prefilled export using the same import headers."""
     from openpyxl import Workbook
     from openpyxl.cell import WriteOnlyCell
@@ -788,6 +806,8 @@ def write_template(floor_id: str, operation: str, rows: Iterable[dict] = ()) -> 
         headers.append(cell)
     data.append(headers)
 
+    if include_photos:
+        rows = list(rows)
     last_row = 1
     for last_row, row in enumerate(rows, 2):
         fields = {**row, **(row.get("fields") or {})}
@@ -845,6 +865,25 @@ def write_template(floor_id: str, operation: str, rows: Iterable[dict] = ()) -> 
         cell.alignment = Alignment(wrap_text=True, vertical="center")
         instructions.row_dimensions[index].height = 34
         instructions.append([cell])
+    if include_photos:
+        from pdf_generator import prefetch_product_images
+        from services.export import add_spreadsheet_photo
+
+        images = prefetch_product_images({"image": row.get("hero_image_url")} for row in rows)
+        photo_sheet = workbook.create_sheet("Product Photos")
+        photo_sheet.column_dimensions["A"].width = 28
+        photo_sheet.column_dimensions["B"].width = 38
+        photo_sheet.column_dimensions["C"].width = 18
+        photo_sheet.freeze_panes = "C2"
+        photo_sheet.append(["Article No.", "Product Name", "Product Image"])
+        for index, row in enumerate(rows, 2):
+            cells = [WriteOnlyCell(photo_sheet, value=str(row.get(key) or "")) for key in ("sku", "name")]
+            for cell in cells:
+                cell.data_type = "s"
+            if photo := images.get(row.get("hero_image_url")):
+                photo_sheet.row_dimensions[index].height = 52
+                add_spreadsheet_photo(photo_sheet, f"C{index}", photo)
+            photo_sheet.append(cells)
     output = io.BytesIO()
     workbook.save(output)
     return output.getvalue()

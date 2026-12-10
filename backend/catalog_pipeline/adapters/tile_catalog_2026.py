@@ -33,6 +33,9 @@ def tile_internal_sku(brand: str, name: str, size: str, finish: str = "") -> str
 class TileCatalog2026Adapter(BrandAdapter):
     """Parse a named supplier workbook without fabricating product details."""
 
+    rate_pattern = RATE_RE
+    preserve_source_name = False
+
     def __init__(self, brand: str) -> None:
         self.brand = brand
 
@@ -90,12 +93,13 @@ class TileCatalog2026Adapter(BrandAdapter):
             report.images_found += len(images_by_row)
 
             for row_number, row in enumerate(values[1:], start=2):
-                name = str(row[headers["name"]] or "").strip()
+                raw_name = str(row[headers["name"]] or "")
+                name = raw_name.strip()
                 size = str(row[headers["size"]] or "").strip()
                 if not name or not size:
                     continue
                 raw_rate = str(row[rate_column] or "").strip()
-                match = RATE_RE.match(raw_rate)
+                match = self.rate_pattern.match(raw_rate)
                 if match:
                     price = float(match.group(1).replace(",", ""))
                     raw_unit = match.group(2).lower()
@@ -118,7 +122,8 @@ class TileCatalog2026Adapter(BrandAdapter):
                 if image:
                     report.images_mapped += 1
                 product = ProductRow(
-                    brand=self.brand, sku=sku, name=f"{name} ({size})", category=CATEGORY,
+                    brand=self.brand, sku=sku, name=raw_name if self.preserve_source_name else f"{name} ({size})",
+                    category=CATEGORY,
                     family_key=f"{_slug(self.brand)}:{_slug(name)}", variant=finish or size, finish=finish or MISSING, size=size,
                     mrp=price if price is not None else 0.0,
                     dealer_price=price if price is not None else 0.0,
@@ -178,5 +183,22 @@ class MCMAdapter(TileCatalog2026Adapter):
 class GranolandAdapter(TileCatalog2026Adapter):
     """GRANOLAND 2026 ground-floor tile catalogue."""
 
+    rate_pattern = re.compile(r"^\s*([\d,]+(?:\.\d+)?)\s*PER\s*(SQFT)\s*$", re.I)
+    preserve_source_name = True
+
     def __init__(self) -> None:
         super().__init__("GRANOLAND")
+
+    def extract(self, data: bytes, filename: str, *, sheet=None, include_images=True) -> tuple[list[ProductRow], ExtractionReport]:
+        rows, report = super().extract(data, filename, sheet=sheet, include_images=include_images)
+        for row in rows:
+            row.family_name = row.name
+            if size := re.fullmatch(r"(\d+)\s*[x×]\s*(\d+)(?:\s*mm)?", row.size, re.I):
+                row.size = f"{size[1]} × {size[2]}"
+            for canonical, source in (("pcs_per_box", "box_pieces"), ("sqft_per_box", "box_sqft")):
+                if value := row.specs.get(source):
+                    row.specs[canonical] = value
+            prefix = row.name.strip().split(maxsplit=1)[0].title()
+            if prefix in {"Boost", "Flow", "Rigato", "Lucido", "Eleganza"}:
+                row.collection = prefix
+        return rows, report

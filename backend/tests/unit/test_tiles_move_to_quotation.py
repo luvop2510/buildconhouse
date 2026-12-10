@@ -10,6 +10,7 @@ exact same doc shape."""
 from __future__ import annotations
 
 import asyncio
+from types import SimpleNamespace
 
 import pytest
 
@@ -50,12 +51,22 @@ class _Recorder:
 
 
 class _FakeDb:
-    def __init__(self, doc: dict | None):
+    def __init__(self, doc: dict | None, price_status: str | None = None):
         self.quotations = _Recorder(doc)
-        self.products = object()
+        self.products = SimpleNamespace(find=self.find_products)
+        self.price_status = price_status
         # services/walkin_service.on_moved_to_quotation touches these.
         self.walkins = _Recorder(None)
         self.activity_events = _Recorder(None)
+
+    def find_products(self, query, projection):
+        assert query["floor_id"] == "ground-floor"
+        assert projection["price_status"] == 1
+
+        async def to_list(length):
+            return [{"id": "prod-1", "price_status": self.price_status}]
+
+        return SimpleNamespace(to_list=to_list)
 
 
 async def _noop_reconcile(*_a, **_kw):
@@ -110,6 +121,17 @@ def test_move_to_quotation_rejects_closed_selection(monkeypatch):
     with pytest.raises(HTTPException) as exc:
         asyncio.run(quotation_routes.move_to_quotation("q-1", user=_user()))
     assert exc.value.status_code == 400
+
+
+def test_move_to_quotation_requires_verifying_catalogue_rate(monkeypatch):
+    fake_db = _FakeDb(_selection_doc(), price_status="unspecified")
+    monkeypatch.setattr(quotation_routes, "db", fake_db)
+
+    with pytest.raises(HTTPException, match="Verify the supplier rate for Tile A") as exc:
+        asyncio.run(quotation_routes.move_to_quotation("q-1", user=_user()))
+
+    assert exc.value.status_code == 409
+    assert fake_db.quotations.updates == []
 
 
 @pytest.mark.parametrize("status", ["draft", "pending_approval", "approved", "sent", "won"])

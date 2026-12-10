@@ -43,7 +43,7 @@ export function TilesProductPicker({
 }: {
   open: boolean;
   onClose: () => void;
-  onPick: (product: Product, history?: ProductHistory) => void;
+  onPick: (product: Product, history?: ProductHistory) => boolean;
   customerId?: string | null;
 }) {
   const { width } = useWindowDimensions();
@@ -146,13 +146,13 @@ export function TilesProductPicker({
         ), controller.signal)
         : undefined;
       if (!current()) return;
-      onPick(selected, history?.found ? {
+      const added = onPick(selected, history?.found ? {
         size: history.size ?? null, rate_sqft: history.rate_sqft ?? null,
         rate_box: history.rate_box ?? null, pcs_per_box: history.pcs_per_box ?? null,
         box_sqft: history.box_sqft ?? null,
         price_basis: history.price_basis,
       } : undefined);
-      onClose();
+      if (added) onClose();
     } catch (error: any) {
       if (current()) toast.error(error?.detail || "That tile size could not be loaded. Please try again.");
     } finally {
@@ -265,7 +265,7 @@ function TileCatalogCard({
     && ((variant.price > 0 && variant.price !== product.price) || hasDifferentPackaging(variant)));
   const packaging = alternateRates.some(hasDifferentPackaging) ? product.variant_label : null;
   const selectVariant = (variant: ProductVariant & { id: string }) => onPickVariant({
-    ...product, ...variant, name: variant.name || product.name,
+    ...product, ...variant, name: variant.name || product.name, price_unknown: variant.price_unknown,
     hero_image_url: variant.image || null, images: [...(variant.image ? [variant.image] : []), ...(variant.image_candidates || [])], gallery: [],
   });
   return (
@@ -303,7 +303,10 @@ function TileCatalogCard({
             </Pressable>
           ))}
           <View style={styles.cardFooter}>
-            <View style={{ flex: 1, minWidth: 0, gap: 3 }}><Text style={styles.price}>{product.price ? money(product.price) : "Price on request"}</Text>{tilePriceUnit(tileSourcePriceUnit(product.specs)) ? <Text style={styles.unitBadge}>{tilePriceUnit(tileSourcePriceUnit(product.specs))}</Text> : null}</View>
+            <View style={{ flex: 1, minWidth: 0, gap: 3 }}>
+              <Text style={styles.price}>{product.price_unknown ? "Verify supplier rate" : product.price ? money(product.price) : "Price on request"}</Text>
+              {!product.price_unknown && tilePriceUnit(tileSourcePriceUnit(product.specs)) ? <Text style={styles.unitBadge}>{tilePriceUnit(tileSourcePriceUnit(product.specs))}</Text> : null}
+            </View>
             <View style={styles.add}><Feather name="plus" size={16} color={colors.onBrand} /></View>
           </View>
         </View>

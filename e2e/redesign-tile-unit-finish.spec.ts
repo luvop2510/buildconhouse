@@ -62,6 +62,46 @@ test('square-foot tile uses billable area until verified box coverage is entered
   await expect(boxRate(page)).toHaveText('₹880.00');
 });
 
+test('Granoland quotes use the same verified packaging in boxes and square feet', async ({ page }) => {
+  await fixtures(page);
+  const product = { ...matt, id: 'granoland-confirmed', sku: 'GRANOLAND-CONFIRMED', name: 'BOOST PEARL CEMENTO', brand_name: 'GRANOLAND', size: '600 × 1200', price: 85, mrp: 85, variants: [], specs: { price_unit: 'sqft', sqft_per_box: 15.5, pcs_per_box: '2' } };
+  const held = { ...product, id: 'granoland-held', sku: 'GRANOLAND-HELD', name: 'RIGATO MOCHA STONA', price: 0, mrp: 0, price_unknown: true };
+  await page.route('**/api/products?**', route => route.fulfill({ json: { items: [held, product], total: 2 } }));
+  await page.route('**/api/products/granoland-confirmed/size-variants', route => route.fulfill({ json: { available_sizes: [product.size], product } }));
+  await page.goto('/tiles/quotation');
+  await page.getByRole('button', { name: 'Select a product', exact: true }).first().click();
+  const heldCard = page.getByTestId('tiles-picker-card-granoland-held');
+  await expect(heldCard).toContainText('Verify supplier rate');
+  await heldCard.click();
+  await expect(page.getByText('Verify the supplier rate for RIGATO MOCHA STONA in the catalogue before adding this tile.')).toBeVisible();
+  await page.getByTestId('tiles-picker-card-granoland-confirmed').click();
+
+  const unit = page.locator('[data-testid="tiles-quantity-unit-0"], [data-testid="mobile-quantity-unit-0"]');
+  const quantity = page.locator('[data-testid="tiles-total-box-0"], [data-testid="mobile-totalBox-0"]');
+  const total = page.locator('[data-testid="tiles-total-0"], [data-testid="mobile-total-0"]');
+  await expect(rate(page)).toHaveValue('85');
+  await expect(boxRate(page)).toHaveText('₹1,317.50');
+  await expect(page.getByText('2 pcs/box · 15.5 sq. ft./box')).toBeVisible();
+  await quantity.fill('2');
+  await expect(total).toHaveValue('2635');
+  await page.getByRole('button', { name: 'Use sq. ft.', exact: true }).click();
+  await expect(unit).toHaveText('Sq. Ft.');
+  await expect(quantity).toHaveValue('31');
+  await expect(total).toHaveValue('2635');
+  await quantity.fill('100');
+  await expect(total).toHaveValue('8500');
+  await expect(boxRate(page)).toHaveText('₹1,317.50');
+
+  await page.getByRole('button', { name: 'Use boxes', exact: true }).click();
+  const dialog = page.getByRole('dialog', { name: 'Use full boxes' });
+  await expect(dialog.getByText('15.5 sq. ft. per box')).toBeVisible();
+  await dialog.getByRole('button', { name: 'Use boxes', exact: true }).click();
+  await expect(unit).toHaveText('Box');
+  await expect(quantity).toHaveValue('7');
+  await quantity.fill('5');
+  await expect(total).toHaveValue('6587.5');
+});
+
 test('Tiles Quotation displays the changing offer per box when the quantity is in pieces', async ({ page }) => {
   await fixtures(page);
   const product = { ...matt, specs: { rate_unit: 'pcs', pcs_per_box: '6' } };

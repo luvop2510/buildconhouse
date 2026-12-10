@@ -34,17 +34,21 @@ type EditableProduct = {
   id: string; name: string; sku: string; brand_id: string; category_id: string;
   family_name: string; finish: string; colour: string; variant_label: string;
   description: string; size: string; mrp: number; price: number | string; price_unit: string;
+  needsPricing: boolean;
   dimension_image_urls: string[]; seat_cover_image_urls: string[];
   concealed_sku: string; concealed_name: string; concealed_price: number;
 };
 
 function editableProduct(prod: Record<string, any>): EditableProduct {
+  const needsPricing = prod.price_status === "unspecified" && prod.specs?.needs_pricing === true;
   return {
     id: prod.id, name: prod.name || "", sku: prod.sku || "",
     brand_id: prod.brand_id || "", category_id: prod.category_id || "",
     variant_label: prod.variant_label || "", family_name: prod.family_name || "", finish: prod.finish || "", colour: prod.colour || "",
-    description: prod.description || "", size: prod.size || "", mrp: Number(prod.mrp) || 0, price: Number(prod.price) || 0,
-    price_unit: editableTilePricingUnit(prod.specs),
+    description: prod.description || "", size: prod.size || "", mrp: Number(prod.mrp) || 0,
+    price: needsPricing ? "" : Number(prod.price) || 0,
+    price_unit: needsPricing ? "" : editableTilePricingUnit(prod.specs),
+    needsPricing,
     dimension_image_urls: prod.dimension_image_urls || [],
     seat_cover_image_urls: prod.seat_cover_image_urls || [],
     concealed_sku: prod.concealed_part?.sku || prod.concealed_sku || "", concealed_name: prod.concealed_part?.name || "", concealed_price: Number(prod.concealed_part?.unit_price) || 0,
@@ -149,7 +153,7 @@ export function ProductEditor({
     if (!original || !form) return {} as Record<string, unknown>;
     const out: Record<string, unknown> = {};
     (Object.keys(form) as (keyof EditableProduct)[]).forEach((k) => {
-      if (k === "id") return;
+      if (k === "id" || k === "needsPricing") return;
       if (k === "price" && String(form.price).trim() && Number(form.price) === Number(original.price)) return;
       if (JSON.stringify(form[k]) !== JSON.stringify(original[k])) out[k] = form[k];
     });
@@ -167,6 +171,13 @@ export function ProductEditor({
     if (!visible || !productId || !form || !original || form.id !== productId
         || !hasChanges || pendingSave.current || uploadingKind || productDeletion.deleting) return;
     const body = { ...dirty };
+    if (original.needsPricing && ("price_unit" in body || "price" in body || "mrp" in body)) {
+      if (!form.price_unit || Number(form.price) <= 0) {
+        toast.error("Enter the verified selling rate and choose its pricing unit.");
+        return;
+      }
+      body.price_unit = form.price_unit;
+    }
     if (isTile && ("price_unit" in body || "price" in body)) {
       const rate = String(form.price).trim();
       if (!/^(?:\d+(?:\.\d*)?|\.\d+)$/.test(rate) || !Number.isFinite(Number(rate))) {
@@ -207,7 +218,7 @@ export function ProductEditor({
         }
         return reconciled;
       });
-      onSaved?.(updated);
+      onSaved?.(updated.price_status === "known" ? { ...updated, price_unknown: false } : updated);
       toast.success("Product updated everywhere it's shown");
     } catch (e: any) {
       if (controller.signal.aborted || pendingSave.current !== pending) return;
@@ -386,7 +397,8 @@ export function ProductEditor({
               /> : null}
               <TextField
                 label={isTile ? "Selling rate (₹)" : "Offer price (₹)"}
-                helper={isTile ? "Review the selling rate for the selected pricing unit." : "Leave equal to MRP for no discount."}
+                helper={form.needsPricing ? "Confirm the supplier rate and unit before quoting."
+                  : isTile ? "Review the selling rate for the selected pricing unit." : "Leave equal to MRP for no discount."}
                 value={String(form.price)}
                 keyboardType="decimal-pad" testID="edit-price"
                 onChangeText={(v) => set("price", isTile ? v : Number(v.replace(/[^0-9.]/g, "")) || 0)}

@@ -48,7 +48,7 @@ test('an already closed picker never starts history', async () => {
 const pickerSource = readFileSync(new URL('../src/components/tiles/TilesProductPicker.tsx', import.meta.url), 'utf8');
 const start = pickerSource.indexOf('  const pick = useCallback(');
 const end = pickerSource.indexOf('\n  const loadMore =', start);
-function picker({ history = new Promise(() => {}), sizeRead = history } = {}) {
+function picker({ history = new Promise(() => {}), sizeRead = history, acceptsProduct = true } = {}) {
   const selection = { current: null }, mounted = { current: true }, queryContext = { current: { open: true, customerId: 'customer' } };
   const calls = [], reads = [], exports = {};
   vm.runInNewContext(ts.transpileModule(pickerSource.slice(start, end) + '\nexport { pick };', {
@@ -57,7 +57,7 @@ function picker({ history = new Promise(() => {}), sizeRead = history } = {}) {
     exports, selection, mounted, queryContext, customerId: 'customer',
     setChoosing() {}, useCallback: callback => callback, AbortController,
     Haptics: { selectionAsync: async () => {} }, toast: { error: message => calls.push(['error', message]) },
-    onPick: product => calls.push(['pick', product.id]), onClose: () => calls.push(['close']),
+    onPick: product => { calls.push(['pick', product.id]); return acceptsProduct; }, onClose: () => calls.push(['close']),
     tilePickerHistory: (read, signal) => tilePickerHistory(read, signal, 10),
     api: { get: (url, options) => { reads.push({ url, options }); return url.includes('size-variants') ? sizeRead : history; } },
   });
@@ -68,6 +68,11 @@ test('rapid product taps result in exactly one added tile despite held optional 
   await Promise.all([fixture.pick({ id: 'one' }), fixture.pick({ id: 'two' })]);
   assert.deepEqual(fixture.calls, [['pick', 'one'], ['close']]);
   assert.equal(fixture.reads.length, 1);
+});
+test('a product rejected by the builder leaves the picker open', async () => {
+  const fixture = picker({ history: Promise.resolve(undefined), acceptsProduct: false });
+  await fixture.pick({ id: 'held' });
+  assert.deepEqual(fixture.calls, [['pick', 'held']]);
 });
 test('closing the picker cancels a held selection and never changes the document', async () => {
   const fixture = picker();

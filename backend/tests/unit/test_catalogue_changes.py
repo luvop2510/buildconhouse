@@ -2,7 +2,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from services.catalogue_changes import effective_mrp, preview_rows, resolve_reviewed_tile_identities
+from services.catalogue_changes import effective_mrp, new_product, preview_rows, resolve_reviewed_tile_identities
 from services.catalog_service import _product_listing
 
 
@@ -110,3 +110,41 @@ async def test_mixed_tile_import_reuses_unique_legacy_identity_and_rejects_ambig
     assert all("ambiguous" in row["errors"][0] for row in rows[1:4])
     assert rows[4]["sku"] == "NEW-E" and not rows[4]["errors"]
     assert "ambiguous" in rows[5]["errors"][0]
+
+
+@pytest.mark.asyncio
+async def test_granoland_sync_matches_legacy_variant_and_preserves_a_confirmed_rate():
+    fields = {"name": "RIGATO MOCHA STONA", "size": "600 × 1200", "finish": "MATT", "category": "Tiles",
+              "mrp": 0, "price": 0, "price_status": "unspecified", "specs": {
+                  "price_unit": None, "source_rate": "85P", "needs_pricing": True, "pcs_per_box": "2", "sqft_per_box": 15.5,
+              }}
+    row = {**source("NEW", fields), "reviewed_source": "granoland",
+           "legacy_identity": {key: fields[key] for key in ("name", "size", "finish")}}
+    job = {"_id": "granoland-job", "operation": "sync", "floor_id": "ground-floor", "create_categories": True}
+    categories = {"tiles": {"id": "cat", "name": "Tiles"}}
+    grants = {"catalogue_prices", "catalogue_categories"}
+    preview, = preview_rows(job, [row], {}, categories, grants)
+    assert preview["action"] == "add"
+    assert new_product("ground-floor", "granoland", "cat", "NEW", preview["delta"])["price_status"] == "unspecified"
+    unsupported, = preview_rows(job, [source("UPLOADED", fields)], {}, categories, grants)
+    assert unsupported["errors"] == ["Price Unit is required for a new product."]
+    missing_category, = preview_rows(job, [row], {}, {}, grants)
+    assert missing_category["errors"] == ["Category does not exist for this brand."]
+
+    async def find(selector, projection):
+        assert selector == {"floor_id": "ground-floor", "brand_id": "granoland"}
+        yield {"sku": "LEGACY", "name": "RIGATO MOCHA STONA (600X1200)", "size": "600x1200 mm", "finish": "MATT"}
+
+    await resolve_reviewed_tile_identities(SimpleNamespace(products=SimpleNamespace(find=find)),
+                                           "ground-floor", "granoland", [row])
+    assert row["sku"] == "LEGACY" and not row["errors"]
+    guessed = current("LEGACY", specs={"price_unit": "sqft"})
+    rejected, = preview_rows(job, [row], {"LEGACY": guessed}, categories, set())
+    assert rejected["errors"] == ["Updating prices requires Update Prices permission."]
+    held, = preview_rows(job, [row], {"LEGACY": guessed}, categories, grants)
+    assert held["delta"]["price_status"] == "unspecified" and held["delta"]["specs"]["price_unit"] is None
+    verified = current("LEGACY", price_status="known", specs={"price_unit": "piece", "staff_note": "confirmed"})
+    refreshed, = preview_rows(job, [row], {"LEGACY": verified}, categories, grants)
+    assert refreshed["product_id"] == verified["id"]
+    assert not {"price_status", "price", "mrp"} & refreshed["delta"].keys()
+    assert refreshed["delta"]["specs"] == {**fields["specs"], "needs_pricing": False, "price_unit": "piece", "staff_note": "confirmed"}

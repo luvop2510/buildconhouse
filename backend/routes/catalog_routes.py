@@ -933,9 +933,23 @@ async def update_tile_variant_pricing(product_id: str, body: TileVariantPricing,
 async def _apply_product_updates(product_id: str, body: ProductPatch, user: UserPublic, existing: dict):
     updates = body.model_dump(exclude_unset=True)
     price_unit = updates.pop("price_unit", None)
+    existing_specs = existing.get("specs") or {}
+    verify_price = (
+        existing.get("floor_id") == "ground-floor"
+        and existing.get("price_status") == "unspecified"
+        and existing_specs.get("needs_pricing") is True
+        and (price_unit is not None or "price" in updates or "mrp" in updates)
+    )
+    if verify_price and (price_unit is None or not updates.get("price")):
+        raise HTTPException(422, "Enter the verified selling rate and its pricing unit together")
     if price_unit is not None:
         _require_tile_rate_review(existing.get("floor_id"), updates)
-        updates["specs"] = {**(existing.get("specs") or {}), **(updates.get("specs") or {}), "price_unit": price_unit}
+        updates["specs"] = {**existing_specs, **(updates.get("specs") or {}), "price_unit": price_unit}
+    if verify_price:
+        updates["price_status"] = "known"
+        updates["specs"]["needs_pricing"] = False
+        if not existing.get("mrp"):
+            updates.setdefault("mrp", updates["price"])
     if not updates:
         return Product(**existing)
     if "variant_label" in updates and updates["variant_label"] is not None:
@@ -1024,6 +1038,8 @@ async def _apply_product_updates(product_id: str, body: ProductPatch, user: User
     if price_unit is not None and "specs" not in body.model_fields_set and isinstance(existing.get("specs"), dict):
         stored_updates = {key: value for key, value in updates.items() if key != "specs"}
         stored_updates["specs.price_unit"] = price_unit
+        if verify_price:
+            stored_updates["specs.needs_pricing"] = False
     await db.products.update_one(floor_query(user, {"id": product_id}), {"$set": stored_updates})
 
     catalog_service.patch_product_in_snapshot(product_id, updates)

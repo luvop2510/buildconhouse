@@ -4,6 +4,7 @@ from contextlib import asynccontextmanager
 from types import SimpleNamespace
 
 from bson import ObjectId
+from fastapi import HTTPException
 from fastapi.encoders import jsonable_encoder
 import pytest
 
@@ -44,11 +45,12 @@ def test_tile_draft_create_and_update_accept_missing_address_and_retain_photo(mo
     async def run():
         quotes = Quotes()
         called = set()
+        price_status = "known"
         def products(query, *args, **kwargs):
             ids = query["id"]["$in"]
             called.update(ids)
             async def to_list(limit):
-                return [{"id": product_id, "category_id": "tile", "floor_id": "ground-floor"}
+                return [{"id": product_id, "category_id": "tile", "floor_id": "ground-floor", "price_status": price_status}
                         for product_id in ids][:limit]
             return SimpleNamespace(to_list=to_list)
         database = SimpleNamespace(quotations=quotes, customers=object(), products=SimpleNamespace(find=products))
@@ -78,6 +80,18 @@ def test_tile_draft_create_and_update_accept_missing_address_and_retain_photo(mo
         assert edited.notes == "partial details"
         assert len(edited.items) == len(items)
         assert all(line.image == "https://cdn.example.test/saved-photo.png" for line in edited.items)
+        if items:
+            price_status = "unspecified"
+            existing_lines = [line.model_dump() for line in edited.items]
+            saved = await routes.update_quotation(created.id, QuotationUpdate(items=existing_lines, silent=True), user=user())
+            assert [line.unit_price for line in saved.items] == [line["unit_price"] for line in existing_lines]
+            for doc_type in ("tiles_quotation", "tiles_selection", "standard"):
+                with pytest.raises(HTTPException, match="Verify the supplier rate") as exc:
+                    await routes.create_quotation(QuotationCreate(customer_id="c1", doc_type=doc_type, items=lines), user=user())
+                assert exc.value.status_code == 409
+            with pytest.raises(HTTPException, match="Verify the supplier rate") as exc:
+                await routes.update_quotation(created.id, QuotationUpdate(items=lines, silent=True), user=user())
+            assert exc.value.status_code == 409
         assert len(quotes.documents) == 1
         assert called == {line["product_id"] for line in items}
     asyncio.run(run())

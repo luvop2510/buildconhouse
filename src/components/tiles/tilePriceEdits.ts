@@ -23,6 +23,11 @@ export function tileBoxesForArea(area: number, coverage: number): number {
   return Math.ceil(ratio - Math.abs(ratio) * Number.EPSILON);
 }
 
+export function tileAreaForBoxes(boxes: number, coverage: number): number {
+  // Trim multiplication noise before putting the equivalent area in an input.
+  return Number((boxes * coverage).toPrecision(15));
+}
+
 export function tileUnitRate(row: TilePriceRow): number {
   if (row.savedUnitRate != null) return row.savedUnitRate;
   const offer = row.offerRate.trim() ? number(row.offerRate) : number(row.rateSqft);

@@ -26,7 +26,7 @@ from media_storage.factory import private_bucket, public_bucket
 from models import Product, ProductMedia, now_iso
 from services import catalog_service
 from services.catalogue_changes import (
-    LISTING_FIELDS, MATCH_FIELDS, applicable_categories, before_values, effective_mrp, get_or_create_brand, get_or_create_category,
+    LISTING_FIELDS, MATCH_FIELDS, RATE_FIELDS, applicable_categories, before_values, effective_mrp, get_or_create_brand, get_or_create_category,
     matching_products, new_product, preview_rows, resolve_reviewed_tile_identities, save_preview, scoped_brand,
 )
 from services.catalogue_permissions import OPERATION_PERMISSIONS, require_capabilities
@@ -356,7 +356,7 @@ async def _apply_row(job: dict, selector: dict, row: dict, brand: dict, session)
     changed_at = now_iso()
     version = 1 if is_new else int(old.get("catalog_version") or 0) + 1
     changes = {"updated_at": changed_at, "catalog_updated_by": job["created_by"]}
-    if {"mrp", "price"} & delta.keys():
+    if RATE_FIELDS & delta.keys():
         changes["catalog_price_updated_at"] = changed_at
     previous, absent = before_values(old or {}, {**delta, **changes})
     if is_new:
@@ -439,7 +439,7 @@ async def _apply(job: dict, selector: dict, *, undo: bool) -> dict:
                             extras.add("catalogue_images")
                         if row.get("category") and not row["category"].get("id"):
                             extras.add("catalogue_categories")
-                        if row["action"] != "add" and {"price", "mrp"} & row["delta"].keys():
+                        if row["action"] != "add" and RATE_FIELDS & row["delta"].keys():
                             extras.add("catalogue_prices")
                         if not extras <= grants:
                             raise HTTPException(403, "Permission changed since the preview.")

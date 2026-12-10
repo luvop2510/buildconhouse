@@ -29,6 +29,20 @@ def spreadsheet_cell(value):
     return value
 
 
+def add_spreadsheet_photo(sheet, cell: str, data: bytes) -> None:
+    """Embed a small, aspect-preserving copy using an Excel-supported format."""
+    from openpyxl.drawing.image import Image
+    from PIL import Image as PILImage, ImageOps
+
+    with PILImage.open(io.BytesIO(data)) as original:
+        source = ImageOps.exif_transpose(original)
+        source.thumbnail((100, 66), PILImage.Resampling.LANCZOS)
+        stream = io.BytesIO()
+        source.convert("RGBA").save(stream, format="PNG")
+    stream.seek(0)
+    sheet.add_image(Image(stream), cell)
+
+
 def rows_to_csv(rows: list[dict], columns: list[Column]) -> bytes:
     buf = io.StringIO()
     writer = csv.writer(buf)

@@ -19,7 +19,8 @@ TEXT_FIELDS = frozenset((
     "colour", "size", "dimensions", "material", "warranty", "family_name", "family_key", "variant_label",
 ))
 PRODUCT_FIELDS = TEXT_FIELDS | {"category", "mrp", "price", "specs", "concealed_skus", "accessory_skus"}
-MATCH_FIELDS = {"id", "sku", "active", "updated_at", "catalog_version", "category_id", "mrp", "price",
+RATE_FIELDS = {"mrp", "price", "price_status"}
+MATCH_FIELDS = RATE_FIELDS | {"id", "sku", "active", "updated_at", "catalog_version", "category_id",
                 "catalog_mrp_override", "catalog_mrp_only_override", "catalog_entries.mrp"}
 LISTING_FIELDS = {"name", "description", "subcategory"}
 
@@ -50,6 +51,8 @@ def preview_rows(job: dict, rows: list[dict], existing: dict, categories: dict, 
         sku = row["sku"]
         product = existing.get(sku)
         fields = row["fields"]
+        reviewed_granoland = job["floor_id"] == "ground-floor" and row.get("reviewed_source") == "granoland"
+        pending_rate = reviewed_granoland and fields.get("price_status") == "unspecified"
         errors = list(row["errors"])
         action = "unchanged"
         delta = {}
@@ -83,22 +86,31 @@ def preview_rows(job: dict, rows: list[dict], existing: dict, categories: dict, 
                 photos = []
             elif not errors:
                 delta = {key: value for key, value in fields.items() if key in PRODUCT_FIELDS}
+                if reviewed_granoland:
+                    delta["price_status"] = fields["price_status"]
                 label = delta.pop("category", None)
                 if label:
                     category = categories.get(label.casefold())
                     if category is None:
-                        if job.get("create_categories") and "catalogue_categories" in grants:
+                        if not reviewed_granoland and job.get("create_categories") and "catalogue_categories" in grants:
                             category = {"name": label}
                         else:
                             errors.append("Category does not exist for this brand.")
                 if not product:
-                    errors.extend(new_product_issues(fields, job["floor_id"]))
+                    errors.extend(new_product_issues(fields, job["floor_id"], allow_unpriced=pending_rate))
                     action = "add"
                 else:
+                    saved_specs = product.get("specs") or {}
+                    if (pending_rate and product.get("price_status") == "known" and (product.get("price") or 0) > 0
+                            and saved_specs.get("price_unit") in {"piece", "box", "sqft"} and not saved_specs.get("needs_pricing")):
+                        # A workbook with an ambiguous rate cannot replace a verified correction.
+                        for key in ("mrp", "price", "price_status"):
+                            delta.pop(key, None)
+                        delta["specs"].update(price_unit=saved_specs["price_unit"], needs_pricing=False)
                     if "mrp" in delta and effective_mrp(product) == delta["mrp"]:
                         delta.pop("mrp")
                     if "specs" in delta:
-                        delta["specs"] = {**(product.get("specs") or {}), **delta["specs"]}
+                        delta["specs"] = {**saved_specs, **delta["specs"]}
                     if category and category.get("id") == product.get("category_id"):
                         category = None
                     delta = {key: value for key, value in delta.items()
@@ -108,7 +120,7 @@ def preview_rows(job: dict, rows: list[dict], existing: dict, categories: dict, 
                         or product.get("catalog_mrp_override")
                     ):
                         delta.pop("price")
-                    if {"mrp", "price"} & delta.keys() and "catalogue_prices" not in grants:
+                    if RATE_FIELDS & delta.keys() and "catalogue_prices" not in grants:
                         errors.append("Updating prices requires Update Prices permission.")
                     if "mrp" in delta:
                         delta["catalog_mrp_only_override"] = True
@@ -194,7 +206,7 @@ def _tile_identity(row: dict, *, mixed_brand_source: bool = False) -> tuple[str,
         name = sub(r"\s*\(\d+\s*[x×]\s*\d+(?:\s*mm)?\)\s*$", "", name, flags=I)
     if mixed_brand_source:
         name = normalize("NFKD", name)
-        size = sub(r"\s*mm\s*$", "", size.replace("×", "x"), flags=I)
+    size = sub(r"\s*mm\s*$", "", size.replace("×", "x"), flags=I)
     fields = (name, size) if mixed_brand_source else (name, size, row.get("finish") or "")
     return tuple(sub(r"[^a-z0-9]+", "", value.casefold()) for value in fields)
 

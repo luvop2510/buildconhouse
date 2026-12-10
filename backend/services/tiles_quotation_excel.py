@@ -5,6 +5,8 @@ from openpyxl import Workbook
 from openpyxl.styles import Alignment, Font, PatternFill
 from openpyxl.utils import get_column_letter
 
+from pdf_generator import prefetch_product_images
+from services.export import add_spreadsheet_photo
 from services.pricing import saved_tile_unit_price, tile_quotation_rates
 from services.product_display import tile_product_name
 from services.tile_transportation import transportation_details
@@ -30,6 +32,8 @@ def _write_row(sheet, index, values):
 
 
 def build_tiles_quotation_excel(doc: dict, customer: dict) -> bytes:
+    items = doc.get("items") or []
+    photos = prefetch_product_images(items)
     workbook = Workbook()
     sheet = workbook.active
     sheet.title = "Tiles Quotation"
@@ -47,8 +51,10 @@ def build_tiles_quotation_excel(doc: dict, customer: dict) -> bytes:
     sheet["B3"].alignment = Alignment(wrap_text=True, vertical="center")
 
     header_row = 4
-    header = _write_row(sheet, header_row, _HEADERS)
-    for index, (cell, width) in enumerate(zip(header, _WIDTHS, strict=True), 1):
+    has_photos = any(photos.values())
+    header = _write_row(sheet, header_row, (*_HEADERS, "PRODUCT IMAGE") if has_photos else _HEADERS)
+    widths = (*_WIDTHS, 17) if has_photos else _WIDTHS
+    for index, (cell, width) in enumerate(zip(header, widths, strict=True), 1):
         sheet.column_dimensions[get_column_letter(index)].width = width
         cell.font = Font(bold=True, color="FFFFFF")
         cell.fill = PatternFill("solid", fgColor="28323C")
@@ -57,8 +63,13 @@ def build_tiles_quotation_excel(doc: dict, customer: dict) -> bytes:
     sheet.freeze_panes = f"A{header_row + 1}"
     sheet.print_title_rows = f"{header_row}:{header_row}"
 
-    items = doc.get("items") or []
     for index, item in enumerate(items, 1):
+        for reference in (item.get("image"), *(item.get("image_candidates") or [])):
+            if reference and (photo := photos.get(reference)):
+                photo_row = header_row + index
+                sheet.row_dimensions[photo_row].height = 52
+                add_spreadsheet_photo(sheet, f"M{photo_row}", photo)
+                break
         piece = str(item.get("quantity_unit") or "").strip().lower() in {"piece", "pieces", "pc", "pcs"}
         area = item.get("quantity_unit") == "Sq. Ft."
         boxed = not piece and not area

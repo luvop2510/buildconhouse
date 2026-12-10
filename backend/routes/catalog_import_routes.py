@@ -32,6 +32,11 @@ SUPPORTED_BRANDS = ["Hansgrohe", "Grohe", "Vitra", "Geberit", "Oyster", "Qutone"
 MISSING = "[MISSING DATA]"
 
 
+def _require_reviewed_granoland_import(brand: str | None) -> None:
+    if (brand or "").strip().casefold() == "granoland":
+        raise HTTPException(422, "Import GRANOLAND through Ground Floor Tiles Catalogue Management to review pricing units.")
+
+
 async def _require_import_approver(user: UserPublic = Depends(get_current_user)) -> UserPublic:
     """Catalog grants cannot replace the independent manager approval tier."""
     if ROLE_HIERARCHY.get(user.role, 0) < ROLE_HIERARCHY["manager"]:
@@ -214,6 +219,7 @@ async def upload_and_extract(
     brand = brand.strip()
     if not brand or len(brand) > 100:
         raise HTTPException(status_code=400, detail="Company name must contain 1–100 characters")
+    _require_reviewed_granoland_import(brand)
     data = await _read_limited_upload(file)
     filename = file.filename or "upload"
     source_type = _source_type_and_validate_adapter(brand, filename)
@@ -243,6 +249,7 @@ async def import_from_url(
     brand = brand.strip()
     if not brand or len(brand) > 100:
         raise HTTPException(status_code=400, detail="Company name must contain 1–100 characters")
+    _require_reviewed_granoland_import(brand)
     if not url or not isinstance(url, str) or not url.startswith("http"):
         raise HTTPException(status_code=400, detail="Provide a valid public https URL")
     # Direct outbound URL imports are disabled in production until they run
@@ -336,6 +343,7 @@ async def approve_and_import(
     doc = await db.catalog_imports.find_one(floor_query(user, {"id": job_id}), {"_id": 0})
     if not doc:
         raise HTTPException(status_code=404, detail="Import job not found")
+    _require_reviewed_granoland_import(doc.get("supplier_name"))
 
     claimed = await claim_for_processing(job_id, floor_query(user, {"id": job_id}), reviewed_job=doc, actor_id=user.id)
     if not claimed:
@@ -355,6 +363,7 @@ async def retry_failed_row(
     doc = await db.catalog_imports.find_one(floor_query(user, {"id": job_id}), {"_id": 0})
     if not doc:
         raise HTTPException(status_code=404, detail="Import job not found")
+    _require_reviewed_granoland_import(doc.get("supplier_name"))
     rows = doc.get("rows") or []
     row = next((r for r in rows if r.get("row_id") == row_id), None)
     if not row:

@@ -1,4 +1,5 @@
 from io import BytesIO
+from base64 import b64encode
 
 import fitz
 from openpyxl import Workbook, load_workbook
@@ -7,6 +8,20 @@ from PIL import Image
 import pytest
 
 from catalog_pipeline.self_service_files import FLOORS, read_catalogue, write_template
+
+
+def test_tiles_export_embeds_photo_off_the_importable_products_sheet():
+    reference = "data:image/png;base64," + b64encode(_png("blue")).decode()
+    workbook = load_workbook(BytesIO(write_template("ground-floor", "sync", [
+        {"sku": "001", "name": "BOOST PEARL CEMENTO", "mrp": 85, "hero_image_url": reference},
+        {"sku": "002", "name": "HOLDS RATE"},
+    ], include_photos=True)))
+    assert not workbook["Products"]._images
+    sheet = workbook["Product Photos"]
+    assert sheet["A2"].value == "001"
+    assert len(sheet._images) == 1
+    anchor = sheet._images[0].anchor._from
+    assert (anchor.col, anchor.row) == (2, 1)
 
 
 def test_price_export_round_trips_articles_and_blank_new_mrp(tmp_path):
@@ -92,6 +107,43 @@ def _png(colour):
     result = BytesIO()
     Image.new("RGB", (320, 320), colour).save(result, "PNG")
     return result.getvalue()
+
+
+def test_granoland_reviewed_source_keeps_names_shared_art_and_unconfirmed_rate(tmp_path):
+    path = tmp_path / "granoland.xlsx"
+    book = Workbook()
+    sheet = book.active
+    sheet.title = "Sheet1"
+    sheet.append(["SR.", "PRODUCT NAME", "IMAGE", "PRODUCT SIZE", "FINISHES", "BOX IN PIS", "BOX SQFT", "RATE"])
+    sheet.append([1, "ELEGANZA SKY ", None, "600X1200", "MATT", 2, 15.5, "85 PER SQFT"])
+    sheet.append([51, "RIGATO MOCHA STONA", None, "600X1200", "MATT", 2, 15.5, "85P"])
+    sheet.append([52, "FLOW UNRECOGNIZED", None, "600X1200", "MATT", 2, 15.5, "85"])
+    art = _png("blue")
+    for address in ("C2", "C3", "C4"):
+        sheet.add_image(WorkbookImage(BytesIO(art)), address)
+    book.save(path)
+
+    result = read_catalogue(path, floor_id="ground-floor", operation="add", brand="GRANOLAND")
+    confirmed, pending, invalid = result.rows
+    assert confirmed["fields"]["name"] == "ELEGANZA SKY "
+    assert confirmed["fields"]["collection"] == "Eleganza"
+    assert confirmed["fields"]["size"] == "600 × 1200"
+    assert confirmed["fields"]["finish"] == "MATT"
+    assert confirmed["fields"]["price_status"] == "known"
+    assert confirmed["fields"]["price"] == 85
+    assert confirmed["fields"]["specs"] == {"price_unit": "sqft", "pcs_per_box": "2", "sqft_per_box": 15.5,
+                                           "source_row": 2, "source_serial": "1", "source_rate": "85 PER SQFT", "needs_pricing": False}
+    assert pending["fields"]["price_status"] == "unspecified"
+    assert pending["fields"]["specs"]["price_unit"] is None
+    assert pending["fields"]["specs"]["needs_pricing"] is True
+    assert pending["fields"]["specs"]["source_rate"] == "85P"
+    assert pending["fields"]["price"] == 0
+    assert not confirmed["errors"] and not pending["errors"]
+    assert "A valid supplier rate is required." in invalid["errors"]
+    assert len(result.images) == 1 and confirmed["image_hashes"] == pending["image_hashes"]
+    assert confirmed["sku"] != pending["sku"] and "serial 51" in result.warnings[0]
+    with pytest.raises(ValueError, match="belongs to Ground Floor Tiles"):
+        read_catalogue(path, floor_id="first-floor", operation="add", brand="GRANOLAND")
 
 
 def test_tiles_use_effective_department_specs_and_validate_measurements(tmp_path):

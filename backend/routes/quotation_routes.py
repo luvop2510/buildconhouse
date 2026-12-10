@@ -450,7 +450,7 @@ async def _quotation_catalog_products(items: list[QuotationLineItem], user: User
             query["floor_id"] = floor_id
         products = await db.products.find(floor_query(user, query),
             {"_id": 0, "id": 1, "category_id": 1, "floor_id": 1, "specs": 1, "price": 1, "mrp": 1,
-             "catalog_version": 1, "active": 1, "catalog_archived_variants.sku": 1}).to_list(len(batch))
+             "price_status": 1, "catalog_version": 1, "active": 1, "catalog_archived_variants.sku": 1}).to_list(len(batch))
         products_by_id.update((product["id"], product) for product in products)
     return [products_by_id.get(item.product_id) for item in items]
 
@@ -460,7 +460,13 @@ def _require_new_tile_line(item: QuotationLineItem, product: dict) -> None:
         variant.get("sku") == item.sku for variant in product.get("catalog_archived_variants") or []
     ):
         raise HTTPException(409, f"{item.name} is discontinued. Choose an active tile.")
+    _require_verified_tile_price(item, product)
     _require_tile_box_coverage(item)
+
+
+def _require_verified_tile_price(item: QuotationLineItem, product: dict) -> None:
+    if product.get("price_status") == "unspecified":
+        raise HTTPException(409, f"Verify the supplier rate for {item.name} in the catalogue before quoting this tile.")
 
 
 def _require_tile_box_coverage(item: QuotationLineItem) -> None:
@@ -591,6 +597,8 @@ async def create_quotation(
             raise HTTPException(status_code=400, detail="One or more quotation products are unavailable on this floor.")
         if body.doc_type in TILES_DOC_TYPES:
             _require_new_tile_line(it, p)
+        elif p.get("floor_id") == TILES_FLOOR_ID:
+            _require_verified_tile_price(it, p)
         for key, value in line_catalog_snapshot(p).items():
             setattr(it, key, value)
         if not it.category_id:
@@ -1104,20 +1112,23 @@ async def update_quotation(
         # order exactly the same.
         products = await _quotation_catalog_products(items_typed, user, floor_id=doc.get("floor_id"))
         previous_by_id = {raw["id"]: raw for raw in doc.get("items", [])}
-        retained_tile_ids: set[str] = set()
+        retained_ground_line_ids: set[str] = set()
         for it, p in zip(items_typed, products, strict=True):
             if not p:
                 p = await _manual_stock_line(it, user, floor_id=doc.get("floor_id"))
             if not p:
                 raise HTTPException(status_code=400, detail="One or more quotation products are unavailable on this quotation's floor.")
-            if is_ground_tiles_doc:
+            if is_ground_tiles_doc or p.get("floor_id") == TILES_FLOOR_ID:
                 old = previous_by_id.get(it.id)
-                if (it.id in retained_tile_ids or not old or old.get("product_id") != it.product_id
+                if (it.id in retained_ground_line_ids or not old or old.get("product_id") != it.product_id
                         or old.get("sku") != it.sku):
-                    _require_new_tile_line(it, p)
-                elif old.get("quantity_unit") == "Sq. Ft.":
+                    if is_ground_tiles_doc:
+                        _require_new_tile_line(it, p)
+                    else:
+                        _require_verified_tile_price(it, p)
+                elif is_ground_tiles_doc and old.get("quantity_unit") == "Sq. Ft.":
                     _require_tile_box_coverage(it)
-                retained_tile_ids.add(it.id)
+                retained_ground_line_ids.add(it.id)
             if not it.category_id:
                 it.category_id = p.get("category_id")
         for it, p in zip(items_typed, products, strict=True):
@@ -1626,6 +1637,11 @@ async def move_to_quotation(
             detail="Only an editable Tiles Selection can be moved to the Quotation stage",
         )
     _require_valid_quotation_financials(doc)
+    items = [QuotationLineItem.model_validate(item) for item in doc.get("items") or []]
+    products = await _quotation_catalog_products(items, user, floor_id=TILES_FLOOR_ID)
+    for item, product in zip(items, products, strict=True):
+        if product:
+            _require_verified_tile_price(item, product)
     created_at = now_iso()
     result = await db.quotations.update_one(
         {"id": quotation_id, "floor_id": TILES_FLOOR_ID, "doc_type": "tiles_selection",
@@ -1885,8 +1901,9 @@ async def quotation_xlsx(quotation_id: str, user: UserPublic = Depends(get_curre
     doc = await get_floor_scoped_or_404(db.quotations, quotation_id, user, not_found="Quotation not found", projection={"_id": 0})
     customer = await db.customers.find_one({"id": doc["customer_id"], "floor_id": floor_inherit(doc)}, {"_id": 0, "password_hash": 0}) or {}
     if doc.get("doc_type") == "tiles_quotation" and doc.get("floor_id") == TILES_FLOOR_ID:
+        items = await _canonicalize_item_images(doc.get("items", []), floor_inherit(doc), include_candidates=True)
         try:
-            data = await run_in_threadpool(build_tiles_quotation_excel, doc, customer)
+            data = await run_in_threadpool(build_tiles_quotation_excel, {**doc, "items": items}, customer)
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
         return _excel_response(data, quotation_excel_filename(doc.get("customer_name") or customer.get("name")))
