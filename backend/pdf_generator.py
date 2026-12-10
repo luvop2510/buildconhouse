@@ -5,6 +5,7 @@ from services.referrer_identity import pdf_reference_label
 from services.quotation_item_order import ordered_room_items, quotation_item_description, wc_seat_links
 
 from datetime import datetime
+from decimal import Decimal
 from zoneinfo import ZoneInfo
 from services.money import format_indian_money
 import functools
@@ -26,7 +27,7 @@ from reportlab.pdfbase import pdfmetrics
 from reportlab.pdfbase.ttfonts import TTFont, TTFontFile
 from reportlab.pdfbase.pdfmetrics import stringWidth
 from reportlab.platypus import (
-    BaseDocTemplate, Flowable, Frame, HRFlowable, Image, KeepTogether, NextPageTemplate,
+    BaseDocTemplate, Flowable, Frame, HRFlowable, Image, KeepInFrame, KeepTogether, NextPageTemplate,
     PageBreak, PageTemplate, Paragraph, SimpleDocTemplate,
     Spacer, Table, TableStyle,
 )
@@ -605,6 +606,7 @@ WATERMARK_PAGE_INSET = 4 * mm
 # strongest content on every page while the watermark still prints reliably.
 WATERMARK_INK_STRENGTH = 0.18
 QUOTATION_WATERMARK_INK_STRENGTH = 0.16
+SANITARY_QUOTATION_WATERMARK_INK_STRENGTH = 0.07
 HEADER_LOGO_INK_STRENGTH = 0.76
 
 
@@ -702,6 +704,8 @@ def _draw_quotation_page_chrome(cv, doc, branding: dict | None = None, *,
     """Shared footer/watermark chrome for the summary and area pages."""
     if doc.page > 1:
         strength = QUOTATION_WATERMARK_INK_STRENGTH if product_quotation else WATERMARK_INK_STRENGTH
+        if product_quotation and floor_id == "first-floor":
+            strength = SANITARY_QUOTATION_WATERMARK_INK_STRENGTH
         _draw_room_watermark(cv, doc, branding, ink_strength=strength)
     _draw_footer(cv, doc, branding, floor_id=floor_id)
 
@@ -732,11 +736,41 @@ def _room_totals(items: Iterable[dict]) -> tuple[float, float, float]:
         unit_price = float(item.get("unit_price") or 0)
         mrp = float(item.get("mrp") or unit_price)
         gross = qty * unit_price
-        disc = gross * float(item.get("discount_pct") or 0) / 100
+        disc = _line_discount(item, gross)
         mrp_total += qty * mrp
         subtotal += gross
         discount += disc
     return mrp_total, discount, subtotal - discount
+
+
+def _line_discount(item: dict, gross: float) -> float:
+    if "_pdf_discount_amount" in item:
+        return item["_pdf_discount_amount"]
+    return gross * float(item.get("discount_pct") or 0) / 100
+
+
+def _reconciled_area_nets(nets: list[float], grand_total: float | None) -> list[Decimal]:
+    """Distribute paise from area rounding while preserving saved quote totals."""
+    paise = [Decimal(str(net)) * 100 for net in nets]
+    rounded = [round(amount) for amount in paise]
+    if grand_total is not None:
+        target = round(Decimal(str(grand_total)) * 100)
+        delta = target - sum(rounded)
+        # Only allocate currency rounding. Older records may store a grand
+        # total with adjustments that are absent from the available lines.
+        if delta and abs(sum(paise) - target) <= Decimal("0.500001"):
+            order = sorted(range(len(paise)), key=lambda i: paise[i] - rounded[i], reverse=delta > 0)
+            for index in order[:abs(delta)]:
+                rounded[index] += 1 if delta > 0 else -1
+    return [Decimal(amount).scaleb(-2) for amount in rounded]
+
+
+def _detail_copy(text: str, style: ParagraphStyle, row_height_mm: float | None) -> Flowable:
+    paragraph = Paragraph(text, style)
+    if row_height_mm is None:
+        return paragraph
+    # Respect the fixed table grid when unusually long copy wraps past its cell.
+    return KeepInFrame(0, (row_height_mm - 1) * mm, [paragraph], mode="shrink")
 
 
 def _format_pdf_date(raw: str | None) -> str:
@@ -838,6 +872,7 @@ def build_quotation_pdf(quotation: dict, customer: dict, branding: dict | None =
     doc_type = quotation.get("doc_type") or "standard"
     standard = doc_type == "standard"
     product_quotation = standard and floor_id != "second-floor" and quotation.get("_po_final") is None
+    sanitary_quotation = product_quotation and floor_id == "first-floor"
     # The staff builder uses first-floor for Sanitary Bathroom. Ground also
     # has standard records, and the portal uses this template for tile quotes.
     wide_customer_meta = quotation.get("_po_final") is None and (
@@ -905,6 +940,14 @@ def build_quotation_pdf(quotation: dict, customer: dict, branding: dict | None =
     serial_style = styles["cellCenter"]
     if product_quotation:
         serial_style = ParagraphStyle("quoteSerial", parent=serial_style, fontSize=9, textColor=QUOTATION_SERIAL_GREY)
+    if sanitary_quotation:
+        for style_key in ("itemDescription", "itemSku", "itemMoney", "itemQty"):
+            styles[style_key].fontSize = 8.5
+            styles[style_key].leading = 10
+        styles["itemDescription"].wordWrap = None
+        styles["itemDescription"].alignment = 0
+        styles["areaTotal"] = ParagraphStyle("areaTotal", parent=styles["itemMoney"], fontName="Helvetica-Bold",
+                                             fontSize=9.5, leading=11)
     # Discount-aware layout mode — decided ONCE for the whole document so the
     # summary table and every item table switch columns consistently (never
     # mixed within a single PDF). Signal: the quotation's own resolved
@@ -919,6 +962,10 @@ def build_quotation_pdf(quotation: dict, customer: dict, branding: dict | None =
     grouped = {room: [item for _, item in entries]
                for room, entries in ordered_room_items(items, quotation.get("rooms")).items()}
     room_order = list(grouped)
+    totals_by_room = {room: _room_totals(room_items) for room, room_items in grouped.items()}
+    area_nets = [totals_by_room[room][2] for room in room_order]
+    if sanitary_quotation:
+        area_nets = _reconciled_area_nets(area_nets, quotation.get("grand_total"))
 
     # --- PAGE 1: supplied BuildCon House quotation cover ---------------------
     # Keep this cover deliberately close to the approved quotation's first
@@ -973,7 +1020,8 @@ def build_quotation_pdf(quotation: dict, customer: dict, branding: dict | None =
         summary_col_widths = [_pw(v) * mm for v in (20, 135, 112)]
     summary_rows: list[list[object]] = [[Paragraph(h, styles["tableHead"]) for h in summary_header]]
     for index, room in enumerate(room_order):
-        gross, _, net = _room_totals(grouped.get(room, []))
+        gross = totals_by_room[room][0]
+        net = area_nets[index]
         if has_discount:
             summary_rows.append([
                 Paragraph(str(index + 1), serial_style), Paragraph(_ellipsize(room, 180), styles["cell"]),
@@ -1113,6 +1161,7 @@ def build_quotation_pdf(quotation: dict, customer: dict, branding: dict | None =
         blocks = [room_items[i:i + area_max_rows] for i in range(0, len(room_items), area_max_rows)] or [[]]
         sr_offset = 0
         for block_index, block in enumerate(blocks):
+            show_area_total = not sanitary_quotation or block_index == len(blocks) - 1
             story.append(PageBreak())
             # The large area title has a fixed vertical band above a readable
             # six-row table; one line retains that capacity.
@@ -1141,6 +1190,8 @@ def build_quotation_pdf(quotation: dict, customer: dict, branding: dict | None =
                 pct = float(item.get("discount_pct") or 0)
                 offer_rate = base_rate * (1 - pct / 100)   # discounted per-unit rate
                 line_total = qty * offer_rate
+                if sanitary_quotation:
+                    line_total = qty * base_rate - _line_discount(item, qty * base_rate)
                 listed_mrp = float(item.get("mrp") or base_rate)
                 # Normal selections wrap naturally; caps are deliberately
                 # high enough that ellipsis is a true final safeguard against
@@ -1150,6 +1201,10 @@ def build_quotation_pdf(quotation: dict, customer: dict, branding: dict | None =
                 if finish:
                     description_parts.append(f"Finish: {finish}")
                 description = _ellipsize(" | ".join(description_parts), 210)
+                copy_height = item_row_mm if sanitary_quotation else None
+                article_cell = _detail_copy(_ellipsize(item.get("sku"), 80), styles["itemSku"], copy_height)
+                description_cell = _detail_copy(description, styles["itemDescription"], copy_height)
+                qty_cell = (_SingleLineParagraph if sanitary_quotation else Paragraph)(f"{qty:g}", styles["itemQty"])
                 seat_urls = _seat_cover_urls(item)
                 diagram_urls = _media_urls(item, "dimension_image_urls") if quotation.get("include_dimensions") and not item.get("exclude_dimension") else []
                 seat_fallback = seat_urls[0] if not item.get("image") and seat_urls else None
@@ -1168,45 +1223,59 @@ def build_quotation_pdf(quotation: dict, customer: dict, branding: dict | None =
                 if has_discount:
                     rows.append([
                         Paragraph(str(sr_no), serial_style), product_images, diagram_images,
-                        Paragraph(_ellipsize(item.get("sku"), 80), styles["itemSku"]), Paragraph(description, styles["itemDescription"]),
-                        _SingleLineParagraph(_standard_money(listed_mrp), styles["itemMoney"]), Paragraph(f"{qty:g}", styles["itemQty"]),
+                        article_cell, description_cell,
+                        _SingleLineParagraph(_standard_money(listed_mrp), styles["itemMoney"]), qty_cell,
                         _SingleLineParagraph(_standard_money(qty * listed_mrp), styles["itemMoney"]),
                         _SingleLineParagraph(_standard_money(offer_rate), styles["itemMoney"]), _SingleLineParagraph(_standard_money(line_total), styles["itemMoney"]),
                     ])
                 else:
                     rows.append([
                         Paragraph(str(sr_no), serial_style), product_images, diagram_images,
-                        Paragraph(_ellipsize(item.get("sku"), 80), styles["itemSku"]), Paragraph(description, styles["itemDescription"]),
-                        _SingleLineParagraph(_standard_money(base_rate), styles["itemMoney"]), Paragraph(f"{qty:g}", styles["itemQty"]),
+                        article_cell, description_cell,
+                        _SingleLineParagraph(_standard_money(base_rate), styles["itemMoney"]), qty_cell,
                         _SingleLineParagraph(_standard_money(qty * base_rate), styles["itemMoney"]),
                     ])
                 if not show_dimensions:
                     del rows[-1][2]
-            block_net = sum(
-                float(item.get("qty") or 0) * float(item.get("unit_price") or 0) * (1 - float(item.get("discount_pct") or 0) / 100)
-                for item in block
-            )
-            total_label_col = 4 if show_dimensions else 3  # DESCRIPTION column
-            last_col = len(item_header) - 1
-            total_row: list[object] = ["" for _ in item_header]
-            total_row[total_label_col] = Paragraph("<b>TOTAL</b>", styles["cellCenter"])
-            total_row[last_col] = _SingleLineParagraph(f"<b>{_standard_money(block_net)}</b>", styles["itemMoney"])
-            rows.append(total_row)
-            # A detail page has no filler product rows. Very sparse pages use
-            # compact rows, retaining ordinary image frames and white space
-            # below the table; larger selections use the available height
-            # while the seventh item starts a continuation.
-            row_heights = [ITEM_HEADER_ROW_MM * mm] + [item_row_mm * mm] * n_data_rows + [ITEM_TOTAL_ROW_MM * mm]
+            row_heights = [ITEM_HEADER_ROW_MM * mm] + [item_row_mm * mm] * n_data_rows
             item_style_cmds = [
                 ("GRID", (0, 0), (-1, -1), 0.3, GRID), ("BACKGROUND", (0, 0), (-1, 0), HEADER_GREY),
-                ("BACKGROUND", (0, -1), (-1, -1), HEADER_GREY), ("ALIGN", (0, 1), (0, -1), "CENTER"),
+                ("ALIGN", (0, 1), (0, -1), "CENTER"),
                 ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
                 ("LEFTPADDING", (0, 0), (-1, -1), 3), ("RIGHTPADDING", (0, 0), (-1, -1), 3),
-                ("LEFTPADDING", (1, 1), (2 if show_dimensions else 1, -2), 1), ("RIGHTPADDING", (1, 1), (2 if show_dimensions else 1, -2), 1),
-                ("TOPPADDING", (0, 1), (-1, -2), 0.5 * mm), ("BOTTOMPADDING", (0, 1), (-1, -2), 0.5 * mm),
+                ("LEFTPADDING", (1, 1), (2 if show_dimensions else 1, n_data_rows), 1), ("RIGHTPADDING", (1, 1), (2 if show_dimensions else 1, n_data_rows), 1),
+                ("TOPPADDING", (0, 1), (-1, n_data_rows), 0.5 * mm), ("BOTTOMPADDING", (0, 1), (-1, n_data_rows), 0.5 * mm),
                 ("TOPPADDING", (0, 0), (-1, 0), 2), ("BOTTOMPADDING", (0, 0), (-1, 0), 2),
-                ("TOPPADDING", (0, -1), (-1, -1), 2), ("BOTTOMPADDING", (0, -1), (-1, -1), 2),
             ]
+            if show_area_total:
+                total_row: list[object] = ["" for _ in item_header]
+                if sanitary_quotation:
+                    net = area_nets[area_index - 1]
+                    total_style = styles["areaTotal"]
+                    label = f"{_ellipsize(room.upper(), 94)} TOTAL"
+                    total_row[0] = _SingleLineParagraph(f"<b>{label}</b>", total_style)
+                    amount_col = -2
+                    item_style_cmds.extend([
+                        ("SPAN", (0, -1), (-3, -1)),
+                        ("SPAN", (-2, -1), (-1, -1)),
+                        ("LINEABOVE", (0, -1), (-1, -1), 0.8, BLUE),
+                    ])
+                else:
+                    net = sum(
+                        float(item.get("qty") or 0) * float(item.get("unit_price") or 0) * (1 - float(item.get("discount_pct") or 0) / 100)
+                        for item in block
+                    )
+                    total_style = styles["itemMoney"]
+                    total_label_col = 4 if show_dimensions else 3  # DESCRIPTION column
+                    total_row[total_label_col] = Paragraph("<b>TOTAL</b>", styles["cellCenter"])
+                    amount_col = -1
+                total_row[amount_col] = _SingleLineParagraph(f"<b>{_standard_money(net)}</b>", total_style)
+                rows.append(total_row)
+                row_heights.append(ITEM_TOTAL_ROW_MM * mm)
+                item_style_cmds.extend([
+                    ("BACKGROUND", (0, -1), (-1, -1), HEADER_GREY),
+                    ("TOPPADDING", (0, -1), (-1, -1), 2), ("BOTTOMPADDING", (0, -1), (-1, -1), 2),
+                ])
             if not product_quotation:
                 for r in range(2, n_data_rows + 1, 2):
                     item_style_cmds.append(("BACKGROUND", (0, r), (0, r), ZEBRA))

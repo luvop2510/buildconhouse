@@ -16,25 +16,30 @@ import { Text } from "@/src/components/AppText";
 
 import { api } from "@/src/api/client";
 import { useFloorAccess } from "@/src/hooks/use-floor-access";
+import { useActionAccess } from "@/src/hooks/use-permissions";
 import { useAuth } from "@/src/state/auth";
 import { ProductImageManagerBody } from "@/src/components/catalog/ProductImageManager";
 import { editableTilePricingUnit, TilePricingUnitField } from "@/src/components/catalog/TilePricingUnitField";
+import { editableTilePackaging, parseTilePackaging, TilePackagingFields, TileVariantForm, type TilePackagingDraft } from "@/src/components/catalog/TileVariantForm";
 import { ProductImage } from "@/src/components/ProductImage";
 import { toast } from "@/src/components/Toast";
 import { useDeletionConfirmation } from "@/src/components/useDeletionConfirmation";
 import { Button, Dropdown, Sheet, TextField } from "@/src/components/ds";
 import { TILES_FLOOR_ID } from "@/src/constants/floors";
+import { clearCatalogCache } from "@/src/services/catalogService";
 import { colors, radius, spacing, type } from "@/src/theme/tokens";
 import { useBp } from "@/src/design/responsive";
 import { appendImageUpload } from "@/src/utils/appendImageUpload";
 
 type LookupItem = { id: string; name: string };
+type VariantOption = { id?: string | null; sku: string; size?: string | null; finish?: string | null; variant_label?: string | null };
 
 type EditableProduct = {
   id: string; name: string; sku: string; brand_id: string; category_id: string;
   family_name: string; finish: string; colour: string; variant_label: string;
   description: string; size: string; mrp: number; price: number | string; price_unit: string;
   needsPricing: boolean;
+  tile_packaging: TilePackagingDraft;
   dimension_image_urls: string[]; seat_cover_image_urls: string[];
   concealed_sku: string; concealed_name: string; concealed_price: number;
 };
@@ -48,6 +53,7 @@ function editableProduct(prod: Record<string, any>): EditableProduct {
     description: prod.description || "", size: prod.size || "", mrp: Number(prod.mrp) || 0,
     price: needsPricing ? "" : Number(prod.price) || 0,
     price_unit: needsPricing ? "" : editableTilePricingUnit(prod.specs),
+    tile_packaging: editableTilePackaging(prod.specs),
     needsPricing,
     dimension_image_urls: prod.dimension_image_urls || [],
     seat_cover_image_urls: prod.seat_cover_image_urls || [],
@@ -58,10 +64,10 @@ function editableProduct(prod: Record<string, any>): EditableProduct {
 const PREVIEW_FIELDS = new Set(["name", "sku", "description", "finish", "colour", "variant_label", "family_name"]);
 
 const TABS = ["General", "Pricing", "Media"] as const;
-type Tab = (typeof TABS)[number];
+type Tab = (typeof TABS)[number] | "Variants";
 
 export function ProductEditor({
-  productId, visible, onClose, onSaved, initialTab = "General", embeddedVariantSku, onDelete, deletesVariant, deleteError, deleteBlocked,
+  productId, visible, onClose, onSaved, onVariantsChanged, initialTab = "General", embeddedVariantSku, onDelete, deletesVariant, deleteError, deleteBlocked,
 }: {
   productId: string | null;
   visible: boolean;
@@ -69,6 +75,7 @@ export function ProductEditor({
   /** Updates the matching product's display for metadata previews, rollback,
    * and confirmed server responses. Price/media updates require confirmation. */
   onSaved?: (updated: Record<string, unknown>) => void;
+  onVariantsChanged?: () => void;
   initialTab?: Tab;
   embeddedVariantSku?: string;
   onDelete?: () => Promise<boolean>;
@@ -81,6 +88,21 @@ export function ProductEditor({
   const isTile = selectedFloorId === TILES_FLOOR_ID;
   const { staff } = useAuth();
   const actorId = staff?.id;
+  const hasCatalogueAdd = useActionAccess("catalogue_products_add", "create", false);
+  const hasCatalogueEdit = useActionAccess("catalogue_products_edit", "update", false);
+  const hasCatalogueImages = useActionAccess("catalogue_images", "update", false);
+  const hasStandardMedia = useActionAccess("catalog", "update", !!staff && ["owner", "admin", "manager", "accounts", "purchase"].includes(staff.role));
+  const canAddVariant = isTile && hasCatalogueAdd && hasCatalogueEdit;
+  const canUpload = !isTile || hasStandardMedia || hasCatalogueImages;
+  const scope = JSON.stringify([visible, actorId, selectedFloorId, productId, embeddedVariantSku]);
+  const [selection, setSelection] = useState<{ scope: string; id: string; sku?: string; tab: Tab } | null>(null);
+  const target = selection?.scope === scope ? selection : null;
+  const editId = target?.id ?? productId;
+  const variantSku = target ? target.sku : embeddedVariantSku;
+  const [variantOptions, setVariantOptions] = useState<VariantOption[]>([]);
+  const [addingVariant, setAddingVariant] = useState(false);
+  const [creatingVariant, setCreatingVariant] = useState(false);
+  const notifyVariantChange = () => { clearCatalogCache(); onVariantsChanged?.(); };
   const lifecycle = useRef<AbortController | null>(null);
   const renderScope = useRef({ actorId, floorId: selectedFloorId });
   renderScope.current = { actorId, floorId: selectedFloorId };
@@ -90,6 +112,8 @@ export function ProductEditor({
     lifecycle.current = controller;
     setUploadingKind(null);
     setSaving(false);
+    setAddingVariant(false);
+    setCreatingVariant(false);
     return () => {
       controller.abort();
       if (renderScope.current.actorId === actorId && renderScope.current.floorId === selectedFloorId) {
@@ -97,7 +121,7 @@ export function ProductEditor({
       }
       pendingSave.current = null;
     };
-  }, [visible, productId, embeddedVariantSku, selectedFloorId, actorId]);
+  }, [actorId, selectedFloorId, scope, editId, variantSku]);
   const [tab, setTab] = useState<Tab>(initialTab);
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -111,13 +135,14 @@ export function ProductEditor({
   const productDeletion = useDeletionConfirmation(
     JSON.stringify([visible, actorId, selectedFloorId, productId, embeddedVariantSku]),
     "confirm-delete-edited-product", () => onDelete?.() ?? Promise.resolve(false),
-    !onDelete || saving || !!uploadingKind || !!deleteBlocked, deleteError,
+    !onDelete || !!target || saving || !!uploadingKind || !!deleteBlocked, deleteError,
   );
 
-  useEffect(() => { if (visible) setTab(embeddedVariantSku ? "Pricing" : initialTab); }, [visible, embeddedVariantSku, initialTab]);
+  useEffect(() => { if (visible) setTab(target?.tab ?? (variantSku ? "Pricing" : initialTab)); }, [visible, target, variantSku, initialTab]);
+  useEffect(() => { if (!visible) setSelection(null); }, [visible]);
 
   useEffect(() => {
-    if (!visible || !productId) { setForm(null); setOriginal(null); return; }
+    if (!visible || !editId) { setForm(null); setOriginal(null); return; }
     const controller = lifecycle.current!;
     setForm(null);
     setOriginal(null);
@@ -125,19 +150,22 @@ export function ProductEditor({
     (async () => {
       try {
         const [prod, b, c] = await Promise.all([
-          api.get<Record<string, any>>(`/products/${productId}`, { signal: controller.signal, floorId: selectedFloorId }),
+          api.get<Record<string, any>>(`/products/${editId}`, { signal: controller.signal, floorId: selectedFloorId }),
           api.get<LookupItem[]>("/brands", { signal: controller.signal, floorId: selectedFloorId }),
           api.get<LookupItem[]>("/categories", { signal: controller.signal, floorId: selectedFloorId }),
         ]);
         if (controller.signal.aborted) return;
-        const variant = embeddedVariantSku
-          ? prod.variants?.find((entry: Record<string, unknown>) => entry.sku === embeddedVariantSku)
+        const variant = variantSku
+          ? prod.variants?.find((entry: VariantOption) => entry.sku === variantSku)
           : null;
-        if (embeddedVariantSku && !variant) throw new Error("This variant is no longer available");
-        setIncludesEmbeddedVariants(isTile && !embeddedVariantSku && !!prod.variants?.some(
+        if (variantSku && !variant) throw new Error("This variant is no longer available");
+        setIncludesEmbeddedVariants(isTile && !variantSku && !!prod.variants?.some(
           (entry: Record<string, unknown>) => entry.sku !== prod.sku && (!entry.id || entry.id === prod.id),
         ));
-        const editable = editableProduct(variant ? { ...variant, id: productId } : prod);
+        const editable = editableProduct(variant ? { ...variant, id: editId } : prod);
+        setVariantOptions(isTile ? [prod, ...(prod.variants || [])
+          .filter((entry: VariantOption) => entry.sku !== prod.sku)
+          .map((entry: VariantOption) => entry.id === prod.id ? { ...entry, id: null } : entry)] : []);
         setOriginal(editable);
         setForm(editable);
         setBrands(b || []); setCategories(c || []);
@@ -147,7 +175,7 @@ export function ProductEditor({
         if (!controller.signal.aborted) setLoading(false);
       }
     })();
-  }, [visible, productId, embeddedVariantSku, isTile, selectedFloorId, actorId]);
+  }, [scope, editId, variantSku, isTile, selectedFloorId, visible]);
 
   const dirty = useMemo(() => {
     if (!original || !form) return {} as Record<string, unknown>;
@@ -168,7 +196,7 @@ export function ProductEditor({
   const hasChanges = Object.keys(dirty).length > 0;
 
   const save = async () => {
-    if (!visible || !productId || !form || !original || form.id !== productId
+    if (!visible || !editId || !form || !original || form.id !== editId
         || !hasChanges || pendingSave.current || uploadingKind || productDeletion.deleting) return;
     const body = { ...dirty };
     if (original.needsPricing && ("price_unit" in body || "price" in body || "mrp" in body)) {
@@ -186,26 +214,37 @@ export function ProductEditor({
       }
       body.price = Number(rate);
     }
+    if ("tile_packaging" in body) {
+      try {
+        body.tile_packaging = parseTilePackaging(form.tile_packaging, form.price_unit);
+      } catch (error: any) {
+        toast.error(error.message);
+        return;
+      }
+    } else if (isTile && "price_unit" in body && form.price_unit === "box") {
+      try { parseTilePackaging(form.tile_packaging, form.price_unit); }
+      catch (error: any) { toast.error(error.message); return; }
+    }
     const controller = lifecycle.current!;
     const submitted = form;
     const before = original;
-    const preview = Object.fromEntries(Object.entries(dirty).filter(([key]) => PREVIEW_FIELDS.has(key)));
+    const preview = target || variantSku ? {} : Object.fromEntries(Object.entries(dirty).filter(([key]) => PREVIEW_FIELDS.has(key)));
     const rollback = Object.fromEntries(Object.keys(preview).map(key => [key, before[key as keyof EditableProduct]]));
     const pending = { rollback: () => {
-      if (Object.keys(preview).length) onSaved?.({ id: productId, ...rollback });
+      if (Object.keys(preview).length) onSaved?.({ id: editId, ...rollback });
     } };
     pendingSave.current = pending;
     setSaving(true);
     setOriginal(submitted);
-    if (Object.keys(preview).length) onSaved?.({ id: productId, ...preview });
+    if (Object.keys(preview).length) onSaved?.({ id: editId, ...preview });
     try {
-      const variantPath = embeddedVariantSku ? `/variants?sku=${encodeURIComponent(embeddedVariantSku)}` : "";
+      const variantPath = variantSku ? `/variants?sku=${encodeURIComponent(variantSku)}` : "";
       const updated = await api.patch<Record<string, unknown>>(
-        `/products/${encodeURIComponent(productId)}${variantPath}`, body, { floorId: selectedFloorId },
+        `/products/${encodeURIComponent(editId)}${variantPath}`, body, { floorId: selectedFloorId },
       );
       if (controller.signal.aborted || pendingSave.current !== pending) return;
-      if (embeddedVariantSku && updated.sku !== embeddedVariantSku) throw new Error("Could not confirm the selected variant was saved");
-      const accepted = editableProduct(embeddedVariantSku ? { ...updated, id: productId } : updated);
+      if (variantSku && updated.sku !== variantSku) throw new Error("Could not confirm the selected variant was saved");
+      const accepted = editableProduct(variantSku ? { ...updated, id: editId } : updated);
       if ("price_unit" in body && accepted.price_unit !== body.price_unit) throw new Error("Could not confirm the pricing unit was saved");
       setOriginal(accepted);
       setForm(current => {
@@ -218,7 +257,13 @@ export function ProductEditor({
         }
         return reconciled;
       });
-      onSaved?.(updated.price_status === "known" ? { ...updated, price_unknown: false } : updated);
+      if (!target) onSaved?.(updated.price_status === "known" ? { ...updated, price_unknown: false } : updated);
+      if (isTile) {
+        setVariantOptions(options => options.map(option => option.sku === before.sku ? {
+          ...option, sku: accepted.sku, size: accepted.size, finish: accepted.finish, variant_label: accepted.variant_label,
+        } : option));
+        notifyVariantChange();
+      }
       toast.success("Product updated everywhere it's shown");
     } catch (e: any) {
       if (controller.signal.aborted || pendingSave.current !== pending) return;
@@ -239,7 +284,7 @@ export function ProductEditor({
   const brandName = brands.find((b) => b.id === form?.brand_id)?.name || "Select brand";
   const categoryName = categories.find((c) => c.id === form?.category_id)?.name || "Select category";
   const addDiagramPhoto = async (kind: "dimension" | "seat_cover") => {
-    if (!productId || !form || pendingSave.current) return;
+    if (!editId || !form || pendingSave.current) return;
     const controller = lifecycle.current;
     // Image-only selection uses the system picker without broad library access.
     const result = await ImagePicker.launchImageLibraryAsync({ mediaTypes: ["images"], quality: 1, allowsEditing: false });
@@ -250,7 +295,7 @@ export function ProductEditor({
       const formData = new FormData();
       await appendImageUpload(formData, asset);
       if (controller?.signal.aborted) return;
-      const updated = await api.upload<Record<string, any>>(`/products/${productId}/diagram-media?kind=${kind}`, formData, { signal: controller?.signal });
+      const updated = await api.upload<Record<string, any>>(`/products/${editId}/diagram-media?kind=${kind}`, formData, { signal: controller?.signal });
       if (controller?.signal.aborted) return;
       const fields = {
         dimension_image_urls: updated.dimension_image_urls || [],
@@ -258,7 +303,8 @@ export function ProductEditor({
       };
       setForm((current) => current ? { ...current, ...fields } : current);
       setOriginal((current) => current ? { ...current, ...fields } : current);
-      onSaved?.(updated);
+      if (!target) onSaved?.(updated);
+      if (isTile) notifyVariantChange();
       toast.success(kind === "dimension" ? "Dimension photo added" : "Seat-cover photo added");
     } catch (error: any) {
       if (!controller?.signal.aborted && error?.name !== "AbortError") toast.error(error?.message || "Couldn't upload photo");
@@ -269,13 +315,13 @@ export function ProductEditor({
     <>
     <Sheet
       visible={visible}
-      onClose={() => { if (!productDeletion.deleting) onClose(); }}
-      title={embeddedVariantSku ? "Edit product variant" : "Edit product"}
+      onClose={() => { if (!productDeletion.deleting && !creatingVariant) onClose(); }}
+      title={variantSku || target ? "Edit product variant" : "Edit product"}
       subtitle={form?.name}
       variant="drawer"
       width={640}
       testID="product-editor"
-      footer={tab !== "Media" ? (
+      footer={tab === "General" || tab === "Pricing" ? (
         <>
           <Button label="Cancel" variant="secondary" disabled={productDeletion.deleting} onPress={onClose} size="md" testID="product-editor-cancel" />
           <View style={{ flex: 1 }} />
@@ -287,9 +333,10 @@ export function ProductEditor({
       ) : undefined}
     >
       <View style={styles.tabs} accessibilityRole="tablist">
-        {(embeddedVariantSku ? ["Pricing"] as const : TABS).map((t) => (
+        {(isTile ? variantSku || !canUpload ? ["General", "Pricing", "Variants"] as const
+          : [...TABS, "Variants"] as const : TABS).map((t) => (
           <Pressable
-            key={t} onPress={() => setTab(t)}
+            key={t} onPress={() => setTab(t)} disabled={creatingVariant}
             style={[styles.tab, tab === t && styles.tabActive]}
             accessibilityRole="tab"
             accessibilityLabel={`${t} tab`}
@@ -307,9 +354,36 @@ export function ProductEditor({
         </View>
       ) : !form ? (
         <Text style={[type.body, { padding: spacing.lg }]}>Could not load this product.</Text>
-      ) : tab === "Media" ? (
+      ) : tab === "Variants" && isTile ? (
+        <ScrollView contentContainerStyle={{ padding: spacing.lg, gap: spacing.md }} keyboardShouldPersistTaps="handled">
+          {addingVariant && productId && selectedFloorId && lifecycle.current ? (
+            <TileVariantForm productId={productId} floorId={selectedFloorId} lifecycle={lifecycle.current.signal}
+              onCancel={() => setAddingVariant(false)} onBusy={setCreatingVariant}
+              onCreated={id => {
+                setAddingVariant(false);
+                setSelection({ scope, id, tab: canUpload ? "Media" : "General" });
+                notifyVariantChange();
+                toast.success("Variant added");
+              }} />
+          ) : (
+            <>
+              {hasChanges ? <Text style={type.caption}>Save your changes before switching variants.</Text> : null}
+              {variantOptions.map(option => {
+                const label = [option.size, option.finish || option.variant_label, option.sku].filter(Boolean).join(" · ");
+                const selected = option.sku === original?.sku;
+                return <Button key={option.sku} label={label} variant={selected ? "primary" : "secondary"}
+                  disabled={selected || hasChanges || saving}
+                  onPress={() => setSelection({ scope, id: option.id || editId!, sku: option.id ? undefined : option.sku, tab: "General" })}
+                  testID={`edit-tile-variant-${option.sku}`} />;
+              })}
+              {canAddVariant ? <Button label="Add variant" icon="plus" onPress={() => setAddingVariant(true)}
+                disabled={hasChanges || saving} testID="tile-variant-add" /> : null}
+            </>
+          )}
+        </ScrollView>
+      ) : tab === "Media" && !variantSku && canUpload ? (
         <ScrollView contentContainerStyle={{ gap: spacing.lg, paddingBottom: spacing.xl }}>
-            <View style={{ padding: spacing.lg, gap: spacing.md }} testID="diagram-media-editor">
+            {!isTile || hasStandardMedia ? <View style={{ padding: spacing.lg, gap: spacing.md }} testID="diagram-media-editor">
               <Text style={type.label}>Specification photos · {form.sku}</Text>
               <Text style={type.caption}>Upload a custom dimension diagram for this product code. Diagrams appear beside product images when included in a quotation PDF.</Text>
               {([
@@ -336,17 +410,25 @@ export function ProductEditor({
                 </View>
               ))}
               {hasChanges ? <Button label="Save photo removals" onPress={save} loading={saving} testID="diagram-save-media" /> : null}
-            </View>
-          <ProductImageManagerBody productId={form.id} onChanged={() => {
+            </View> : null}
+          <ProductImageManagerBody productId={form.id} allowManage={!isTile || hasStandardMedia} onChanged={() => {
             const controller = lifecycle.current;
-            void api.get<Record<string, unknown>>(`/products/${form.id}`, { signal: controller?.signal }).then(updated => {
-              if (!controller?.signal.aborted) onSaved?.(updated);
+            void api.get<Record<string, unknown>>(`/products/${form.id}`, { signal: controller?.signal, floorId: selectedFloorId }).then(updated => {
+              if (controller?.signal.aborted) return;
+              if (!target) onSaved?.(updated);
+              if (isTile) notifyVariantChange();
             }).catch(error => { if (!controller?.signal.aborted) toast.error(error?.message || "Could not refresh product images"); });
           }} />
         </ScrollView>
       ) : (
         <ScrollView contentContainerStyle={{ padding: spacing.lg, gap: spacing.md }} keyboardShouldPersistTaps="handled">
           {tab === "General" ? (
+            variantSku ? (
+              <>
+                <TextField label="Size" value={form.size} onChangeText={v => set("size", v)} testID="edit-size" />
+                <TextField label="Finish" value={form.finish} onChangeText={v => set("finish", v)} testID="edit-finish" />
+              </>
+            ) : (
             <>
               <TextField label="Product name" value={form.name} onChangeText={(v) => set("name", v)} testID="edit-name" />
               <TextField label="SKU" value={form.sku} onChangeText={(v) => set("sku", v)} testID="edit-sku" autoCapitalize="characters" />
@@ -387,14 +469,15 @@ export function ProductEditor({
                 <TextField label="Unit price (optional)" value={form.concealed_price ? String(form.concealed_price) : ""} keyboardType="decimal-pad" onChangeText={(v) => set("concealed_price", Number(v.replace(/[^0-9.]/g, "")) || 0)} testID="edit-concealed-price" />
               </View>
             </>
+            )
           ) : (
             <>
               {isTile ? <TilePricingUnitField value={form.price_unit} onChange={unit => set("price_unit", unit)}
                 testID="edit-pricing-unit" disabled={saving || productDeletion.deleting} /> : null}
-              {!embeddedVariantSku ? <TextField
+              <TextField
                 label="MRP (₹)" value={String(form.mrp)} keyboardType="decimal-pad" testID="edit-mrp"
                 onChangeText={(v) => set("mrp", Number(v.replace(/[^0-9.]/g, "")) || 0)}
-              /> : null}
+              />
               <TextField
                 label={isTile ? "Selling rate (₹)" : "Offer price (₹)"}
                 helper={form.needsPricing ? "Confirm the supplier rate and unit before quoting."
@@ -403,6 +486,7 @@ export function ProductEditor({
                 keyboardType="decimal-pad" testID="edit-price"
                 onChangeText={(v) => set("price", isTile ? v : Number(v.replace(/[^0-9.]/g, "")) || 0)}
               />
+              {isTile ? <TilePackagingFields value={form.tile_packaging} onChange={packaging => set("tile_packaging", packaging)} /> : null}
               <View style={styles.currencyRow}>
                 <Text style={type.label}>Currency</Text>
                 <Text style={type.body}>₹ INR (fixed — Forge is single-currency)</Text>
@@ -414,7 +498,7 @@ export function ProductEditor({
               </Text>
             </>
           )}
-          {onDelete && original ? <View style={{ alignItems: "flex-start", marginTop: spacing.lg }}>
+          {onDelete && original && !target ? <View style={{ alignItems: "flex-start", marginTop: spacing.lg }}>
             <Button label={deleteSelectedVariant ? "Delete Variant" : "Delete Product"} variant="danger" icon="trash-2"
               disabled={saving || !!uploadingKind || !!deleteBlocked || productDeletion.deleting}
               onPress={() => productDeletion.prompt(undefined, includesEmbeddedVariants ? "Delete this product and its embedded variants?"

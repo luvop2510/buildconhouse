@@ -8,9 +8,13 @@ rows, so a fifth copy must not appear.
 """
 from __future__ import annotations
 
+from io import BytesIO
 from pathlib import Path
 
+from pypdf import PdfReader
+
 from models import QuotationLineItem, RoomDiscountCfg
+from pdf_generator import build_quotation_pdf
 from routes.quotation_routes import _breakdown_lines, _enriched_items_for_pdf
 from services.pricing import recalc_quotation_totals
 
@@ -53,6 +57,41 @@ def test_pdf_enricher_reports_the_same_effective_pct():
     assert [i["discount_pct"] for i in items] == [25.0, 25.0]
     # every other field survives untouched
     assert [i["sku"] for i in items] == ["S1", "S2"]
+
+
+def test_sanitary_pdf_prints_one_reconciled_total_at_the_end_of_each_bathroom():
+    master = [
+        {"id": f"m-{i}", "product_id": f"product-{i}", "sku": f"MB-{i:02}", "name": "Basin mixer",
+         "room": "Master Bath", "qty": 2, "unit_price": 1234.50}
+        for i in range(1, 22)
+    ]
+    items = master + [
+        {"id": "guest", "product_id": "guest", "sku": "GT-01", "name": "Guest basin",
+         "room": "Guest Bath", "qty": 1, "unit_price": 101.01},
+        {"id": "powder", "product_id": "powder", "sku": "PW-01", "name": "Powder basin",
+         "room": "Powder Room", "qty": 1, "unit_price": 101.01},
+    ]
+    totals = recalc_quotation_totals([QuotationLineItem(**line) for line in items], 12.5,
+                                     room_discounts={"Master Bath": RoomDiscountCfg(type="amount", value=101.23)})
+    quotation = {**totals, "floor_id": "first-floor", "items": items, "project_discount_pct": 12.5,
+                 "room_discounts": {"Master Bath": {"type": "amount", "value": 101.23}}}
+    pdf = build_quotation_pdf({**quotation, "items": _enriched_items_for_pdf(quotation)}, {"name": "Test"})
+    pages = [" ".join(page.extract_text().split()) for page in PdfReader(BytesIO(pdf)).pages]
+    assert len(pages) == 6
+    cover, first, second, last, guest, powder = pages
+    assert "PRICE SUMMARY" in cover
+    assert all("PRODUCT IMAGE" in page and "OFFER TOTAL (Rs.)" in page for page in pages[1:])
+    for page, continued, start, end in [(first, False, 1, 10), (second, True, 11, 20), (last, True, 21, 21)]:
+        assert "AREA 1: Master Bath" in page
+        assert ("(continued)" in page) is continued
+        for i in range(start, end + 1):
+            assert f"{i} Image unavailable MB-{i:02}" in page
+    assert all("MASTER BATH TOTAL" not in page and "51,747.77" not in page for page in (first, second))
+    for page, room, amount in [(last, "Master Bath", "51,747.77"), (guest, "Guest Bath", "88.39"), (powder, "Powder Room", "88.38")]:
+        assert room in cover and amount in cover
+        assert page.count(f"{room.upper()} TOTAL ₹ {amount}") == 1
+    assert totals["grand_total"] == 51924.54
+    assert "SPECIAL OFFER TOTAL ₹ 51,924.54" in cover
 
 
 def test_precedence_product_over_room_over_category_over_project():

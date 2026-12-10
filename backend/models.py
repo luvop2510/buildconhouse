@@ -564,6 +564,13 @@ class Product(TimestampedModel):
 TilePriceUnit = Literal["piece", "box", "sqft"]
 
 
+class TilePackaging(BaseModel):
+    model_config = ConfigDict(allow_inf_nan=False, extra="forbid")
+
+    pcs_per_box: Optional[int] = Field(default=None, gt=0, le=99999999)
+    sqft_per_box: Optional[float] = Field(default=None, gt=0)
+
+
 class ProductCreate(BaseModel):
     model_config = ConfigDict(allow_inf_nan=False)
 
@@ -630,6 +637,7 @@ class ProductPatch(BaseModel):
     mrp: Optional[float] = Field(default=None, ge=0)
     price: Optional[float] = Field(default=None, ge=0)
     price_unit: Optional[TilePriceUnit] = None
+    tile_packaging: Optional[TilePackaging] = None
     specs: Optional[dict] = None
     must_buy_concealed: Optional[bool] = None
     concealed_sku: Optional[str] = None

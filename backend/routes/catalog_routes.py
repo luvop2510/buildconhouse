@@ -17,7 +17,8 @@ from db import db, strip_ids
 from pymongo.read_concern import ReadConcern
 from pymongo.write_concern import WriteConcern
 from catalog_policy import MANUAL_CATALOG_SOURCE, removed_brand_document
-from models import Brand, BrandCreate, Category, CategoryCreate, ConcealedPart, Product, ProductCreate, ProductPatch, ProductVariant, SizeVariantResolution, TilePriceUnit, UserPublic
+from catalog_pipeline.self_service_files import new_product_issues
+from models import Brand, BrandCreate, Category, CategoryCreate, ConcealedPart, Product, ProductCreate, ProductPatch, ProductVariant, SizeVariantResolution, TilePackaging, TilePriceUnit, UserPublic
 from services import catalog_service, media_service
 from services import catalog_product_order as product_order
 from services.activity_log import log_event
@@ -890,10 +891,81 @@ async def update_product(
 
 
 class TileVariantPricing(BaseModel):
-    model_config = {"allow_inf_nan": False}
+    model_config = {"allow_inf_nan": False, "str_strip_whitespace": True}
     price_unit: Optional[TilePriceUnit] = None
+    price: Optional[float] = Field(default=None, ge=0)
+    mrp: Optional[float] = Field(default=None, ge=0)
+    size: Optional[str] = Field(default=None, max_length=120)
+    finish: Optional[str] = Field(default=None, max_length=120)
+    tile_packaging: Optional[TilePackaging] = None
+
+
+class NewTileVariant(BaseModel):
+    model_config = {"allow_inf_nan": False, "str_strip_whitespace": True, "extra": "forbid"}
+
+    sku: str = Field(default="", max_length=200)
+    size: str = Field(min_length=1, max_length=120)
+    finish: str = Field(min_length=1, max_length=120)
     price: float = Field(ge=0)
     mrp: Optional[float] = Field(default=None, ge=0)
+    price_unit: TilePriceUnit
+    tile_packaging: TilePackaging = Field(default_factory=TilePackaging)
+    request_id: str = Field(min_length=8, max_length=128, pattern=r"^[A-Za-z0-9_-]+$")
+
+
+@router.post("/products/{product_id}/variants", response_model=Product, status_code=201)
+async def create_tile_variant(product_id: str, body: NewTileVariant, user: UserPublic = Depends(get_current_user)):
+    floor_id = floor_for_write(user)
+    if floor_id != "ground-floor":
+        raise HTTPException(403, "Tile variants are available on the Ground Floor")
+    await require_capabilities(db, user.id, floor_id, "catalogue_products_add", "catalogue_products_edit")
+    variant_id = uuid5(NAMESPACE_URL, f"forge-tile-variant:{user.id}:{product_id}:{body.request_id}")
+    request_hash = hashlib.sha256(body.model_dump_json().encode()).hexdigest()
+    sku = body.sku or f"VAR-{variant_id.hex.upper()}"
+    specs = {"price_unit": body.price_unit, **body.tile_packaging.model_dump(exclude_none=True)}
+    async def add(session):
+        parent_scope = {"id": product_id, "floor_id": floor_id, "active": True, "catalog_deleted_at": None}
+        source = await db.products.find_one(parent_scope, {"_id": 0}, session=session)
+        if not source:
+            raise HTTPException(404, "Product not found")
+        prior = await db.products.find_one({"id": str(variant_id), "floor_id": floor_id}, {"_id": 0}, session=session)
+        if prior:
+            if prior.get("custom_variant_request_hash") != request_hash or prior.get("catalog_deleted_at"):
+                raise HTTPException(409, "This addition has changed. Start a new variant.")
+            return prior
+        brand_id = source["brand_id"]
+        category_id = source["category_id"]
+        await _require_product_relations_on_floor(brand_id, category_id, floor_id)
+        if await db.products.find_one({"floor_id": floor_id, "brand_id": brand_id,
+                                      "$or": [{"sku": sku}, {"variants.sku": sku}, {"catalog_archived_variants.sku": sku}]},
+                                      {"_id": 1}, session=session):
+            raise HTTPException(409, "SKU already exists")
+        family_key = source.get("family_key") or f"tile-variants:{product_id}"
+        family_price_kind = catalog_service.tile_family_price_kind(source)
+        fields = {key: source[key] for key in ("name", "subcategory", "series", "collection") if key in source}
+        fields.update(family_key=family_key, family_name=source.get("family_name") or source["name"],
+                      size=body.size, finish=body.finish, price=body.price,
+                      mrp=body.price if body.mrp is None else body.mrp, specs=specs)
+        issues = new_product_issues({**fields, "category": category_id}, floor_id)
+        if issues:
+            raise HTTPException(422, " ".join(issues))
+        variant = new_product(floor_id, brand_id, category_id, sku, fields, product_id=str(variant_id))
+        variant["tile_family_price_kind"] = family_price_kind
+        variant["custom_variant_request_hash"] = request_hash
+        await db.products.update_one(parent_scope, {"$set": {
+            "family_key": family_key, "tile_family_price_kind": family_price_kind,
+            "updated_at": datetime.now(timezone.utc).isoformat(), "catalog_updated_by": user.id,
+        }, "$inc": {"catalog_version": 1}}, session=session)
+        await db.products.insert_one({**variant, "_id": str(variant_id)}, session=session)
+        return variant
+
+    try:
+        async with await db.client.start_session() as session:
+            variant = await session.with_transaction(add, read_concern=ReadConcern("snapshot"), write_concern=WriteConcern("majority"))
+    except DuplicateKeyError:
+        raise HTTPException(409, "SKU already exists") from None
+    await catalog_service.refresh_after_product_creation()
+    return Product(**variant)
 
 
 @router.patch("/products/{product_id}/variants", response_model=ProductVariant)
@@ -909,16 +981,22 @@ async def update_tile_variant_pricing(product_id: str, body: TileVariantPricing,
     matches = [variant for variant in parent.get("variants", []) if isinstance(variant, dict) and variant.get("sku") == sku]
     if len(matches) != 1:
         raise HTTPException(409 if matches else 404, "Product variant is ambiguous" if matches else "Product variant not found")
-    changes = body.model_dump(exclude_none=True)
+    changes = body.model_dump(exclude_unset=True, exclude_none=True)
     separate = await db.products.find_one({"floor_id": floor_id, "brand_id": parent.get("brand_id"), "sku": sku,
                                            "active": True, "catalog_deleted_at": None}, {"_id": 0})
     if separate:
         updated = await _apply_product_updates(separate["id"], ProductPatch(**changes), user, separate)
         return ProductVariant(**updated.model_dump())
     variant = matches[0]
-    if unit := changes.pop("price_unit", None):
-        changes["specs"] = {**(variant.get("specs") or {}), "price_unit": unit}
+    packaging = body.tile_packaging
+    changes.pop("tile_packaging", None)
+    _keep_tile_finish_label(variant, changes)
+    new_specs, _ = _tile_product_specs(variant, changes.pop("price_unit", None), packaging, changes, floor_id)
+    if new_specs is not None:
+        changes["specs"] = new_specs
     result = ProductVariant(**{**variant, **changes})
+    if not changes:
+        return result
     write = await db.products.update_one({"id": product_id, "floor_id": floor_id, "catalog_deleted_at": None, "variants.sku": sku}, {
         "$set": {**{f"variants.$.{key}": value for key, value in changes.items()},
                   "updated_at": datetime.now(timezone.utc).isoformat(), "catalog_updated_by": user.id},
@@ -930,9 +1008,49 @@ async def update_tile_variant_pricing(product_id: str, body: TileVariantPricing,
     return result
 
 
+_TILE_PACKAGING_ALIASES = {
+    "pcs_per_box": ("pcs_box", "box_pieces", "pcs"),
+    "sqft_per_box": ("box_sqft",),
+}
+
+
+def _keep_tile_finish_label(existing: dict, updates: dict) -> None:
+    if ("finish" in updates and "variant_label" not in updates
+            and existing.get("finish") and existing.get("variant_label") == existing["finish"]):
+        updates["variant_label"] = updates["finish"] or None
+
+
+def _tile_product_specs(existing: dict, price_unit: Optional[TilePriceUnit], packaging: Optional[TilePackaging],
+                        updates: dict, floor_id: str) -> tuple[Optional[dict], list[str]]:
+    if price_unit is not None:
+        _require_tile_rate_review(floor_id, updates)
+    if packaging is not None and floor_id != "ground-floor":
+        raise HTTPException(422, "Tile packaging is available on the Ground Floor")
+    if price_unit is None and packaging is None:
+        return None, []
+    specs = {**(existing.get("specs") or {}), **(updates.get("specs") or {})}
+    if price_unit is not None or not specs.get("price_unit"):
+        specs["price_unit"] = price_unit or catalog_service._tile_price_kind({**existing, "floor_id": floor_id})
+    removed = []
+    if packaging is not None:
+        for field, value in packaging.model_dump(exclude_unset=True).items():
+            for alias in _TILE_PACKAGING_ALIASES[field]:
+                specs.pop(alias, None)
+                removed.append(alias)
+            if value is None:
+                specs.pop(field, None)
+                removed.append(field)
+            else:
+                specs[field] = value
+        if specs.get("price_unit") == "box" and not any(specs.get(field) for field in ("pcs_per_box", *_TILE_PACKAGING_ALIASES["pcs_per_box"])):
+            raise HTTPException(422, "Enter pieces per box for a per-box rate")
+    return specs, removed
+
+
 async def _apply_product_updates(product_id: str, body: ProductPatch, user: UserPublic, existing: dict):
     updates = body.model_dump(exclude_unset=True)
     price_unit = updates.pop("price_unit", None)
+    updates.pop("tile_packaging", None)
     existing_specs = existing.get("specs") or {}
     verify_price = (
         existing.get("floor_id") == "ground-floor"
@@ -942,9 +1060,17 @@ async def _apply_product_updates(product_id: str, body: ProductPatch, user: User
     )
     if verify_price and (price_unit is None or not updates.get("price")):
         raise HTTPException(422, "Enter the verified selling rate and its pricing unit together")
-    if price_unit is not None:
-        _require_tile_rate_review(existing.get("floor_id"), updates)
-        updates["specs"] = {**existing_specs, **(updates.get("specs") or {}), "price_unit": price_unit}
+    new_specs, removed_specs = _tile_product_specs(existing, price_unit, body.tile_packaging, updates, existing.get("floor_id"))
+    if new_specs is not None:
+        updates["specs"] = new_specs
+    if price_unit is not None and existing.get("family_key"):
+        updates["tile_family_price_kind"] = catalog_service.tile_family_price_kind(existing)
+    if existing.get("floor_id") == "ground-floor":
+        _keep_tile_finish_label(existing, updates)
+        if existing.get("catalog_entries") and "price" in updates:
+            updates["catalog_offer_override"] = True
+        if existing.get("catalog_entries") and "mrp" in updates:
+            updates["catalog_mrp_only_override"] = True
     if verify_price:
         updates["price_status"] = "known"
         updates["specs"]["needs_pricing"] = False
@@ -1035,12 +1161,17 @@ async def _apply_product_updates(product_id: str, body: ProductPatch, user: User
     if any(key in updates and updates[key] != existing.get(key) for key in ("price", "mrp")):
         updates["catalog_price_updated_at"] = updates["updated_at"]
     stored_updates = updates
-    if price_unit is not None and "specs" not in body.model_fields_set and isinstance(existing.get("specs"), dict):
+    unset_specs = {}
+    if new_specs is not None and "specs" not in body.model_fields_set and isinstance(existing.get("specs"), dict):
         stored_updates = {key: value for key, value in updates.items() if key != "specs"}
-        stored_updates["specs.price_unit"] = price_unit
+        stored_updates.update({f"specs.{key}": value for key, value in new_specs.items()
+                               if key not in existing_specs or existing_specs[key] != value})
+        unset_specs = {f"specs.{key}": "" for key in removed_specs if key not in new_specs}
         if verify_price:
             stored_updates["specs.needs_pricing"] = False
-    await db.products.update_one(floor_query(user, {"id": product_id}), {"$set": stored_updates})
+    await db.products.update_one(floor_query(user, {"id": product_id}), {
+        "$set": stored_updates, **({"$unset": unset_specs} if unset_specs else {}),
+    })
 
     catalog_service.patch_product_in_snapshot(product_id, updates)
 

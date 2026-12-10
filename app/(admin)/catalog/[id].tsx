@@ -27,6 +27,7 @@ import { SafeAreaView, useSafeAreaInsets } from "react-native-safe-area-context"
 
 import { ProductImage } from "@/src/components/ProductImage";
 import { productImageList } from "@/src/components/quotation/helpers/media";
+import type { ProductVariant } from "@/src/components/quotation/helpers/types";
 import { Button, Card, IconButton, PriceTag } from "@/src/components/ui";
 import { SupplierSourceDetails } from "@/src/components/catalog/SupplierSourceDetails";
 import type { CatalogEntry } from "@/src/services/catalogService";
@@ -57,7 +58,7 @@ type Product = {
   finish_code?: string | null; colour?: string | null;
   image_quality?: string | null;
   compatible_ids?: string[];
-  variants?: { sku: string; id?: string | null }[];
+  variants?: ProductVariant[];
   must_buy_concealed?: boolean;
   concealed_sku?: string | null;
   concealed_skus?: string[];
@@ -340,11 +341,17 @@ function ProductDetailWorkspace({ floorId }: { floorId: string }) {
       ]);
       if (requestId !== loadRequestRef.current) return;
       const siblingIds = new Set([prod.id]);
-      setSiblings(siblingsResult.status === "fulfilled" ? siblingsResult.value.items.filter((x) => {
+      const tileVariants = prod.floor_id === TILES_FLOOR_ID ? (prod.variants || []).flatMap(variant => variant.id && variant.id !== prod.id ? [{
+        ...prod, ...variant, id: variant.id, name: variant.name || prod.name, stock: variant.stock ?? 0,
+        listing_id: variant.listing_id, specs: variant.specs ?? {},
+        hero_image_url: variant.image ?? null, images: [variant.image, ...(variant.image_candidates || [])].filter((url): url is string => !!url), gallery: [],
+      }] : []) : [];
+      const siblings = [...tileVariants, ...(siblingsResult.status === "fulfilled" ? siblingsResult.value.items : [])];
+      setSiblings(siblings.filter((x) => {
         if (siblingIds.has(x.id)) return false;
         siblingIds.add(x.id);
         return true;
-      }) : []);
+      }));
       setAlternates(alternatesResult.status === "fulfilled" ? alternatesResult.value.items || [] : []);
       if (brandsResult.status === "fulfilled") {
         const brand = brandsResult.value.find((x) => x.id === prod.brand_id);
@@ -601,13 +608,15 @@ function ProductDetailWorkspace({ floorId }: { floorId: string }) {
       {siblings.length > 0 ? (
         <View style={{ gap: spacing.sm }}>
           <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "baseline" }}>
-            <Text style={type.overline}>Finish</Text>
+            <Text style={type.overline}>{isTile ? "Size & finish" : "Finish"}</Text>
             <Text style={type.caption}>{siblings.length + 1} variants</Text>
           </View>
           <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
-            <VariantSwatch product={p} active />
+            <VariantSwatch product={p} active showSize={isTile}
+              showSku={isTile && siblings.some(s => sameTileCombination(p, s))} />
             {siblings.map((s) => (
-              <VariantSwatch key={s.id} product={s} onPress={() => selectVariant(s)} />
+              <VariantSwatch key={s.id} product={s} showSize={isTile} onPress={() => selectVariant(s)}
+                showSku={isTile && (sameTileCombination(s, p) || siblings.some(other => other.id !== s.id && sameTileCombination(s, other)))} />
             ))}
           </View>
         </View>
@@ -932,6 +941,7 @@ function ProductDetailWorkspace({ floorId }: { floorId: string }) {
           initialTab={editorTab}
           onClose={() => setShowImageManager(false)}
           onSaved={(updated) => { setP((cur) => (cur?.id === updated.id ? ({ ...cur, ...updated } as Product) : cur)); }}
+          onVariantsChanged={isTile ? () => void loadProduct(p.id) : undefined}
           onDelete={isTile && canDeleteProduct ? () => deleteProduct(p.id) : undefined}
           deletesVariant={siblings.some(sibling => sibling.id !== p.id)}
           deleteError={deleteError}
@@ -941,9 +951,16 @@ function ProductDetailWorkspace({ floorId }: { floorId: string }) {
   );
 }
 
-function VariantSwatch({ product, active, onPress }: { product: Product; active?: boolean; onPress?: () => void }) {
-  const label = product.variant_label || product.colour || product.finish || "Variant";
-  const c = swatchColor(label);
+function sameTileCombination(a: Product, b: Product) {
+  return a.finish === b.finish && (a.size || a.dimensions) === (b.size || b.dimensions);
+}
+
+function VariantSwatch({ product, active, showSize, showSku, onPress }: { product: Product; active?: boolean; showSize?: boolean; showSku?: boolean; onPress?: () => void }) {
+  const preferredLabel = product.variant_label || product.colour || product.finish;
+  const finish = showSize ? product.finish || preferredLabel : preferredLabel;
+  const size = product.size || product.dimensions;
+  const label = [finish, showSize && size !== finish ? size : null, showSku ? product.sku : null].filter(Boolean).join(" · ") || "Variant";
+  const c = swatchColor(finish);
   return (
     <Pressable
       onPress={onPress}

@@ -54,8 +54,11 @@ def test_cover_is_clean_and_every_detail_page_contains_printable_watermark(docum
         image = page["/Resources"]["/XObject"][refs[0]].get_object()
         assert "/Mask" not in image
         # A printer sees actual nonwhite ink, even without alpha support.
-        assert min(image.get_data()) < 225
-        assert min(image.get_data()) > 180
+        darkest_pixel = min(image.get_data())
+        if quotation["floor_id"] == "first-floor":
+            assert 230 < darkest_pixel < 243
+        else:
+            assert 180 < darkest_pixel < 225
         operations = ContentStream(page.get_contents(), reader).operations
         assert sum(op == b"Do" and operands[0] == refs[0] for operands, op in operations) == 1
         assert not any(op == b"gs" for _, op in operations)
@@ -101,7 +104,8 @@ def test_diagonal_ink_remains_visible_in_rendered_summary_and_continuations(docu
     for marked, plain in zip(rendered[True][1:], rendered[False][1:]):
         with Image.open(marked) as actual, Image.open(plain) as baseline:
             diff = ImageChops.difference(actual, baseline)
-            visible = diff.point(lambda level: 255 if level > 12 else 0)
+            threshold = 6 if quotation["floor_id"] == "first-floor" else 12
+            visible = diff.point(lambda level: 255 if level > threshold else 0)
             bounds = visible.getbbox()
             assert bounds is not None
             left, top, right, bottom = bounds

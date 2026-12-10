@@ -1763,6 +1763,11 @@ def _enriched_items_for_pdf(doc: dict) -> list[dict]:
         {k: RoomDiscountCfg(**v) for k, v in (doc.get("room_discounts") or {}).items()},
     )
     items = [{**raw, "discount_pct": round(row["pct"], 2)} for raw, row in zip(raws, rows, strict=True)]
+    if doc.get("floor_id") == "first-floor" and (doc.get("doc_type") or "standard") == "standard":
+        # The commercial summary sums unrounded discounts, including flat-room
+        # allocations. Carry those amounts through PDF rendering as well.
+        for item, row in zip(items, rows, strict=True):
+            item.update(discount_pct=row["pct"], _pdf_discount_amount=row["disc"])
     if doc.get("doc_type") != "tiles_quotation":
         for item in items:
             if item.get("offer_rate") is None:
