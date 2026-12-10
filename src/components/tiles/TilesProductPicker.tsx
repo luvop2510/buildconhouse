@@ -255,7 +255,8 @@ function TileCatalogCard({
   const name = tileProductName(product.name, selectedSize);
   const variants = (product.variants || []).filter((variant): variant is ProductVariant & { id: string } =>
     Boolean(variant.id && variant.id !== product.id));
-  const alternateFinishes = variants.filter(variant => variant.finish && variant.finish !== product.finish);
+  const variantSize = (variant: ProductVariant) => variant.size || variant.dimensions;
+  const alternateFinishes = variants.filter(variant => variant.finish && (variant.finish !== product.finish || variantSize(variant) === selectedSize));
   const hasDifferentPackaging = (variant: ProductVariant) => Boolean(
     variant.variant_label && product.variant_label && variant.variant_label !== product.variant_label
     && (variant.specs?.pcs_per_box !== product.specs?.pcs_per_box
@@ -324,7 +325,9 @@ function TileCatalogCard({
       {alternateFinishes.length ? (
         <View style={[styles.sizeChoices, styles.finishChoices]}>
           {alternateFinishes.map(variant => {
-            const label = [variant.finish, variant.size || variant.dimensions].filter(Boolean).join(" · ");
+            const isDuplicate = (product.finish === variant.finish && selectedSize === variantSize(variant))
+              || alternateFinishes.some(other => other.id !== variant.id && other.finish === variant.finish && variantSize(other) === variantSize(variant));
+            const label = [variant.finish, variantSize(variant), isDuplicate ? variant.sku : null].filter(Boolean).join(" · ");
             return (
               <Pressable key={variant.id} accessibilityRole="button" accessibilityLabel={`Add ${name} · ${label}`}
                 testID={`tiles-picker-finish-${variant.id}`} style={[styles.sizeChoice, styles.finishChoice]}

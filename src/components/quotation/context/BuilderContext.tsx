@@ -1166,7 +1166,8 @@ export function BuilderProvider({ onFinalize, onStartNew, onReturnToQuotations, 
   const patchProduct = useCallback((id: string, updates: Record<string, unknown>) => {
     const patch = (product: Product): Product => ({
       ...(product.id === id ? { ...product, ...updates } : product),
-      variants: product.variants?.map((variant) => variant.id === id ? { ...variant, ...updates } : variant),
+      variants: product.id === id && Array.isArray(updates.variants) ? updates.variants
+        : product.variants?.map((variant) => variant.id === id ? { ...variant, ...updates } : variant),
     } as Product);
     setProductModal((cur) => cur ? patch(cur) : cur);
     setProducts((cur) => cur.map(patch));

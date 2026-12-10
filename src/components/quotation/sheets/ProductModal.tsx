@@ -799,6 +799,12 @@ export function ProductModal() {
       initialTab={editorTab}
       onClose={() => setEditorOpen(false)}
       embeddedVariantSku={isTile ? embeddedVariant?.sku : undefined}
+      onVariantsChanged={isTile ? () => {
+        b.retryProducts();
+        void api.get<Product>(`/products/${product.id}`, { floorId: activeFloorId })
+          .then(updated => b.patchProduct(product.id, updated))
+          .catch(() => {});
+      } : undefined}
       onDelete={isTile && mayDeleteProduct ? deleteProduct : undefined}
       deletesVariant={selectableVariants.length > 1}
       deleteBlocked={variantNameBusy}

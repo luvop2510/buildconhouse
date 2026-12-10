@@ -44,6 +44,24 @@ def test_legacy_sqft_rows_are_distinct_from_piece_families_and_hydrate_with_unit
     assert "price_unit" not in sqft["specs"]
 
 
+def test_managed_tile_variant_keeps_its_family_and_uses_its_own_rate_basis():
+    tile = {**_product("original", {"price_unit": "sqft"}), "finish": "Matt"}
+    variant = {
+        **_product("new", {"price_unit": "box", "pcs_per_box": 2, "sqft_per_box": 10}),
+        "tile_family_price_kind": "sqft", "size": "1200x1200", "finish": "Polished", "price": 900,
+    }
+    unrelated_rate = _product("legacy-box", {"price_unit": "box"})
+    snapshot = catalog._build_snapshot([tile, variant, unrelated_rate], [], [], [], [])
+
+    assert catalog._family_card_key(tile) == catalog._family_card_key(variant)
+    assert catalog._family_card_key(tile) != catalog._family_card_key(unrelated_rate)
+    result = catalog.hydrate_product(tile, snapshot)
+    assert result["available_sizes"] == ["600x1200", "1200x1200"]
+    assert result["variants"][0]["id"] == "new"
+    assert result["variants"][0]["specs"] == {"price_unit": "box", "pcs_per_box": 2, "sqft_per_box": 10}
+    assert result["variants"][0]["price"] == 900
+
+
 @pytest.mark.parametrize("explicit", [{"price_unit": "per piece"}, {"rate_unit": "pcs"}, {"price_unit": "box"}])
 def test_explicit_supplier_or_customer_unit_overrides_legacy_sqft_metadata(explicit):
     specs = {"sqft_per_box": 15.5, "rate_per_sqft": 110, **explicit}

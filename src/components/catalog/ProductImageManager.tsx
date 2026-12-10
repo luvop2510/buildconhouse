@@ -37,9 +37,10 @@ type Pending = { uri: string; mimeType: string; file?: File; fileName?: string |
  * one implementation of the upload flow exists in the whole app; both
  * call sites render this same component. */
 export function ProductImageManagerBody({
-  productId, onChanged,
+  productId, onChanged, allowManage = true,
 }: {
   productId: string;
+  allowManage?: boolean;
   /** Called after any successful upload/replace/delete/set-primary so the
    * caller can refetch the product and pick up the new hero_image_url/gallery
    * (the backend already invalidates its own catalog cache; this is what
@@ -226,7 +227,7 @@ export function ProductImageManagerBody({
                   </View>
                   <Text style={type.caption} numberOfLines={1}>{m.source_type} · {m.role}</Text>
                   <View style={styles.actionsRow}>
-                    {!m.is_primary ? (
+                    {allowManage && !m.is_primary ? (
                       <Pressable onPress={() => setPrimary(m.id)} style={styles.miniAction} testID={`media-set-primary-${m.id}`}>
                         <Feather name="star" size={12} color={colors.onSurfaceSecondary} />
                         <Text style={styles.miniActionLabel}>Primary</Text>
@@ -236,10 +237,10 @@ export function ProductImageManagerBody({
                       <Feather name="refresh-cw" size={12} color={colors.onSurfaceSecondary} />
                       <Text style={styles.miniActionLabel}>Replace</Text>
                     </Pressable>
-                    <Pressable onPress={() => setConfirmDeleteId(m.id)} style={styles.miniAction} testID={`media-delete-${m.id}`}>
+                    {allowManage ? <Pressable onPress={() => setConfirmDeleteId(m.id)} style={styles.miniAction} testID={`media-delete-${m.id}`}>
                       <Feather name="trash-2" size={12} color={colors.error} />
                       <Text style={[styles.miniActionLabel, { color: colors.error }]}>Delete</Text>
-                    </Pressable>
+                    </Pressable> : null}
                   </View>
                 </View>
               ))}

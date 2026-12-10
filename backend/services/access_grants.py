@@ -235,10 +235,17 @@ def granted_floor_ids(grants, *, user_id: str, path: str, action: str, resource:
         # another floor, including when the stored grant is organization-wide.
         resources = (resource,) if resource else resource_candidates_for_api_path(path, floor)
         if floor == "ground-floor" and not resource:
-            if method == "POST" and path in {"/api/products", "/api/products/catalog-custom", "/api/products/catalog-custom-with-media"}:
+            if method == "POST" and (
+                path in {"/api/products", "/api/products/catalog-custom", "/api/products/catalog-custom-with-media"}
+                or fullmatch(r"/api/products/[^/]+/variants", path)
+            ):
                 resources = (*resources, "catalogue_products_add")
             elif method == "PATCH" and fullmatch(r"/api/products/[^/]+(?:/variants)?", path):
                 resources = (*resources, "catalogue_products_edit")
+            elif method == "POST" and fullmatch(r"/api/products/[^/]+/media(?:/[^/]+/replace)?", path):
+                resources = (*resources, "catalogue_images")
+            elif method == "GET" and fullmatch(r"/api/products/[^/]+/media", path):
+                resources = (*resources, "catalogue_images")
         if resource in KITCHEN_STAGE_RESOURCES.values():
             resources = (*resources, "kitchen_projects")
         if grant.get("resource") == "tiles" and floor is None:
@@ -267,6 +274,7 @@ def granted_floor_ids(grants, *, user_id: str, path: str, action: str, resource:
         if any(grant_allows(grant, user_id=user_id, resource=candidate, action=capability, floor_id=floor)
                for candidate in resources
                for capability in (("export",) if furniture_delivery and candidate == "furniture_quotations"
+                                  else ("update",) if candidate == "catalogue_images" and method == "POST"
                                   else ("create", "update") if quotation_default and candidate == "quotations" else (action,))):
             if grant.get("resource") in {"followups", "purchases", "catalog", "catalog_product_reorder"}:
                 supported = RESOURCE_REGISTRY[grant["resource"]]["floor_ids"]

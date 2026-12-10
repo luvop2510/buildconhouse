@@ -538,6 +538,11 @@ def _tile_price_kind(product: dict) -> str:
     return ""
 
 
+def tile_family_price_kind(product: dict) -> str:
+    # A managed variant can change its billing unit without leaving its family.
+    return product.get("tile_family_price_kind", _tile_price_kind(product))
+
+
 def _family_siblings(snapshot: CatalogSnapshot, product: dict) -> list[dict]:
     """Return the actual family of one catalog product.
 
@@ -553,7 +558,7 @@ def _family_siblings(snapshot: CatalogSnapshot, product: dict) -> list[dict]:
         sibling for sibling in getattr(snapshot, "products_by_family", {}).get(family_key, ())
         if sibling.get("floor_id") == product.get("floor_id")
         and sibling.get("brand_id") == product.get("brand_id")
-        and (product.get("floor_id") != "ground-floor" or _tile_price_kind(product) == _tile_price_kind(sibling))
+        and (product.get("floor_id") != "ground-floor" or tile_family_price_kind(product) == tile_family_price_kind(sibling))
         and _is_catalog_product(sibling, snapshot)
         and (
             any(e.get("category_id") == product.get("category_id") for e in sibling.get("catalog_entries") or [])
@@ -741,7 +746,9 @@ def _hydrate_concealed_part(product: dict, snapshot: CatalogSnapshot) -> None:
 
 
 def _hydrate_variants(product: dict, snapshot: CatalogSnapshot) -> None:
-    if (product.get("variants") and not product.get("catalog_entries")) or not product.get("family_key"):
+    if not product.get("family_key") or (
+        product.get("variants") and not product.get("catalog_entries") and product.get("floor_id") != "ground-floor"
+    ):
         return
     variants = []
     for sibling in _family_siblings(snapshot, product):
@@ -752,6 +759,9 @@ def _hydrate_variants(product: dict, snapshot: CatalogSnapshot) -> None:
         # A colour/finish selector is only truthful if every sibling SKU can
         # be selected.  The former eight-item preview silently hid finishes in
         # larger supplier families (including 10+ finish Hansgrohe ranges).
+        if product.get("floor_id") == "ground-floor":
+            sibling_skus = {variant["sku"] for variant in variants}
+            variants.extend(row for row in product.get("variants") or [] if row.get("sku") not in sibling_skus)
         product["variants"] = variants
 
 
@@ -986,7 +996,7 @@ def _matches_filters(product: dict, *, brand_id: Optional[str], category_id: Opt
 def _family_card_key(product: dict) -> tuple:
     return (product.get("family_key") or f"solo:{product['id']}", product.get("floor_id"),
             product.get("brand_id"), product.get("category_id"),
-            _tile_price_kind(product) if product.get("floor_id") == "ground-floor" else "")
+            tile_family_price_kind(product) if product.get("floor_id") == "ground-floor" else "")
 
 
 def _one_per_family(products: list[dict]) -> list[dict]:
@@ -1225,6 +1235,7 @@ async def resolve_size_variant(
     # finish is not offered in the requested size.
     preference_fields = ("finish", "finish_code", "colour", "variant_label")
     candidates.sort(key=lambda row: (
+        row["id"] != source["id"],
         -sum(
             1 for field in preference_fields
             if source.get(field) not in (None, "") and row.get(field) == source.get(field)
@@ -1331,7 +1342,7 @@ async def list_family_groups(
             "source_price_unspecified": product.get("source_price_unspecified", False),
             "price_source": product.get("price_source"),
             "family_key": product.get("family_key"),
-            "price_kind": _tile_price_kind(product) if product.get("floor_id") == "ground-floor" else "",
+            "price_kind": tile_family_price_kind(product) if product.get("floor_id") == "ground-floor" else "",
             "family_name": product.get("name") if product.get("catalog_entry") else product.get("family_name") or product.get("name"),
             "sample_product_id": product["id"],
             "brand_id": product.get("brand_id"),

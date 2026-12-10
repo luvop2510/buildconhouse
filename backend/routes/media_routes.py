@@ -13,10 +13,11 @@ from uuid import NAMESPACE_URL, uuid5
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
 from pydantic import ValidationError
 
-from auth import floor_for_write, floor_inherit, floor_query, get_current_user, require_min_role
+from auth import ROLE_HIERARCHY, floor_for_write, floor_inherit, floor_query, get_current_user, require_min_role
 from db import db
 from models import MediaRole, Product, ProductCreate, ProductMedia, UserPublic
 from services import catalog_service, media_service
+from services.catalogue_permissions import require_capabilities
 from services.product_image_normalizer import ProductImageNormalizationError, normalize_product_image
 
 logger = logging.getLogger("forge.media_routes")
@@ -191,6 +192,14 @@ async def list_product_media(product_id: str, user: UserPublic = Depends(get_cur
     return await media_service.list_media_for_product(product_id, floor_id=floor_id)
 
 
+async def _require_product_image_upload(user: UserPublic, floor_id: str) -> None:
+    if user.custom_access or ROLE_HIERARCHY.get(user.role, 0) >= ROLE_HIERARCHY["purchase"]:
+        return
+    if floor_id != "ground-floor":
+        raise HTTPException(403, "Insufficient role")
+    await require_capabilities(db, user.id, floor_id, "catalogue_images")
+
+
 @router.post("/products/{product_id}/vitra-media", response_model=Product, include_in_schema=False)
 @router.post("/products/{product_id}/diagram-media", response_model=Product)
 async def upload_diagram_media(
@@ -239,7 +248,7 @@ async def upload_product_media(
     is_primary: bool = Form(False),
     sort_order: int = Form(100),
     notes: Optional[str] = Form(None),
-    user: UserPublic = Depends(require_min_role("purchase")),
+    user: UserPublic = Depends(get_current_user),
 ):
     if source_type not in ("supplier", "manufacturer", "internal"):
         raise HTTPException(status_code=400, detail="source_type must be supplier|manufacturer|internal")
@@ -248,6 +257,7 @@ async def upload_product_media(
     if role in ("dimension", "seat-cover"):
         raise HTTPException(status_code=400, detail="Use the diagram media upload endpoint for dimension and seat-cover images")
     slug, brand_id, family_key, floor_id = await _brand_slug_for_product(product_id, user)
+    await _require_product_image_upload(user, floor_id)
     data = await _read_bounded_upload(file)
     mime = file.content_type or "application/octet-stream"
     try:
@@ -271,13 +281,14 @@ async def replace_product_media(
     media_id: str,
     file: UploadFile = File(...),
     notes: Optional[str] = Form(None),
-    user: UserPublic = Depends(require_min_role("purchase")),
+    user: UserPublic = Depends(get_current_user),
 ):
     """Swap the file behind an existing image slot — keeps its role, primary
     status and sort position instead of appending a new one at the end. The
     old storage object is deleted as part of this call (no orphan left
     behind); both the upload and the deletion are separately audit-logged."""
-    slug, _, _, _ = await _brand_slug_for_product(product_id, user)
+    slug, _, _, floor_id = await _brand_slug_for_product(product_id, user)
+    await _require_product_image_upload(user, floor_id)
     existing = await _assert_media_access(media_id, user)
     if existing.get("product_id") != product_id:
         raise HTTPException(status_code=404, detail="Media not found")

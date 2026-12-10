@@ -41,10 +41,13 @@ function fixture() {
     '@/src/design/responsive': { useBp: () => ({ isPhone: false }) },
     '@/src/hooks/use-floor-access': { useFloorAccess: () => ({ selectedFloorId: floor }) },
     '@/src/state/auth': { useAuth: () => ({ staff: { id: actorId } }) },
+    '@/src/hooks/use-permissions': { useActionAccess: () => true },
     '@/src/constants/floors': { TILES_FLOOR_ID: 'ground-floor' },
     '@/src/components/catalog/TilePricingUnitField': {
       editableTilePricingUnit: specs => specs?.price_unit || 'piece',
     },
+    '@/src/components/catalog/TileVariantForm': { editableTilePackaging: () => ({ pcs_per_box: '', sqft_per_box: '' }) },
+    '@/src/services/catalogService': { clearCatalogCache() {} },
     '@/src/components/useDeletionConfirmation': { useDeletionConfirmation: () => ({}) },
     '@/src/theme/tokens': { colors: {}, radius: {}, spacing: {}, type: {} },
     '@/src/components/Toast': { toast: { success: text => notices.push(text), error: text => notices.push(text) } },

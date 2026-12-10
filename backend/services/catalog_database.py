@@ -145,7 +145,7 @@ def listing_pipeline(filters=None, *, floor_ids=None, q=None, per_category=False
     }
     pipeline.append({"$project": {
         "_id": 0, **{field: 1 for field in listing_fields},
-        **({"_family_price_kind": _tile_price_kind_expression()} if family_kind else {}),
+        **({"_family_price_kind": {"$ifNull": ["$tile_family_price_kind", _tile_price_kind_expression()]}} if family_kind else {}),
         "images": {"$slice": [{"$ifNull": ["$images", []]}, 1]},
         **{f"_placement.{field}": 1 for field in ("source_catalog", "source_order")},
         **{f"catalog_entry.{field}": 1 for field in ("entry_id", "source_catalog", "sheet_name", "sheet_order", "row_number", "source_order", "serial_number", "category_id", "category_name", "source_sku", "subcategory", "mrp", "price_status", "name", "description", "source_status_note")},

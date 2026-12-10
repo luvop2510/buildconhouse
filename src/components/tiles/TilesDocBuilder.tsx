@@ -149,7 +149,7 @@ type TileRow = {
   // quotation items: the selected sibling product is the persisted truth.
   availableSizes?: string[];
   finish?: string;
-  finishVariants?: { id: string; finish: string }[];
+  finishVariants?: { id: string; finish: string; sku: string }[];
 };
 
 function rowPhotoSources(row: TileRow): string[] {
@@ -649,8 +649,9 @@ function useTilesDoc(docType: TilesDocType, initialProductId?: string | null, in
       const availableSizes = validTileSizes(result.available_sizes);
       const product = result.product;
       const currentSize = String(product.size || product.dimensions || "").replace(/\s/g, "").replace(/×/g, "x").toLowerCase();
-      const candidates = [{ id: product.id, finish: product.finish, size: product.size || product.dimensions, dimensions: product.dimensions }, ...(product.variants || [])];
-      const finishVariants = candidates.filter(v => v.id && v.finish && String(v.size || v.dimensions || "").replace(/\s/g, "").replace(/×/g, "x").toLowerCase() === currentSize).map(v => ({ id: v.id!, finish: v.finish! }));
+      const candidates = [product, ...(product.variants || [])];
+      const finishVariants = candidates.filter(v => v.id && v.finish && String(v.size || v.dimensions || "").replace(/\s/g, "").replace(/×/g, "x").toLowerCase() === currentSize)
+        .map(v => ({ id: v.id!, finish: v.finish!, sku: v.sku }));
       setRows((current) => current.map((row) => {
         if (row.key !== key || row.productId !== productId) return row;
         return { ...row, availableSizes, finish: row.finish || product.finish || "", finishVariants };
@@ -1478,6 +1479,7 @@ function TileFinishField({ row, onSelect, testID, mobile = false }: {
           <Text style={sizeStyles.sheetHint}>{variants.length} finishes available for this size</Text>
           {variants.map(variant => {
             const selected = variant.id === selectedId;
+            const ambiguous = variants.some(other => other.id !== variant.id && other.finish === variant.finish);
             return <Pressable key={variant.id} accessibilityRole="button" accessibilityState={{ selected }}
               testID={`${testID}-${variant.id}`} style={[sizeStyles.option, selected && sizeStyles.optionSelected]}
               onPress={() => {
@@ -1487,7 +1489,7 @@ function TileFinishField({ row, onSelect, testID, mobile = false }: {
                 setPending(variant);
                 void onSelect(variant.id).then(() => { if (attempt.current === current) setPending(null); });
               }}>
-              <Text style={[sizeStyles.optionText, selected && sizeStyles.optionTextSelected]}>{variant.finish}</Text>
+              <Text style={[sizeStyles.optionText, selected && sizeStyles.optionTextSelected]}>{ambiguous ? `${variant.finish} · ${variant.sku}` : variant.finish}</Text>
               {selected ? <Feather name="check" size={16} color={colors.onBrand} /> : null}
             </Pressable>;
           })}
