@@ -1,8 +1,9 @@
-import { createElement, useEffect, useState } from "react";
+import { createElement, useEffect, useId, useState } from "react";
 import { Platform, Pressable, View } from "react-native";
 import { Alert } from "@/src/components/ds";
 import { Text } from "@/src/components/AppText";
 import { kitchenRemindersApi, type KitchenReminder, type KitchenReminderMember } from "@/src/api/kitchenReminders";
+import type { KitchenStage } from "@/src/api/kitchenProjects";
 import { KitchenDateField, KitchenSelect } from "./KitchenFilters";
 import { KitchenButton as Button, KitchenTextField as TextField, kitchenColors as colors, kitchenType as type } from "./KitchenPrimitives";
 import { useKitchenSubmission } from "./shared";
@@ -10,6 +11,7 @@ import { useKitchenSubmission } from "./shared";
 function DueFields({ date, time, setDate, setTime, disabled }: {
   date: string; time: string; setDate: (date: string) => void; setTime: (time: string) => void; disabled: boolean;
 }) {
+  const timeId = useId();
   const changeDate = (value: string) => { setDate(value); if (!value) setTime(""); };
   return <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 12 }}>
     <View style={{ flexGrow: 1, flexBasis: 200, minWidth: 0 }}>
@@ -17,9 +19,9 @@ function DueFields({ date, time, setDate, setTime, disabled }: {
         defaultToToday={false} testID="kitchen-reminder-date" />
     </View>
     <View style={{ flexGrow: 1, flexBasis: 150, minWidth: 0, gap: 8 }}>
-      {Platform.OS === "web" ? <>{createElement("label", { htmlFor: "kitchen-reminder-time", style: { ...type.label, lineHeight: "20px" } }, "Time (IST, optional)")}
+      {Platform.OS === "web" ? <>{createElement("label", { htmlFor: timeId, style: { ...type.label, lineHeight: "20px" } }, "Time (IST, optional)")}
         {createElement("input", {
-          id: "kitchen-reminder-time", type: "time", value: time, disabled: !date || disabled,
+          id: timeId, type: "time", value: time, disabled: !date || disabled,
           onChange: (event: { target: { value: string } }) => setTime(event.target.value),
           style: { boxSizing: "border-box", width: "100%", minHeight: 44, border: `1px solid ${colors.controlBorder}`, borderRadius: 8,
             padding: "0 10px", color: colors.onSurface, backgroundColor: colors.surfaceSecondary, font: "inherit" },
@@ -28,46 +30,40 @@ function DueFields({ date, time, setDate, setTime, disabled }: {
   </View>;
 }
 
-export function KitchenReminderForm({ projectId, onSaved, onCancel }: {
-  projectId: string; onSaved: () => void; onCancel: () => void;
+export const emptyReminderDraft = { notes: "", next_action: "", assigned_to: "", due_date: "", due_time: "", completed: false };
+type ReminderDraft = typeof emptyReminderDraft;
+
+export function KitchenReminderFields({ projectId, stage, draft, onChange, disabled }: {
+  projectId: string; stage?: KitchenStage; draft: ReminderDraft; onChange: (patch: Partial<ReminderDraft>) => void; disabled: boolean;
 }) {
-  const [notes, setNotes] = useState("");
-  const [action, setAction] = useState("");
-  const [assignee, setAssignee] = useState("");
-  const [completed, setCompleted] = useState(false);
-  const [date, setDate] = useState("");
-  const [time, setTime] = useState("");
   const [members, setMembers] = useState<KitchenReminderMember[]>([]);
   const [memberError, setMemberError] = useState("");
   const [memberRetry, setMemberRetry] = useState(0);
-  const submission = useKitchenSubmission();
   useEffect(() => {
     const controller = new AbortController();
     setMemberError("");
-    void kitchenRemindersApi.members(projectId, controller.signal).then(result => {
+    void kitchenRemindersApi.members(projectId, controller.signal, stage).then(result => {
       if (!controller.signal.aborted) setMembers(result.rows);
     }, error => {
       if (!controller.signal.aborted) setMemberError(error instanceof Error ? error.message : "Try loading the team again.");
     });
     return () => controller.abort();
-  }, [projectId, memberRetry]);
-  const payload = { notes, next_action: action, assigned_to: assignee, due_date: date || null, due_time: time || null, completed };
-  const save = () => void submission.submit({ projectId, ...payload }, key =>
-    kitchenRemindersApi.create(projectId, { ...payload, idempotency_key: key }), onSaved);
-  return <View style={{ gap: 14 }} testID="kitchen-reminder-form">
-    <Text accessibilityRole="header" style={type.titleMd}>Add follow-up</Text>
-    <TextField multiline label="Discussion note" value={notes} onChangeText={setNotes} editable={!submission.busy} maxLength={10000}
+  }, [projectId, stage, memberRetry]);
+  const { notes, next_action, assigned_to, due_date, due_time, completed } = draft;
+  return <>
+    <TextField multiline label="Discussion note" value={notes} onChangeText={notes => onChange({ notes })} editable={!disabled} maxLength={10000}
       testID="kitchen-reminder-notes" />
-    <TextField label="Next action" value={action} onChangeText={setAction} editable={!submission.busy} maxLength={2000}
+    <TextField label="Next action" value={next_action} onChangeText={next_action => onChange({ next_action })} editable={!disabled} maxLength={2000}
       testID="kitchen-reminder-action" />
-    <DueFields date={date} time={time} setDate={setDate} setTime={setTime} disabled={submission.busy} />
+    <DueFields date={due_date} time={due_time} setDate={due_date => onChange({ due_date })} setTime={due_time => onChange({ due_time })} disabled={disabled} />
     {memberError ? <Alert tone="error" title="Team members unavailable" description={memberError}
       action={<Button label="Retry team members" variant="secondary" onPress={() => setMemberRetry(value => value + 1)} />} /> : null}
-    <KitchenSelect label="Assigned employee" value={assignee} onChange={value => { if (!submission.isPending()) setAssignee(value); }}
-      options={[{ value: "", label: "Select a team member" }, ...members.map(member => ({ value: member.id, label: member.name }))]} />
-    <Pressable accessibilityRole="checkbox" accessibilityState={{ checked: completed, disabled: submission.busy }}
-      aria-checked={completed} accessibilityLabel="Already completed" disabled={submission.busy}
-      onPress={() => setCompleted(value => !value)} style={{ minHeight: 44, alignSelf: "flex-start", flexDirection: "row", alignItems: "center", gap: 8 }}>
+    <KitchenSelect label="Assigned employee" value={assigned_to} onChange={assigned_to => { if (!disabled) onChange({ assigned_to }); }}
+      options={[{ value: "", label: "Select a team member" }, ...members.map(member => ({ value: member.id, label: member.name }))]}
+      testID="kitchen-reminder-assignee" />
+    <Pressable accessibilityRole="checkbox" accessibilityState={{ checked: completed, disabled }}
+      aria-checked={completed} accessibilityLabel="Already completed" disabled={disabled}
+      onPress={() => onChange({ completed: !completed })} style={{ minHeight: 44, alignSelf: "flex-start", flexDirection: "row", alignItems: "center", gap: 8 }}>
       <View accessible={false} style={{ width: 22, height: 22, borderRadius: 5, borderWidth: 1,
         borderColor: completed ? colors.brand : colors.controlBorder, backgroundColor: completed ? colors.brand : colors.surfaceSecondary,
         alignItems: "center", justifyContent: "center" }}>
@@ -75,10 +71,25 @@ export function KitchenReminderForm({ projectId, onSaved, onCancel }: {
       </View>
       <Text style={type.bodySm}>Already completed</Text>
     </Pressable>
+  </>;
+}
+
+export function KitchenReminderForm({ projectId, onSaved, onCancel }: {
+  projectId: string; onSaved: () => void; onCancel: () => void;
+}) {
+  const [draft, setDraft] = useState(emptyReminderDraft);
+  const submission = useKitchenSubmission();
+  const payload = { ...draft, due_date: draft.due_date || null, due_time: draft.due_time || null };
+  const save = () => void submission.submit({ projectId, ...payload }, key =>
+    kitchenRemindersApi.create(projectId, { ...payload, idempotency_key: key }), onSaved);
+  return <View style={{ gap: 14 }} testID="kitchen-reminder-form">
+    <Text accessibilityRole="header" style={type.titleMd}>Add follow-up</Text>
+    <KitchenReminderFields projectId={projectId} draft={draft} disabled={submission.busy}
+      onChange={patch => { if (!submission.isPending()) setDraft(value => ({ ...value, ...patch })); }} />
     {submission.error ? <Alert tone="error" title="Follow-up could not be confirmed" description={submission.error} /> : null}
     <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
       <Button label="Cancel" variant="secondary" onPress={onCancel} disabled={submission.busy} />
-      <Button label="Save follow-up" onPress={save} loading={submission.busy} disabled={!action.trim() || !assignee}
+      <Button label="Save follow-up" onPress={save} loading={submission.busy} disabled={!draft.next_action.trim() || !draft.assigned_to}
         testID="kitchen-reminder-save" />
     </View>
   </View>;

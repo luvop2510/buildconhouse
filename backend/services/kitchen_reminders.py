@@ -11,7 +11,7 @@ from pydantic import Field, field_validator, model_validator
 from pymongo import ReturnDocument
 
 from models import UserPublic
-from models_kitchen import CommandKey, StrictModel
+from models_kitchen import CommandKey, Stage, StrictModel, date_only
 from services import kitchen_access as access
 from services.kitchen_projects import KitchenProjectService, READ_MAX_TIME_MS, bounded_read
 from services.kitchen_stage_followups import KitchenStageFollowups
@@ -53,8 +53,12 @@ class CreateReminder(ReminderSchedule):
     assigned_to: str = Field(min_length=1, max_length=128)
     completed: bool = False
     idempotency_key: CommandKey
+    stage: Stage | None = None
+    discussion_date: str | None = None
+    interaction_type: Literal["Visit", "Call"] | None = None
 
     _action = field_validator("next_action")(required_text)
+    _discussion_date = field_validator("discussion_date", mode="before")(date_only)
 
 
 class PostponeReminder(ReminderSchedule):
@@ -66,12 +70,14 @@ class PostponeReminder(ReminderSchedule):
     _reason = field_validator("reason")(required_text)
 
 
-def reminder_selector(stages=None, *, prefix=""):
-    criteria = {prefix + "floor_id": access.KITCHEN_FLOOR,
-                prefix + "next_action": {"$type": "string", "$ne": ""}}
-    if stages is not None:
-        criteria[prefix + "stage"] = {"$in": stages}
-    return criteria
+def reminder_selector(stages):
+    # Older stage entries share this collection and have no next_action or due_at.
+    return {"floor_id": access.KITCHEN_FLOOR, "stage": {"$in": stages}}
+
+
+def date_only_due(row):
+    due_at = row.get("due_at")
+    return bool(row.get("date_only_due") or isinstance(due_at, str) and re.fullmatch(r"\d{4}-\d{2}-\d{2}", due_at))
 
 
 def reminder_bucket_expression(today: date | None = None):
@@ -99,8 +105,8 @@ def followup_history_events(row, *, restricted=False):
         note = row.get("notes")
         if row.get("next_action"):
             note = "\n\n".join(filter(None, (note, f"Next step: {row['next_action']}")))
-        events.append(event("followup.recorded", "Follow-up recorded", row["created_at"],
-                            note, row.get("actor_name"), "recorded"))
+        events.append({**event("followup.recorded", "Follow-up recorded", row["created_at"],
+                               note, row.get("actor_name"), "recorded"), "discussion_date": row.get("date")})
     if row.get("completed_at"):
         events.append(event("followup.completed", "Task completed", row["completed_at"],
                             row.get("next_action"), row.get("completion_actor_name"), "completed"))
@@ -120,10 +126,8 @@ def followup_history_events(row, *, restricted=False):
 
 
 class KitchenReminders(KitchenStageFollowups):
-    def _workspace(self, user, *, reminders_only=True, project_id=None):
-        stages = access.semantic_stages(user)
-        selector = reminder_selector(stages) if reminders_only else {"floor_id": access.KITCHEN_FLOOR,
-                                                                     "stage": {"$in": stages}}
+    def _workspace(self, user, *, project_id=None):
+        selector = reminder_selector(access.semantic_stages(user))
         if project_id:
             selector["project_id"] = project_id
         return [
@@ -149,16 +153,23 @@ class KitchenReminders(KitchenStageFollowups):
             # Cancelled project stay paused until the same project is restored.
             {"$match": {"$or": [{"completed_at": {"$ne": None}},
                 {"project.lifecycle_status": {"$nin": INACTIVE_PROJECTS}, "project.status": {"$nin": INACTIVE_PROJECTS}}]}},
-            {"$set": {"category": reminder_bucket_expression()}},
+            {"$set": {"category": reminder_bucket_expression(),
+                      "next_action": {"$cond": [{"$ne": [{"$ifNull": ["$next_action", ""]}, ""]}, "$next_action",
+                          {"$switch": {"branches": [
+                              {"case": {"$eq": ["$interaction_type", "Call"]}, "then": "Follow up after the call"},
+                              {"case": {"$eq": ["$interaction_type", "Visit"]}, "then": "Follow up after the visit"},
+                          ], "default": "Follow up with the customer"}}]}}},
         ]
 
     def _row(self, row, user):
         project = row["project"]
-        can_update = project["stage"] in access.semantic_stages(user, "update") and (
-            access.owner(user) or user.custom_access or user.role in {"admin", "manager", "sales", "purchase", "warehouse", "accounts"}
-        )
-        return {**{key: row.get(key) for key in ("id", "project_id", "due_at", "date_only_due", "category",
+        can_update = (project["stage"] in access.semantic_stages(user, "update")
+            and project.get("lifecycle_status") not in INACTIVE_PROJECTS and project.get("status") not in INACTIVE_PROJECTS
+            and (access.owner(user) or user.custom_access
+                 or user.role in {"admin", "manager", "sales", "purchase", "warehouse", "accounts"}))
+        return {**{key: row.get(key) for key in ("id", "project_id", "due_at", "category",
                     "assigned_to", "assigned_to_name", "created_at", "completed_at")},
+                "date_only_due": date_only_due(row),
                 "customer_name": (row.get("contact") or {}).get("name"),
                 "customer_phone": (row.get("contact") or {}).get("phone"), "stage": project["stage"],
                 "interest": project.get("interest_status"), "version": project.get("version"), "can_update": can_update,
@@ -215,7 +226,7 @@ class KitchenReminders(KitchenStageFollowups):
             {"$ifNull": [{"$arrayElemAt": ["$postponement_history.at", -1]}, ""]},
         ]
         rows = await self.db.kitchen_stage_followups.aggregate([
-            *self._workspace(user, reminders_only=False),
+            *self._workspace(user),
             {"$set": {"latest_at": {"$max": order}}},
             {"$sort": {"latest_at": -1, "id": 1}}, {"$limit": 8},
         ], maxTimeMS=READ_MAX_TIME_MS).to_list(8)
@@ -233,29 +244,32 @@ class KitchenReminders(KitchenStageFollowups):
             ], maxTimeMS=READ_MAX_TIME_MS).to_list(1)
             return self._row(rows[0], user) if rows else None
 
-    async def members(self, user, project_id=None):
+    async def members(self, user, project_id=None, stage=None):
         await access.require_capability(self.db, user, "view")
         staff = await access.eligible_staff(self.db)
         if access.owner(user):
             staff.insert(0, {"id": user.id, "full_name": user.full_name, "role": user.role})
         if project_id:
             project = await self.project(user, project_id)
+            if stage and stage not in access.semantic_stages(user):
+                raise HTTPException(403, "Kitchen stage history is not permitted")
             identities = {row["id"] for row in staff}
             candidates = await self.db.users.find(
                 {"id": {"$in": list(identities - {user.id} if access.owner(user) else identities)}},
                 {"_id": 0},).to_list(len(identities))
-            eligible = {row["id"] for row in candidates if await self._eligible(row, project["stage"])}
+            eligible = {row["id"] for row in candidates if await self._eligible(row, project["stage"], stage)}
             if access.owner(user):
                 eligible.add(user.id)
             staff = [row for row in staff if row["id"] in eligible]
         return [{"id": row["id"], "name": row["full_name"]} for row in staff]
 
-    async def _eligible(self, row, stage):
+    async def _eligible(self, row, current_stage, stage=None):
         if not row or row.get("is_deleted") or row.get("deleted_at"):
             return False
         member = UserPublic(**row)
+        stages = {current_stage, stage or current_stage}
         return (await access.capability(self.db, member, "view") and await access.capability(self.db, member, "update")
-                and stage in access.semantic_stages(member) and stage in access.semantic_stages(member, "update"))
+                and stages.issubset(access.semantic_stages(member)) and stages.issubset(access.semantic_stages(member, "update")))
 
     async def _writable(self, user, project_id):
         project = await self.project(user, project_id, "update")
@@ -269,21 +283,27 @@ class KitchenReminders(KitchenStageFollowups):
     async def schedule(self, user, project_id, body: CreateReminder):
         async with KitchenProjectService(self.db).admission(user, "update", scope={"project_id": project_id}):
             project = await self._writable(user, project_id)
+            stage = body.stage or project["stage"]
+            if stage not in access.semantic_stages(user, "update") or stage not in access.semantic_stages(user):
+                raise HTTPException(403, "Kitchen stage follow-up changes are not permitted")
             assigned = user.full_name if access.owner(user) and body.assigned_to == user.id else None
             if not assigned:
                 candidate = await self.db.users.find_one({"id": body.assigned_to, "active": True})
-                if not await self._eligible(candidate, project["stage"]):
+                if not await self._eligible(candidate, project["stage"], stage):
                     raise HTTPException(422, "Select a team member who can update this Kitchen stage")
                 assigned = candidate["full_name"]
             now = datetime.now(timezone.utc)
-            fields = {"date": now.astimezone(IST).date().isoformat(), "interaction_type": "Follow-up",
+            fields = {"date": body.discussion_date or now.astimezone(IST).date().isoformat(),
+                      "interaction_type": body.interaction_type or "Follow-up",
                       "notes": body.notes, "next_action": body.next_action, "due_at": body.due_at(),
                       "date_only_due": bool(body.due_date and not body.due_time),
                       "assigned_to": body.assigned_to, "assigned_to_name": assigned}
             if body.completed:
                 fields.update(completed_at=now.isoformat(), completion_actor_id=user.id, completion_actor_name=user.full_name)
-            return await self.create_numbered(user, project, project["stage"], body.idempotency_key,
-                                              body.model_dump(mode="json"), fields)
+            # Keep receipts for existing scheduling requests valid across this rollout.
+            added_defaults = {key for key in ("stage", "discussion_date", "interaction_type") if getattr(body, key) is None}
+            return await self.create_numbered(user, project, stage, body.idempotency_key,
+                                              body.model_dump(mode="json", exclude=added_defaults), fields)
 
     async def _mutation_selector(self, user, project_id, id):
         project = await self._writable(user, project_id)
@@ -321,6 +341,8 @@ class KitchenReminders(KitchenStageFollowups):
                 raise HTTPException(409, "The due date changed. Reopen this reminder to see its current date.")
             now = datetime.now(timezone.utc)
             previous = parse_iso(body.expected_due_at)
+            if previous and len(body.expected_due_at) == 10 and date_only_due(row):
+                previous = previous.replace(tzinfo=IST)
             if body.due_date < now.astimezone(IST).date() or previous and parse_iso(due_at) <= previous:
                 raise HTTPException(422, "Choose an upcoming date and time after the current due date")
             confirmed = await self.db.kitchen_stage_followups.find_one_and_update(
@@ -328,7 +350,7 @@ class KitchenReminders(KitchenStageFollowups):
                  "postponement_history.key": {"$ne": body.idempotency_key}},
                 {"$set": {"due_at": due_at, "date_only_due": not bool(body.due_time)},
                  "$push": {"postponement_history": {**history, "at": now.isoformat(), "actor_name": user.full_name,
-                                                   "previous_date_only": row.get("date_only_due")}}},
+                                                   "previous_date_only": date_only_due(row)}}},
                 projection={"_id": 1}, return_document=ReturnDocument.AFTER)
             if confirmed is None:
                 retry = await self.db.kitchen_stage_followups.find_one(selector)

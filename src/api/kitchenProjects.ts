@@ -66,7 +66,7 @@ export type KitchenProject = {
   interest_status?: KitchenInterest | null;
   previous_active_stage?: KitchenStage | null;
   restore_stages?: KitchenStage[];
-  permissions?: { can_restore?: boolean; restricted?: boolean; can_choose_pdf?: boolean; can_open_pdf?: boolean; can_download_pdf?: boolean; can_update: boolean; can_view_order?: boolean; can_view_production?: boolean; can_update_order?: boolean; can_update_production?: boolean; can_assign: boolean; can_configure: boolean; can_approve_production?: boolean; can_approve_closure?: boolean; can_approve_exceptions?: boolean; can_review_duplicate?: boolean };
+  permissions?: { can_restore?: boolean; restricted?: boolean; can_choose_pdf?: boolean; can_open_pdf?: boolean; can_download_pdf?: boolean; can_update: boolean; editable_stages?: KitchenStage[]; can_view_order?: boolean; can_view_production?: boolean; can_update_order?: boolean; can_update_production?: boolean; can_assign: boolean; can_configure: boolean; can_approve_production?: boolean; can_approve_closure?: boolean; can_approve_exceptions?: boolean; can_review_duplicate?: boolean };
   status?: string; completion_date?: string | null; closure_pending_reason?: string | null; design_revision_pending?: boolean;
   design_versions?: KitchenVersion[]; quotation_versions?: KitchenVersion[]; orders?: KitchenOrder[]; production?: KitchenWork; installation?: KitchenWork;
   site_visits?: { id: string; date: string; actual: boolean; notes?: string | null }[]; revision_events?: { id: string; reason: string; version_id: string }[];
@@ -78,7 +78,13 @@ export type KitchenProject = {
   activity?: KitchenActivity[]; created_at?: string; updated_at?: string;
 };
 export type KitchenPage<T> = { rows: T[]; total: number; page: number; limit: number };
-export type KitchenStageFollowup = { id: string; project_id: string; customer_id: string; floor_id: string; stage: KitchenStage; number: number; date: string; notes: string | null; interaction_type: "Visit" | "Call"; actor_id: string; actor_name: string; created_at: string };
+export type KitchenStageFollowup = {
+  id: string; project_id: string; customer_id: string; floor_id: string; stage: KitchenStage; number: number;
+  date: string; notes: string | null; interaction_type: "Visit" | "Call" | "Follow-up";
+  actor_id: string; actor_name: string; created_at: string;
+  next_action?: string | null; due_at?: string | null; date_only_due?: boolean;
+  assigned_to_name?: string | null; completed_at?: string | null;
+};
 export type KitchenQuery = {
   attention?: "active" | "on_hold" | "pending_approval" | "completion_overdue" | "active_order";
   search?: string; stage?: string; status?: string; assignee?: string; date_from?: string; date_to?: string;
@@ -115,7 +121,6 @@ async function kitchenCreationStatus(key: string) {
 }
 export const kitchenProjectsApi = {
   followups: (id: string, stage?: KitchenStage, page = 1, signal?: AbortSignal) => api.get<KitchenPage<KitchenStageFollowup>>(`/kitchen-projects/${encodeURIComponent(id)}/follow-ups${query({ stage, page, limit: 30 })}`, { ...options, signal }),
-  addFollowup: (id: string, body: { stage: KitchenStage; date: string; notes: string; interaction_type: "Visit" | "Call"; idempotency_key: string }) => api.post<KitchenStageFollowup>(`/kitchen-projects/${encodeURIComponent(id)}/follow-ups`, body, options),
   configuration: (signal?: AbortSignal) => api.get<KitchenPolicy>("/kitchen-projects/configuration", { ...options, signal }),
   configure: (body: { decision_contract: typeof KITCHEN_DECISION_CONTRACT; department_manager_user_ids: string[]; expected_version: number }) => api.put<KitchenPolicy>("/kitchen-projects/configuration", body, options),
   dashboard: (signal?: AbortSignal) => api.get<KitchenDashboard>("/kitchen-projects/dashboard", { ...options, signal }),

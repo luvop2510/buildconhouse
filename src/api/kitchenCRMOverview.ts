@@ -9,6 +9,7 @@ export type KitchenCRMHistoryEntry = {
   title: string;
   note?: string | null;
   at?: string | null;
+  discussion_date?: string | null;
   actor_name?: string | null;
 };
 

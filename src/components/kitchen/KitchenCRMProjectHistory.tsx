@@ -35,6 +35,7 @@ export function KitchenCRMTimeline({ entries }: { entries: KitchenCRMHistoryEntr
             <Text style={[type.bodyStrong, { flexShrink: 1 }]}>{entry.title}</Text>
             {entry.at ? <Text style={type.caption}>{kitchenActivityTime(entry.at)}</Text> : null}
           </View>
+          {entry.discussion_date ? <Text style={type.caption}>Discussion {displayDate(entry.discussion_date)}</Text> : null}
           {entry.note ? <Text style={type.bodySm}>{entry.note}</Text> : null}
           {entry.actor_name ? <Text style={type.caption}>Recorded by {entry.actor_name}</Text> : null}
         </View>
