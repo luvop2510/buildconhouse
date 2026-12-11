@@ -92,19 +92,26 @@ test('Kitchen overview and follow-ups share saved records and exact project hist
   await health.assertHealthy();
 });
 
-test('A new Kitchen lead keeps its visit, reminders, history and document through loss and restoration', async ({ page, context }) => {
+test('A new Kitchen lead keeps its visit, reminders, history and document through loss and restoration', async ({ page, context }, info) => {
   test.setTimeout(120000);
   const health = captureRuntimeHealth(page);
   const marker = randomUUID().replaceAll('-', '').slice(0, 10);
   const name = `Showroom fixture ${marker}`;
   const phone = `9${BigInt(`0x${marker}`).toString().slice(-9).padStart(9, '0')}`;
-  const firstAction = `Send the revised layout ${marker}`;
-  const firstNote = 'Customer requested a revised island layout';
+  const firstAction = `Call the customer about the revised island layout ${marker}`;
+  const firstNote = 'Customer requested a callback in three months to discuss the revised island layout';
   const secondAction = `Call about the revised quote ${marker}`;
   const secondNote = 'Customer prefers the second showroom display';
   const visitNote = 'Checked two showroom displays';
   const lostReason = 'Customer put the renovation on hold';
   const postponeReason = 'Customer requested one more day to review the layout';
+  const discussionDate = istDate(-1);
+  const callbackDate = new Date(`${discussionDate}T00:00:00Z`);
+  const callbackDay = callbackDate.getUTCDate();
+  callbackDate.setUTCMonth(callbackDate.getUTCMonth() + 3, 1);
+  const lastDay = new Date(Date.UTC(callbackDate.getUTCFullYear(), callbackDate.getUTCMonth() + 1, 0)).getUTCDate();
+  callbackDate.setUTCDate(Math.min(callbackDay, lastDay));
+  const callback = callbackDate.toISOString().slice(0, 10);
   const reminders = '/api/kitchen-projects/crm/reminders';
   const get = async (path: string) => {
     const response = await context.request.get(path, { headers });
@@ -113,6 +120,7 @@ test('A new Kitchen lead keeps its visit, reminders, history and document throug
   };
   const initial = await get('/api/kitchen-projects/crm/overview');
   const initialReminders = await get(`${reminders}/summary`);
+  const pendingBadge = (count: number) => page.getByRole('link', { name: `Follow-ups, ${count} pending`, exact: true });
   await page.addInitScript(() => {
     localStorage.setItem('forge.jwt.kind', JSON.stringify('staff'));
     localStorage.setItem('forge.active-floor', JSON.stringify('second-floor'));
@@ -177,26 +185,57 @@ test('A new Kitchen lead keeps its visit, reminders, history and document throug
     await expect(timeline).toContainText(note);
   };
   await expect(drawer).toContainText('1 visit recorded');
-  await addFollowup(firstNote, firstAction, istDate(3));
-  await closeDrawer();
+  await drawer.getByRole('link', { name: 'View full project' }).click();
+  await expect(page).toHaveURL(new RegExp(`/kitchen/${lead.id}/stages/visit\\b`));
+  await page.getByTestId('kitchen-followup-toggle').click();
+  await page.getByTestId('kitchen-followup-add').click();
+  const stageForm = page.getByTestId('kitchen-followup-form');
+  await expect(stageForm.getByTestId('kitchen-reminder-date')).toHaveValue('');
+  await stageForm.getByTestId('kitchen-followup-date').fill(discussionDate);
+  await stageForm.getByTestId('kitchen-reminder-notes').fill(firstNote);
+  await stageForm.getByTestId('kitchen-reminder-action').fill(firstAction);
+  await stageForm.getByTestId('kitchen-reminder-date').fill(callback);
+  await stageForm.getByLabel('Time (IST, optional)').fill('11:30');
+  await stageForm.getByRole('button', { name: 'Assigned employee', exact: false }).click();
+  await page.getByRole('menuitem', { name: members[0].name, exact: true }).click();
+  const stageSave = page.waitForResponse(response => response.request().method() === 'PATCH'
+    && new URL(response.url()).pathname === `${reminders}/${lead.id}`);
+  await stageForm.getByTestId('kitchen-reminder-save').click();
+  const saved = await stageSave;
+  expect(saved.ok(), await saved.text()).toBe(true);
+  const followup = await saved.json();
+  expect(followup).toMatchObject({ stage: 'visit', date: discussionDate, notes: firstNote,
+    next_action: firstAction, assigned_to: members[0].id });
+  expect(new Date(followup.due_at).toISOString()).toBe(`${callback}T06:00:00.000Z`);
+  await expect(page.getByTestId('kitchen-crm-timeline').getByRole('listitem').filter({ hasText: firstNote })).toHaveCount(1);
+  await expect(pendingBadge(initialReminders.pending + 1)).toBeVisible();
   await page.goto('/kitchen/follow-ups?tab=upcoming');
   const search = page.getByTestId('kitchen-reminder-search');
   await search.fill(marker);
   await search.blur();
-  const first = page.getByTestId('kitchen-reminder-list').locator('[data-testid^="kitchen-reminder-"]').filter({ hasText: firstAction });
+  const first = page.getByTestId(`kitchen-reminder-${followup.id}`);
+  await expect(first.getByRole('heading', { name: firstAction, exact: true })).toBeVisible();
   await expect(first).toContainText(firstNote);
+  await expect(first).toContainText('Visit');
+  const schedule = await page.evaluate(dueAt => new Intl.DateTimeFormat('en-IN', {
+    timeZone: 'Asia/Kolkata', year: 'numeric', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit', timeZoneName: 'short',
+  }).format(new Date(dueAt)), followup.due_at);
+  await expect(first).toContainText(schedule);
   await expect(first.getByRole('link', { name: 'Call' })).toHaveAttribute('href', `tel:+91${phone}`);
   await expect(first.getByRole('link', { name: 'WhatsApp' })).toHaveAttribute('href', `https://wa.me/91${phone}`);
-  const pendingBadge = (count: number) => page.getByRole('link', { name: `Follow-ups, ${count} pending`, exact: true });
   await expect(pendingBadge(initialReminders.pending + 1)).toBeVisible();
+  await page.screenshot({ path: info.outputPath('visit-callback-upcoming.png'), fullPage: true });
   await first.getByRole('button', { name: `Open project details for ${name}` }).click();
+  await expect(timeline.getByRole('listitem').filter({ hasText: firstNote })).toHaveCount(1);
   await addFollowup(secondNote, secondAction, istDate());
   await closeDrawer();
   await expect(pendingBadge(initialReminders.pending + 2)).toBeVisible();
 
   await first.getByRole('button', { name: 'Reschedule', exact: true }).click();
   const postpone = first.getByTestId('kitchen-reminder-postpone-form');
-  await postpone.getByTestId('kitchen-reminder-date').fill(istDate(4));
+  const postponed = new Date(`${callback}T00:00:00Z`);
+  postponed.setUTCDate(postponed.getUTCDate() + 1);
+  await postpone.getByTestId('kitchen-reminder-date').fill(postponed.toISOString().slice(0, 10));
   await expect(postpone.getByRole('button', { name: 'Reschedule', exact: true })).toBeDisabled();
   await postpone.getByTestId('kitchen-reminder-postpone-reason').fill(postponeReason);
   await postpone.getByRole('button', { name: 'Reschedule', exact: true }).click();
@@ -206,6 +245,10 @@ test('A new Kitchen lead keeps its visit, reminders, history and document throug
   await page.getByRole('tab', { name: /^Completed/ }).click();
   await expect(first.getByRole('checkbox')).toBeChecked();
   await expect(pendingBadge(initialReminders.pending + 1)).toBeVisible();
+  await page.reload();
+  await page.getByRole('tab', { name: /^Completed/ }).click();
+  await search.fill(marker);
+  await expect(first.getByRole('checkbox')).toBeChecked();
 
   await page.goto('/kitchen');
   await expect(page.getByTestId('kitchen-kpi-due-today')).toHaveAccessibleName(`Due today, ${initialReminders.counts.today + 1}. Conversations to move forward`);
@@ -217,6 +260,8 @@ test('A new Kitchen lead keeps its visit, reminders, history and document throug
   for (const note of [visitNote, firstNote, secondNote, 'Task completed', postponeReason]) {
     await expect(timeline).toContainText(note);
   }
+  const previousDay = new Intl.DateTimeFormat('en-IN', { timeZone: 'Asia/Kolkata', day: '2-digit', month: 'short', year: 'numeric' }).format(callbackDate);
+  await expect(timeline.getByRole('listitem').filter({ hasText: postponeReason })).toContainText(`${previousDay}, 11:30 IST`);
   const move = async (stage: string) => {
     await drawer.getByTestId(`kitchen-crm-stage-${stage}`).click();
     await drawer.getByRole('button', { name: 'Move project', exact: true }).click();

@@ -45,7 +45,10 @@ export type KitchenReminderEvent = {
 };
 type Filters = { tab?: KitchenReminderTab; search?: string; assignee?: string; projectId?: string; page?: number; limit?: number };
 type ReminderSchedule = { due_date: string | null; due_time: string | null };
-export type CreateKitchenReminder = ReminderSchedule & { notes: string; next_action: string; assigned_to: string; completed?: boolean; idempotency_key: string };
+export type CreateKitchenReminder = ReminderSchedule & {
+  notes: string; next_action: string; assigned_to: string; completed?: boolean; idempotency_key: string;
+  stage?: KitchenStage; discussion_date?: string; interaction_type?: "Visit" | "Call";
+};
 export type PostponeKitchenReminder = ReminderSchedule & { reason: string; expected_due_at: string | null; idempotency_key: string };
 export type KitchenReminderMember = { id: string; name: string };
 export type KitchenReminderSummary = {
@@ -135,7 +138,8 @@ export function reminderScheduleLabel(reminder: Pick<KitchenReminder, "due_at" |
   if (!Number.isFinite(due.getTime())) return "No date set";
   return new Intl.DateTimeFormat("en-IN", {
     timeZone: "Asia/Kolkata", day: "numeric", month: "short", year: "numeric",
-    ...(!reminder.date_only_due ? { hour: "numeric", minute: "2-digit", timeZoneName: "short" } as const : {}),
+    ...(!reminder.date_only_due && !/^\d{4}-\d{2}-\d{2}$/.test(reminder.due_at)
+      ? { hour: "numeric", minute: "2-digit", timeZoneName: "short" } as const : {}),
   }).format(due);
 }
 
@@ -144,10 +148,10 @@ export const kitchenRemindersApi = {
     `${base}${query({ ...filters, project_id: projectId })}`, { ...options, signal }),
   summary: (signal?: AbortSignal) => api.get<KitchenReminderSummary>(`${base}/summary`, { ...options, signal }),
   pendingCount: (signal?: AbortSignal) => api.get<{ pending: number }>(`${base}/pending`, { ...options, signal }),
-  members: (projectId?: string, signal?: AbortSignal) => api.get<{ rows: KitchenReminderMember[] }>(
-    `${base}/members${query({ project_id: projectId })}`, { ...options, signal }),
+  members: (projectId?: string, signal?: AbortSignal, stage?: KitchenStage) => api.get<{ rows: KitchenReminderMember[] }>(
+    `${base}/members${query({ project_id: projectId, stage })}`, { ...options, signal }),
   next: (projectId: string, signal?: AbortSignal) => api.get<KitchenReminder | null>(`${projectPath(projectId)}/next`, { ...options, signal }),
-  create: (projectId: string, body: CreateKitchenReminder) => mutation<unknown>(projectPath(projectId), body),
+  create: (projectId: string, body: CreateKitchenReminder) => mutation<{ number: number }>(projectPath(projectId), body),
   complete: (projectId: string, reminderId: string) => mutation<{ completed: true }>(`${projectPath(projectId)}/${encodeURIComponent(reminderId)}/complete`, {}),
   postpone: (projectId: string, reminderId: string, body: PostponeKitchenReminder) => mutation<{ rescheduled: true }>(
     `${projectPath(projectId)}/${encodeURIComponent(reminderId)}/postpone`, body),

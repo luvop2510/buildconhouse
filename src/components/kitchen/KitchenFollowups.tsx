@@ -67,7 +67,7 @@ function ReminderRow({ row, onOpen }: { row: KitchenReminder; onOpen: (projectId
     <View style={{ flex: 1, minWidth: 0, gap: 8 }}>
       <View style={{ flexDirection: isPhone ? "column" : "row", alignItems: isPhone ? "stretch" : "flex-start", justifyContent: "space-between", gap: 10 }}>
         <View style={{ flex: isPhone ? undefined : 1, minWidth: 0, gap: 3 }}>
-          <Text style={type.bodyStrong}>{row.next_action || "Follow-up"}</Text>
+          <Text accessibilityRole="header" aria-level={2} style={type.bodyStrong}>{row.next_action || "Follow-up"}</Text>
           <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", columnGap: 8 }}>
             <Pressable accessibilityRole="button" accessibilityLabel={`Open project details for ${customer}`}
               onPress={() => onOpen(row.project_id)} style={{ minHeight: 44, justifyContent: "center" }}>

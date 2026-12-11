@@ -1,12 +1,14 @@
 """Exercise the actual Kitchen reminder router with its safe local Mongo harness."""
 import asyncio
+from calendar import monthrange
 from datetime import date, datetime, timedelta
 from uuid import uuid4
 
 import pytest
 
+from models_kitchen import STAGES
 from services.kitchen_reminders import IST, reminder_bucket_expression
-from tests.integration.test_kitchen_projects_mongo import command, create_project, environment, headers
+from tests.integration.test_kitchen_projects_mongo import accepted, command, create_project, environment, headers
 
 ROOT = "/api/kitchen-projects/crm/reminders"
 
@@ -15,6 +17,118 @@ def reminder(env, next_action, due_date=None, due_time=None, **other):
     return {"notes": "Customer asked about the showroom.\nCall before visiting.", "next_action": next_action,
             "assigned_to": env["ids"]["worker"], "idempotency_key": str(uuid4()), "due_date": due_date,
             "due_time": due_time, **other}
+
+
+@pytest.mark.asyncio
+async def test_stage_reminders_and_legacy_interactions_share_workspace_and_history():
+    async with environment() as env:
+        project, _ = await create_project(env)
+        project = await accepted(env, project, "convert")
+        assert project["stage"] == "visit"
+        project_id = project["id"]
+        api, db = env["api"], env["db"]
+        owner = headers(env)
+        history_path = f"/api/kitchen-projects/{project_id}/follow-ups"
+        reminder_path = f"{ROOT}/{project_id}"
+        today = datetime.now(IST).date()
+        due_year, due_month = divmod(today.year * 12 + today.month - 1 + 3, 12)
+        due_month += 1
+        due_date = date(due_year, due_month, min(today.day, monthrange(due_year, due_month)[1])).isoformat()
+        discussion_date = (today - timedelta(days=1)).isoformat()
+
+        legacy = await api.post(history_path, headers=owner, json={"stage": "visit", "date": today.isoformat(),
+            "notes": "Earlier discussion with no scheduled date", "interaction_type": "Visit", "idempotency_key": str(uuid4())})
+        assert legacy.status_code == 200, legacy.text
+        legacy_id = legacy.json()["id"]
+        scheduled = await api.patch(reminder_path, headers=owner, json=reminder(env, "Call about kitchen requirements", due_date,
+            "09:15", stage="visit", discussion_date=discussion_date, interaction_type="Call"))
+        assert scheduled.status_code == 200, scheduled.text
+        callback = scheduled.json()
+        assert callback["date"] == discussion_date
+        assert datetime.fromisoformat(callback["due_at"]).astimezone(IST).isoformat() == f"{due_date}T09:15:00+05:30"
+
+        for stage in STAGES:
+            if stage == "visit":
+                continue
+            # Use project fixtures for other stage states. The Visit case above exercises a real transition.
+            await db.kitchen_projects.update_one({"id": project_id}, {"$set": {"stage": stage}})
+            response = await api.patch(reminder_path, headers=owner, json=reminder(env, f"Discuss {stage}", due_date, stage=stage))
+            assert response.status_code == 200, response.text
+            assert response.json()["stage"] == stage
+
+        upcoming = (await api.get(ROOT, headers=owner, params={"tab": "upcoming"})).json()
+        assert upcoming["total"] == len(STAGES)
+        visible = next(row for row in upcoming["rows"] if row["id"] == callback["id"])
+        assert visible["stage"] == "completed"  # The card uses the project's current stage.
+        assert visible["next_action"] == callback["next_action"] and visible["notes"] == callback["notes"]
+        assert visible["customer_phone"] == "9900000031"
+        assert visible["due_at"] == callback["due_at"]
+
+        undated = (await api.get(ROOT, headers=owner, params={"tab": "no_date"})).json()
+        assert undated["total"] == 1 and undated["counts"]["today"] == 0
+        assert undated["rows"][0]["id"] == legacy_id and undated["rows"][0]["due_at"] is None
+        assert undated["rows"][0]["next_action"] == "Follow up after the visit"
+        assert undated["rows"][0]["notes"] == legacy.json()["notes"]
+        assert (await api.get(f"{ROOT}/pending", headers=owner)).json() == {"pending": len(STAGES) + 1}
+        history = (await api.get(history_path, headers=owner, params={"stage": "visit"})).json()
+        assert [row["id"] for row in history["rows"]] == [callback["id"], legacy_id]
+        drawer_path = f"/api/kitchen-projects/crm/projects/{project_id}"
+        timeline = (await api.get(drawer_path, headers=owner)).json()["history"]
+        saved = [event for event in timeline if event["id"] == f"{callback['id']}:recorded"]
+        assert len(saved) == 1 and saved[0]["discussion_date"] == discussion_date
+        assert callback["notes"] in saved[0]["note"] and callback["next_action"] in saved[0]["note"]
+
+        # An imported, explicit date belongs in Upcoming. The conversation date above stays untouched.
+        await db.kitchen_stage_followups.update_one({"id": legacy_id}, {"$set": {"due_at": due_date}})
+        rows = (await api.get(ROOT, headers=owner, params={"tab": "upcoming", "search": "after the visit"})).json()["rows"]
+        assert len(rows) == 1 and rows[0]["id"] == legacy_id and rows[0]["date_only_due"]
+        scheduled_time = {"due_date": due_date, "due_time": "01:00", "reason": "Client requested a time", "expected_due_at": due_date,
+                          "idempotency_key": str(uuid4())}
+        postponed = await api.patch(f"{reminder_path}/{legacy_id}/postpone", headers=owner, json=scheduled_time)
+        assert postponed.status_code == 200, postponed.text
+        history = (await api.get(drawer_path, headers=owner)).json()["history"]
+        event = next(event for event in history if event["id"] == f"{legacy_id}:rescheduled:0")
+        assert event["note"].startswith(f"{date.fromisoformat(due_date):%d %b %Y} → ")
+        assert event["note"].endswith("Client requested a time")
+
+        completed = await api.patch(f"{reminder_path}/{legacy_id}/complete", headers=owner)
+        assert completed.status_code == 200, completed.text
+        counts = (await api.get(f"{ROOT}/summary", headers=owner)).json()["counts"]
+        assert counts["upcoming"] == len(STAGES) and counts["completed"] == 1
+        assert await db.kitchen_stage_followups.count_documents({"project_id": project_id}) == len(STAGES) + 1
+
+        await db.kitchen_projects.update_one({"id": project_id}, {"$set": {"lifecycle_status": "Lost"}})
+        paused = (await api.get(ROOT, headers=owner)).json()
+        assert paused["total"] == 1 and paused["rows"][0]["id"] == legacy_id and not paused["rows"][0]["can_update"]
+        denied = await api.patch(reminder_path, headers=owner, json=reminder(env, "Call a Lost account", due_date))
+        assert denied.status_code == 409, denied.text
+
+
+@pytest.mark.asyncio
+async def test_stage_reminder_assignees_require_access_to_the_project_and_selected_stage():
+    import auth
+    from services.access_grants import build_grant
+
+    async with environment() as env:
+        project, _ = await create_project(env)
+        project = await accepted(env, project, "convert")
+        api = env["api"]
+        owner, worker = headers(env), headers(env, "worker")
+        worker_id = env["ids"]["worker"]
+        grant = build_grant(user_id=worker_id, resource="kitchen_visit", actions=["view", "update"], floor_id="second-floor",
+                            expires_at=None, actor_id=env["ids"]["owner"], actor_name="Owner")
+        await env["db"].users.update_one({"id": worker_id}, {"$set": {"delegation_grants": [grant]}})
+        auth.invalidate_principal_cache("staff", worker_id)
+
+        for stage, eligible in [("visit", True), ("lead", False)]:
+            response = await api.get(f"{ROOT}/members", headers=owner, params={"project_id": project["id"], "stage": stage})
+            assert response.status_code == 200, response.text
+            assert (worker_id in {row["id"] for row in response.json()["rows"]}) == eligible
+
+        path = f"{ROOT}/{project['id']}"
+        for actor, stage, status in [(worker, "lead", 403), (owner, "lead", 422), (worker, "visit", 200)]:
+            result = await api.patch(path, headers=actor, json=reminder(env, "Call back", stage=stage))
+            assert result.status_code == status, result.text
 
 
 @pytest.mark.asyncio

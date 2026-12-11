@@ -2,6 +2,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Response
 
 from auth import floor_for_write, get_current_user
 from models import UserPublic
+from models_kitchen import Stage
 from services.kitchen_access import KITCHEN_FLOOR
 from services.kitchen_reminders import CreateReminder, KitchenReminders, PostponeReminder, ReminderTab
 
@@ -45,11 +46,11 @@ async def reminder_pending(response: Response, service: KitchenReminders = Depen
 
 
 @router.get("/members")
-async def reminder_members(response: Response, project_id: str | None = Query(None, max_length=128),
+async def reminder_members(response: Response, project_id: str | None = Query(None, max_length=128), stage: Stage | None = None,
                            service: KitchenReminders = Depends(reminders_service),
                            user: UserPublic = Depends(get_current_user)):
     response.headers["Cache-Control"] = "no-store"
-    return {"rows": await service.members(user, project_id)}
+    return {"rows": await service.members(user, project_id, stage)}
 
 
 @router.get("/{project_id}/next")

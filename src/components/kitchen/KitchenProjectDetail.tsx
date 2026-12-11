@@ -48,6 +48,7 @@ export function KitchenProjectDetail({ page = "stage" }: { page?: ProjectPage })
   useEffect(() => { if (lastStage.current && project?.stage !== lastStage.current) setPanel(null); lastStage.current = project?.stage; }, [project?.stage]);
   const selected = kitchenStage(parameter) || kitchenDisplayStage(project?.stage || "lead");
   const currentStage = kitchenDisplayStage(project?.stage || "lead");
+  const followupStage = selected === "order" && project?.stage === "production" ? "production" : selected;
   useEffect(() => { setDetailsExpanded(details === "1"); }, [selected, details]);
   const future = Boolean(project && KITCHEN_VISIBLE_STAGES.indexOf(selected) > KITCHEN_VISIBLE_STAGES.indexOf(kitchenDisplayStage(project.stage)));
   const path = (suffix = "") => kitchenProjectPath(state.id, suffix, returnTo);
@@ -55,6 +56,7 @@ export function KitchenProjectDetail({ page = "stage" }: { page?: ProjectPage })
   const canEditCustomer = customerAccess || canUpdate;
   const fullHistory = !project?.access_scoped && !project?.permissions?.restricted;
   const held = project?.lifecycle_status === "On Hold" || project?.lifecycle_status === "Cancelled" || project?.lifecycle_status === "Lost";
+  const followupsClosed = [project?.lifecycle_status, project?.status].some(status => status === "Lost" || status === "Cancelled");
   const back = () => { if (router.canGoBack()) router.back(); else router.replace(returnTo as any); };
   const actionLabel = project ? currentTaskLabel(project) : "Open current task";
   const disabled = !canUpdate || state.deletionReview || submission.busy && !state.backgroundSaving || state.documentSubmission.busy || loading || Boolean(failure);
@@ -130,7 +132,7 @@ export function KitchenProjectDetail({ page = "stage" }: { page?: ProjectPage })
         {selected === "lead" ? <DuplicateReview project={project} disabled={disabled || Boolean(held)} /> : null}
         <EarlyStage project={project} stage={selected} disabled={disabled || Boolean(held)} />
         <CommercialStages project={project} stage={selected} disabled={disabled || Boolean(held)} command={command} />
-        <KitchenStageFollowups key={`${project.id}:${selected}`} project={project} stage={selected} disabled={disabled} />
+        <KitchenStageFollowups key={`${project.id}:${followupStage}`} project={project} stage={followupStage} disabled={disabled || followupsClosed} />
         <KitchenCRMProjectHistory projectId={project.id} version={project.version} />
       </View>
       <Sheet scroll visible={lostOpen} onClose={() => setLostOpen(false)} title="Mark customer as lost" testID="kitchen-lost-sheet"><View style={{ gap: spacing.md }}><Text style={type.body}>Record why this customer was lost. This closes the project for changes.</Text><TextField label="Lost reason" value={lostReason} onChangeText={setLostReason} multiline testID="kitchen-lost-reason" /><Button label="Mark customer as lost" variant="danger" disabled={!lostReason.trim() || disabled} loading={submission.busy} onPress={() => { void command("mark_lost", { reason: lostReason.trim() }).then(ok => { if (ok) setLostOpen(false); }); }} testID="kitchen-confirm-lost" /></View></Sheet>
