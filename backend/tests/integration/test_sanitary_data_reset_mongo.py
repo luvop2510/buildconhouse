@@ -178,7 +178,7 @@ def test_ground_customer_reset_does_not_change_sanitary_or_stock():
     asyncio.run(run())
 
 
-def test_owner_can_delete_directly_and_reset_floor_over_http(monkeypatch):
+def test_owner_can_delete_directly_and_legacy_reset_requires_safe_settings_flow(monkeypatch):
     from uuid import uuid4
     from fastapi import FastAPI
     import httpx
@@ -211,10 +211,9 @@ def test_owner_can_delete_directly_and_reset_floor_over_http(monkeypatch):
                 assert response.status_code == 200, response.text
                 request = str(uuid4())
                 response = await http.post('/api/customers/floor-reset', json={'request_id':request})
-                assert response.status_code == 200, response.text
-                assert await db.customers.count_documents({'floor_id':FLOOR}) == 0
-                generation = await http.get('/api/quotations/floor-reset-generation')
-                assert generation.status_code == 200 and generation.json()['generation'] == request
+                assert response.status_code == 410, response.text
+                assert "Reset Floor Data" in response.json()["detail"]
+                assert await db.customers.count_documents({'floor_id':FLOOR}) == 1
         finally:
             await client.drop_database(db.name)
             client.close()

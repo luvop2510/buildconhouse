@@ -1,12 +1,13 @@
 import assert from 'node:assert/strict';
 import { collectPagedExportRows as collectTileExportRows } from '../src/utils/pagedExcel.ts';
+import { formatTileQuantities } from '../src/utils/tileOrderQuantities.ts';
 import { readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
 import ts from 'typescript';
 const cellModule = { exports: {} };
 runInNewContext(ts.transpileModule(readFileSync(new URL('../src/utils/tileOrdersExcel.ts', import.meta.url), 'utf8'), {
   compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS },
-}).outputText, { exports: cellModule.exports, require: () => ({ collectPagedExportRows: collectTileExportRows }) });
+}).outputText, { exports: cellModule.exports, require: () => ({ collectPagedExportRows: collectTileExportRows, formatTileQuantities }) });
 const { tileExportCells } = cellModule.exports;
 
 const controller = new AbortController();
@@ -29,6 +30,8 @@ assert.equal(cancelledReads, 1);
 const cells = tileExportCells('dispatch-list', [{ customer_name: 'Customer', brand_name: 'Brand', tile_name: 'Tile', tile_size: '60x60', sku: 'SKU', boxes: 2, quantity_unit: 'Pieces', source: 'Godown', dispatch_number: 'DSP-1', dispatch_date: '2026-10-30', chalan_number: 'CH-1', vehicle_number: null, driver_name: null, status: 'Delivered', performed_by_name: 'Staff' }]);
 assert.equal(cells[1][5], 2); assert.equal(cells[1][6], 'Pieces');
 assert.equal(cells[0].length, cells[1].length);
+const mixed = tileExportCells('customer', [{ brands: [], total_products: 2, total_boxes: 54, quantities_by_unit: { Box: 4, Bag: 50 } }]);
+assert.equal(mixed[1][6], '4 boxes · 50 bags');
 console.log('Tile Excel: complete pagination, limits, changed datasets, cancellation and quantity units pass');
 
 // Exercise the real button hook: repeated taps and ordinary rerenders keep one export alive.

@@ -1,3 +1,4 @@
+import { formatTileQuantities, tileOperationalUnit } from "@/src/utils/tileOrderQuantities";
 import { filterValues, toggleFilterValue } from "@/src/utils/filters";
 // frontend/app/(admin)/tiles/orders/index.tsx
 // Ground Floor → Tiles → Tile Orders — four tabs matching how BuildCon
@@ -109,8 +110,8 @@ function timestamp(value: string | undefined | null) {
   return value ? value.slice(0, 16).replace("T", " ") : "—";
 }
 
-function quantityLabel(value: number | string, unit?: "Box" | "Pieces") {
-  return `${value} ${unit === "Pieces" ? "pieces" : "boxes"}`;
+function quantityLabel(value: number | string, unit?: string) {
+  return `${value} ${tileOperationalUnit(unit)}`;
 }
 
 function TileOrdersNavigator({ value, onChange }: {
@@ -355,7 +356,7 @@ export default function TileOrdersScreen() {
     },
     {
       key: "boxes", label: "QTY", width: 84, align: "right",
-      render: (order) => <CellNumber value={order.total_boxes} />,
+      render: (order) => <CellNumber value={formatTileQuantities(order.quantities_by_unit, order.total_boxes)} />,
     },
     {
       // 180px is the narrowest this column can be before the longest pill
@@ -575,7 +576,7 @@ export default function TileOrdersScreen() {
           key={order.id}
           testID={`tile-orders-customer-${order.id}`}
           accessibilityRole="button"
-          accessibilityLabel={`Open tile order ${order.number} for ${order.customer_name}, ${order.overall_status}, ${order.total_products} products, quantity ${order.total_boxes}`}
+          accessibilityLabel={`Open tile order ${order.number} for ${order.customer_name}, ${order.overall_status}, ${order.total_products} products, quantity ${formatTileQuantities(order.quantities_by_unit, order.total_boxes)}`}
           accessibilityHint="Opens order details and movement actions"
           onPress={() => openCustomerOrder(order.id)}
           style={({ pressed }) => [styles.customerRow, isTablet && styles.customerRowTablet, pressed && styles.customerRowPressed]}
@@ -598,7 +599,7 @@ export default function TileOrdersScreen() {
           </View>
           <View style={[styles.customerFacts, isTablet && styles.customerFactsTablet]}>
             <View style={styles.customerQuantity}><Text style={styles.customerFactLabel}>PRODUCTS</Text><Text style={styles.customerFactValue}>{order.total_products}</Text></View>
-            <View style={styles.customerQuantity}><Text style={styles.customerFactLabel}>QTY</Text><Text style={styles.customerFactValue}>{order.total_boxes}</Text></View>
+            <View style={styles.customerQuantity}><Text style={styles.customerFactLabel}>QTY</Text><Text style={styles.customerFactValue}>{formatTileQuantities(order.quantities_by_unit, order.total_boxes)}</Text></View>
             <View style={[styles.customerStatus, isTablet && styles.customerStatusTablet]}><Text style={styles.customerFactLabel}>STATUS</Text><Text style={styles.customerStatusValue}>{order.overall_status}</Text></View>
             {isTablet ? <View style={styles.customerQuantity}><Text style={styles.customerFactLabel}>WAITING</Text><Text style={styles.customerFactValue}>{order.waiting_days}d</Text></View> : null}
             {isTablet ? <Text style={styles.customerReference}>{order.completion_percentage}% complete</Text> : null}

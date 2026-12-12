@@ -135,6 +135,7 @@ function SettingsWorkspace() {
     { icon: "user-plus", label: "Walk-in setup", hint: "Manage lead sources", href: "/(admin)/settings-walkins", testId: "settings-nav-walkins", roles: ["owner", "admin", "manager"] },
     ...(catalogueManagement ? [{ icon: "package" as const, label: "Catalogue Management", hint: "Products, price workbooks and import history", href: "/(admin)/settings-catalogue-management", testId: "settings-nav-catalogue-management" }] : []),
     { icon: "database", label: "Catalog tools", hint: "Import, export, backup", href: "/(admin)/settings-catalog", testId: "settings-nav-catalog" },
+    { icon: "database", label: "Reset Floor Data", hint: "Review and back up customer records", href: "/(admin)/settings-floor-data", testId: "settings-nav-floor-data", roles: ["owner"] },
     { icon: "activity", label: "System", hint: "Health, version, storage", href: "/(admin)/settings-system", testId: "settings-nav-system" },
     { icon: "file-text", label: "Privacy & data", hint: "What we collect, deletion requests", href: "/(admin)/settings-privacy", testId: "settings-nav-privacy" },
     { icon: "file-text", label: "Terms of service", hint: "Usage terms & account terms", href: "/(admin)/settings-terms", testId: "settings-nav-terms" },
@@ -184,6 +185,7 @@ function SettingsWorkspace() {
       {[
         ...(catalogueManagement ? [{ title: "Catalogue", ids: ["catalogue-management"] }] : []),
         { title: "Business & documents", ids: ["company", "pdf", "catalog", "walkins"] },
+        ...(staff?.role === "owner" ? [{ title: "Data Management", ids: ["floor-data"] }] : []),
         { title: "People & access", ids: ["team"] },
         { title: "Preferences & support", ids: ["notifications", "system", "privacy", "terms"] },
       ].filter(group => !staff?.custom_access || group.ids.includes("privacy") || group.ids.includes("catalogue-management")).map(group => (

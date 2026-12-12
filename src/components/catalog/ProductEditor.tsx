@@ -18,6 +18,7 @@ import { api } from "@/src/api/client";
 import { useFloorAccess } from "@/src/hooks/use-floor-access";
 import { useActionAccess } from "@/src/hooks/use-permissions";
 import { useAuth } from "@/src/state/auth";
+import { CHEMICAL_CATEGORY, ChemicalFields, editableChemical, isTileChemical, parseChemical, type ChemicalDraft } from "@/src/components/catalog/ChemicalFields";
 import { ProductImageManagerBody } from "@/src/components/catalog/ProductImageManager";
 import { editableTilePricingUnit, TilePricingUnitField } from "@/src/components/catalog/TilePricingUnitField";
 import { editableTilePackaging, parseTilePackaging, TilePackagingFields, TileVariantForm, type TilePackagingDraft } from "@/src/components/catalog/TileVariantForm";
@@ -37,9 +38,10 @@ type VariantOption = { id?: string | null; sku: string; size?: string | null; fi
 type EditableProduct = {
   id: string; name: string; sku: string; brand_id: string; category_id: string;
   family_name: string; finish: string; colour: string; variant_label: string;
-  description: string; size: string; mrp: number; price: number | string; price_unit: string;
-  needsPricing: boolean;
+  description: string; size: string; mrp: string; price: number | string; price_unit: string;
+  needsPricing: boolean; isChemical: boolean;
   tile_packaging: TilePackagingDraft;
+  chemical_packaging: ChemicalDraft;
   dimension_image_urls: string[]; seat_cover_image_urls: string[];
   concealed_sku: string; concealed_name: string; concealed_price: number;
 };
@@ -50,10 +52,12 @@ function editableProduct(prod: Record<string, any>): EditableProduct {
     id: prod.id, name: prod.name || "", sku: prod.sku || "",
     brand_id: prod.brand_id || "", category_id: prod.category_id || "",
     variant_label: prod.variant_label || "", family_name: prod.family_name || "", finish: prod.finish || "", colour: prod.colour || "",
-    description: prod.description || "", size: prod.size || "", mrp: Number(prod.mrp) || 0,
+    description: prod.description || "", size: prod.size || "", mrp: String(prod.mrp ?? ""),
     price: needsPricing ? "" : Number(prod.price) || 0,
     price_unit: needsPricing ? "" : editableTilePricingUnit(prod.specs),
     tile_packaging: editableTilePackaging(prod.specs),
+    chemical_packaging: editableChemical(prod.specs),
+    isChemical: isTileChemical(prod.specs),
     needsPricing,
     dimension_image_urls: prod.dimension_image_urls || [],
     seat_cover_image_urls: prod.seat_cover_image_urls || [],
@@ -181,7 +185,7 @@ export function ProductEditor({
     if (!original || !form) return {} as Record<string, unknown>;
     const out: Record<string, unknown> = {};
     (Object.keys(form) as (keyof EditableProduct)[]).forEach((k) => {
-      if (k === "id" || k === "needsPricing") return;
+      if (k === "id" || k === "needsPricing" || k === "isChemical") return;
       if (k === "price" && String(form.price).trim() && Number(form.price) === Number(original.price)) return;
       if (JSON.stringify(form[k]) !== JSON.stringify(original[k])) out[k] = form[k];
     });
@@ -199,7 +203,16 @@ export function ProductEditor({
     if (!visible || !editId || !form || !original || form.id !== editId
         || !hasChanges || pendingSave.current || uploadingKind || productDeletion.deleting) return;
     const body = { ...dirty };
-    if (original.needsPricing && ("price_unit" in body || "price" in body || "mrp" in body)) {
+    if ("mrp" in body) {
+      const mrp = form.mrp.trim();
+      if (mrp && (!/^(?:\d+(?:\.\d*)?|\.\d+)$/.test(mrp) || !Number.isFinite(Number(mrp)))) {
+        toast.error("Enter a valid MRP.");
+        return;
+      }
+      if (mrp) body.mrp = Number(mrp);
+      else { delete body.mrp; body.clear_mrp = true; }
+    }
+    if (original.needsPricing && !form.isChemical && ("price_unit" in body || "price" in body || "mrp" in body)) {
       if (!form.price_unit || Number(form.price) <= 0) {
         toast.error("Enter the verified selling rate and choose its pricing unit.");
         return;
@@ -213,6 +226,10 @@ export function ProductEditor({
         return;
       }
       body.price = Number(rate);
+    }
+    if ("chemical_packaging" in body) {
+      try { body.chemical_packaging = parseChemical(form.chemical_packaging); }
+      catch (error) { toast.error(error instanceof Error ? error.message : "Check the package details."); return; }
     }
     if ("tile_packaging" in body) {
       try {
@@ -358,6 +375,7 @@ export function ProductEditor({
         <ScrollView contentContainerStyle={{ padding: spacing.lg, gap: spacing.md }} keyboardShouldPersistTaps="handled">
           {addingVariant && productId && selectedFloorId && lifecycle.current ? (
             <TileVariantForm productId={productId} floorId={selectedFloorId} lifecycle={lifecycle.current.signal}
+              chemicalDraft={form.isChemical ? form.chemical_packaging : undefined}
               onCancel={() => setAddingVariant(false)} onBusy={setCreatingVariant}
               onCreated={id => {
                 setAddingVariant(false);
@@ -425,8 +443,10 @@ export function ProductEditor({
           {tab === "General" ? (
             variantSku ? (
               <>
-                <TextField label="Size" value={form.size} onChangeText={v => set("size", v)} testID="edit-size" />
-                <TextField label="Finish" value={form.finish} onChangeText={v => set("finish", v)} testID="edit-finish" />
+                {!form.isChemical ? <>
+                  <TextField label="Size" value={form.size} onChangeText={v => set("size", v)} testID="edit-size" />
+                  <TextField label="Finish" value={form.finish} onChangeText={v => set("finish", v)} testID="edit-finish" />
+                </> : null}
               </>
             ) : (
             <>
@@ -443,12 +463,13 @@ export function ProductEditor({
                 <Text style={type.label}>Category</Text>
                 <Dropdown
                   label={categoryName} variant="secondary" testID="edit-category"
-                  items={categories.map((c) => ({ label: c.name, onPress: () => set("category_id", c.id) }))}
+                  items={categories.filter(c => (c.name.toUpperCase() === CHEMICAL_CATEGORY) === form.isChemical)
+                    .map((c) => ({ label: c.name, onPress: () => set("category_id", c.id) }))}
                 />
               </View>
               <TextField label="Family" value={form.family_name} onChangeText={(v) => set("family_name", v)} testID="edit-family" />
-              {isTile ? <TextField label="Size" value={form.size} onChangeText={(v) => set("size", v)} testID="edit-size" /> : null}
-              <View style={{ flexDirection: isPhone ? "column" : "row", gap: spacing.md }}>
+              {isTile && !form.isChemical ? <TextField label="Size" value={form.size} onChangeText={(v) => set("size", v)} testID="edit-size" /> : null}
+              {!form.isChemical ? <View style={{ flexDirection: isPhone ? "column" : "row", gap: spacing.md }}>
                 <View style={{ flex: 1 }}>
                   <TextField label="Finish" value={form.finish} onChangeText={(v) => set("finish", v)} testID="edit-finish" />
                 </View>
@@ -456,37 +477,38 @@ export function ProductEditor({
                   <TextField label="Color variant name" value={form.variant_label} onChangeText={(v) => set("variant_label", v)} testID="edit-variant-label" />
                   <TextField label="Colour" value={form.colour} onChangeText={(v) => set("colour", v)} testID="edit-colour" />
                 </View>
-              </View>
+              </View> : null}
               <TextField
                 label="Description" value={form.description} onChangeText={(v) => set("description", v)}
                 multiline numberOfLines={4} style={{ minHeight: 90, textAlignVertical: "top" }} testID="edit-description"
               />
-              <View style={{ gap: spacing.sm, padding: spacing.md, borderRadius: radius.md, backgroundColor: colors.surfaceSecondary }}>
+              {!form.isChemical ? <View style={{ gap: spacing.sm, padding: spacing.md, borderRadius: radius.md, backgroundColor: colors.surfaceSecondary }}>
                 <Text style={type.label}>Default concealed part</Text>
                 <Text style={type.caption}>Automatically added in new quotations. Replace or clear it here at any time.</Text>
                 <TextField label="Concealed SKU" value={form.concealed_sku} onChangeText={(v) => set("concealed_sku", v)} testID="edit-concealed-sku" autoCapitalize="characters" />
                 <TextField label="Part name (optional)" value={form.concealed_name} onChangeText={(v) => set("concealed_name", v)} testID="edit-concealed-name" />
                 <TextField label="Unit price (optional)" value={form.concealed_price ? String(form.concealed_price) : ""} keyboardType="decimal-pad" onChangeText={(v) => set("concealed_price", Number(v.replace(/[^0-9.]/g, "")) || 0)} testID="edit-concealed-price" />
-              </View>
+              </View> : null}
             </>
             )
           ) : (
             <>
-              {isTile ? <TilePricingUnitField value={form.price_unit} onChange={unit => set("price_unit", unit)}
+              {isTile && !form.isChemical ? <TilePricingUnitField value={form.price_unit} onChange={unit => set("price_unit", unit)}
                 testID="edit-pricing-unit" disabled={saving || productDeletion.deleting} /> : null}
               <TextField
-                label="MRP (₹)" value={String(form.mrp)} keyboardType="decimal-pad" testID="edit-mrp"
-                onChangeText={(v) => set("mrp", Number(v.replace(/[^0-9.]/g, "")) || 0)}
+                label="MRP (₹)" value={form.mrp} keyboardType="decimal-pad" testID="edit-mrp"
+                onChangeText={(v) => set("mrp", v)}
               />
               <TextField
-                label={isTile ? "Selling rate (₹)" : "Offer price (₹)"}
+                label={form.isChemical ? "Base rate per package (₹)" : isTile ? "Selling rate (₹)" : "Offer price (₹)"}
                 helper={form.needsPricing ? "Confirm the supplier rate and unit before quoting."
                   : isTile ? "Review the selling rate for the selected pricing unit." : "Leave equal to MRP for no discount."}
                 value={String(form.price)}
                 keyboardType="decimal-pad" testID="edit-price"
                 onChangeText={(v) => set("price", isTile ? v : Number(v.replace(/[^0-9.]/g, "")) || 0)}
               />
-              {isTile ? <TilePackagingFields value={form.tile_packaging} onChange={packaging => set("tile_packaging", packaging)} /> : null}
+              {form.isChemical ? <ChemicalFields value={form.chemical_packaging} onChange={packaging => set("chemical_packaging", packaging)} />
+                : isTile ? <TilePackagingFields value={form.tile_packaging} onChange={packaging => set("tile_packaging", packaging)} /> : null}
               <View style={styles.currencyRow}>
                 <Text style={type.label}>Currency</Text>
                 <Text style={type.body}>₹ INR (fixed — Forge is single-currency)</Text>

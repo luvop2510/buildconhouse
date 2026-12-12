@@ -232,3 +232,59 @@ def test_pdf_printed_footer_requires_unique_evidence(tmp_path):
     assert selected.rows[0]["row"] == 3
     with pytest.raises(ValueError, match="mapped uniquely"):
         read_catalogue(path, floor_id="first-floor", operation="prices", printed_pages=(405, 405))
+
+
+def test_supplier_mapping_supports_multiple_sheets_merged_names_and_partial_rows(tmp_path):
+    path = tmp_path / "reordered.xlsx"
+    book = Workbook()
+    first = book.active
+    first.title = "Smaller sizes"
+    first.append(["Supplier catalogue"])
+    first.merge_cells("A1:G1")
+    first.append([None])
+    first.append(["Surface", "Net Area", "Our Price", "Supplier Label", "Product Size", "PCS/BOX", "Brand"])
+    first.append(["Matte", 15.5, 250, "Travertine", "600X1200", 2, "Supplier"])
+    first.append(["Satin", 15.5, 220, None, "600X1200", 2])
+    first.append(["Polished", 15.5, "unknown", "Travertine", "600X1200", 2, "Other brand"])
+    first.merge_cells("D4:D5")
+    first.merge_cells("G4:G5")
+    second = book.create_sheet("Larger sizes")
+    second.append(["Name", "Size", "Finishes", "Price", "Box in PIS", "Box SQFT"])
+    second.append(["Travertine", "1200X2400", "Matte", "360 per SQFT", 1, 31])
+    book.save(path)
+
+    baseline = read_catalogue(path, floor_id="ground-floor", operation="sync", brand="Supplier")
+    assert [mapping["row"] for mapping in baseline.mappings] == [3, 1]
+    assert baseline.mappings[0]["recognized"] is False
+    assert len(baseline.rows) == 1
+
+    options = {"floor_id": "ground-floor", "operation": "sync", "brand": "Supplier", "price_unit": "sqft",
+               "columns": {"Net Area": "sqft_per_box", "Our Price": "price", "Supplier Label": "name"}}
+    mapped = read_catalogue(path, **options)
+    assert [row["row"] for row in mapped.rows] == [4, 5, 6, 2]
+    assert [row["fields"]["name"] for row in mapped.rows] == ["Travertine"] * 4
+    first, second, rejected, last = mapped.rows
+    assert not first["errors"] and not second["errors"] and not last["errors"]
+    assert first["fields"]["specs"]["sqft_per_box"] == 15.5
+    assert [first["fields"]["price"], second["fields"]["price"], last["fields"]["price"]] == [250, 220, 360]
+    assert first["sku"] != second["sku"]
+    assert len(rejected["errors"]) == 2
+    assert [row["sku"] for row in read_catalogue(path, **options).rows] == [row["sku"] for row in mapped.rows]
+
+
+def test_export_distinguishes_chemical_rate_mrp_offer_and_package(tmp_path):
+    path = tmp_path / "chemical.xlsx"
+    path.write_bytes(write_template("ground-floor", "sync", [{
+        "sku": "FIXTURE-25BAG", "name": "Fixture adhesive", "category": "TILES CHEMICALS",
+        "price": 800, "specs": {"product_type": "tiles_chemicals", "price_unit": "bag", "offer_rate": 760,
+                                "package_weight_kg": 25, "packaging_unit": "Bag", "minimum_purchase_quantity": 225,
+                                "usage_notes": "Approved for floors and walls."},
+    }]))
+    row, = read_catalogue(path, floor_id="ground-floor", operation="sync").rows
+    assert not row["errors"]
+    fields = row["fields"]
+    assert fields["price"] == 800 and "mrp" not in fields
+    assert fields["specs"]["offer_rate"] == 760
+    assert fields["specs"]["package_weight_kg"] == 25
+    assert fields["specs"]["minimum_purchase_quantity"] == 225
+    assert fields["specs"]["usage_notes"] == "Approved for floors and walls."

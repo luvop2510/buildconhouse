@@ -253,7 +253,7 @@ function isKitchenReportingRoute(segments: string[]) {
 
 function isRouteCompatibleWithFloor(segments: string[], floorId: string) {
   if (segments.includes("notifications")) return false;
-  if (floorId === KITCHEN_FLOOR_ID && !segments.includes("kitchen") && !segments.includes("dashboard") && !segments.includes("customer-profile") && !isKitchenReportingRoute(segments) && !segments.includes(CATALOGUE_MANAGEMENT_ROUTE) && !isPersonalAccountRoute(segments) && !isCustomerEditorRoute(segments)) return false;
+  if (floorId === KITCHEN_FLOOR_ID && !segments.includes("kitchen") && !segments.includes("dashboard") && !segments.includes("customer-profile") && !isKitchenReportingRoute(segments) && !segments.includes(CATALOGUE_MANAGEMENT_ROUTE) && !segments.includes("settings-floor-data") && !isPersonalAccountRoute(segments) && !isCustomerEditorRoute(segments)) return false;
   if (segments.includes("catalog") && ![SANITARY_FLOOR_ID, TILES_FLOOR_ID].includes(floorId)) return false;
   return !Object.entries(FLOOR_ROUTE_SEGMENTS).some(([restrictedFloor, roots]) => (
     restrictedFloor !== floorId && roots.some((root) => segments.includes(root))

@@ -3,12 +3,13 @@ from __future__ import annotations
 
 import base64
 import binascii
-from collections import defaultdict
+from collections import Counter, defaultdict
 import csv
 from dataclasses import dataclass, field
 from decimal import Decimal
 import hashlib
 import io
+from itertools import chain, islice
 import math
 from pathlib import Path
 import re
@@ -30,7 +31,7 @@ PRODUCT_COLUMNS = {
     "description": "Description", "size": "Size", "finish": "Finish", "finish_code": "Finish Code",
     "colour": "Colour", "material": "Material", "dimensions": "Dimensions", "variant_label": "Variant",
     "family_key": "Family Key", "family_name": "Family Name", "unit": "Unit of Measurement",
-    "mrp": "MRP", "price": "Offer Price", "tax_percent": "Tax %", "availability": "Availability",
+    "mrp": "MRP", "price": "Base Rate", "tax_percent": "Tax %", "availability": "Availability",
     "accessory_skus": "Accessory Article Nos.", "concealed_skus": "Concealed Article Nos.",
     "image": "Product Image", "dimension_image": "Dimension Diagram",
 }
@@ -38,13 +39,19 @@ TILE_COLUMNS = {
     "price_unit": "Price Unit", "pcs_per_box": "Pieces per Box", "sqft_per_box": "Square Feet per Box",
     "rate_per_sqft": "Rate per Square Foot",
 }
+CHEMICAL_COLUMNS = {
+    "product_type": "Product Type", "package_weight_kg": "Weight (KG)", "packaging_unit": "Packaging",
+    "offer_rate": "Offer Rate", "chemical_classification": "Chemical Classification",
+    "usage_notes": "Usage Notes", "minimum_purchase_quantity": "Minimum Purchase Quantity",
+}
 PRICE_COLUMNS = {
     "sku": "Article No.", "name": "Product Name", "current_mrp": "Current MRP", "new_mrp": "New MRP",
+    "current_base_rate": "Current Base Rate", "new_base_rate": "New Base Rate", "price_unit": "Price Unit",
 }
 IMAGE_COLUMNS = {"sku": "Article No.", "name": "Product Name", "image": "Product Image", "dimension_image": "Dimension Diagram"}
-NUMERIC_COLUMNS = {"mrp", "price", "current_mrp", "new_mrp", "tax_percent", "sqft_per_box", "rate_per_sqft"}
-TEXT_LIMITS = {"sku": 200, "name": 200, "description": 4_000}
-SPEC_FIELDS = {*TILE_COLUMNS, "tax_percent", "unit", "availability"}
+NUMERIC_COLUMNS = {"mrp", "price", "current_mrp", "new_mrp", "tax_percent", "sqft_per_box", "rate_per_sqft", "offer_rate", "package_weight_kg", "minimum_purchase_quantity", "current_base_rate", "new_base_rate"}
+TEXT_LIMITS = {"sku": 200, "name": 200, "description": 4_000, "usage_notes": 4_000}
+SPEC_FIELDS = {*TILE_COLUMNS, *CHEMICAL_COLUMNS, "tax_percent", "unit", "availability"}
 MAX_IMAGE_BYTES = 12 * 1024 * 1024
 MAX_TOTAL_IMAGE_BYTES = 100 * 1024 * 1024
 PRICE_NUMBER = re.compile(
@@ -72,6 +79,7 @@ class CatalogueExtraction:
     rows: list[dict] = field(default_factory=list)
     images: dict[str, SourceImage] = field(default_factory=dict)
     warnings: list[str] = field(default_factory=list)
+    mappings: list[dict] = field(default_factory=list)
 
 
 def _header(value) -> str:
@@ -80,15 +88,29 @@ def _header(value) -> str:
 
 ALIASES = {
     _header(label): key
-    for key, label in {**PRODUCT_COLUMNS, **TILE_COLUMNS, **PRICE_COLUMNS}.items()
+    for key, label in {**PRODUCT_COLUMNS, **TILE_COLUMNS, **CHEMICAL_COLUMNS, **PRICE_COLUMNS}.items()
 }
-ALIASES.update({key: key for key in PRODUCT_COLUMNS.keys() | TILE_COLUMNS.keys() | PRICE_COLUMNS.keys()})
+ALIASES.update({key: key for key in PRODUCT_COLUMNS.keys() | TILE_COLUMNS.keys() | CHEMICAL_COLUMNS.keys() | PRICE_COLUMNS.keys()})
 ALIASES.update({
     "article": "sku", "article_number": "sku", "art_no": "sku", "article_code": "sku", "product_code": "sku",
     "product_description": "description", "product_discription": "description",
     "item_code": "sku", "item_no": "sku", "code": "sku", "product": "name", "floor": "department",
     "floor_id": "department", "brand_name": "brand", "category_name": "category", "color": "colour",
     "variant_label": "variant_label", "dealer_price": "price", "selling_price": "price", "trade_price": "price",
+    "name": "name", "item_name": "name", "product_size": "size", "finishes": "finish", "surface": "finish",
+    "rate": "price", "rate_per_pcs": "price", "rate_per_piece": "price", "rate_pcs": "price",
+    "rate_sqft": "price", "rate_per_sqft": "rate_per_sqft", "rate_per_box": "price", "rate_per_bag": "price",
+    "base_rate_per_bag": "price", "base_rate_per_sqft": "price", "base_rate_per_box": "price",
+    "price_per_sqft": "price", "price_per_piece": "price", "price_per_box": "price", "price_per_bag": "price",
+    "offer": "offer_rate", "offer_price": "offer_rate", "selling_price": "offer_rate",
+    "m_r_p": "mrp", "company": "brand", "company_name": "brand",
+    "coverage": "sqft_per_box", "sq_ft_box": "sqft_per_box", "sqft_box": "sqft_per_box",
+    "box_sq_ft": "sqft_per_box", "box_in_pis": "pcs_per_box", "box_in_pcs": "pcs_per_box",
+    "kg": "package_weight_kg", "weight": "package_weight_kg", "net_weight": "package_weight_kg",
+    "net_weight_kg": "package_weight_kg", "bag": "packaging_unit", "bags": "packaging_unit",
+    "packaging_unit": "packaging_unit", "application": "usage_notes", "application_notes": "usage_notes",
+    "classification": "chemical_classification", "moq": "minimum_purchase_quantity",
+    "sr": "serial", "sr_no": "serial", "serial_number": "serial",
     "list_price": "mrp", "mrp_inr": "mrp", "new_price": "new_mrp", "old_mrp": "current_mrp",
     "image": "image", "photo": "image", "product_photo": "image", "picture": "image",
     "box_sqft": "sqft_per_box", "sq_ft_per_box": "sqft_per_box", "rate_per_sq_ft": "rate_per_sqft",
@@ -167,25 +189,29 @@ def _normalized_unit(value) -> str:
     units = {
         "piece": "piece", "pieces": "piece", "per_piece": "piece", "pcs": "piece", "tile": "piece",
         "box": "box", "per_box": "box", "sqft": "sqft", "sq_ft": "sqft", "square_foot": "sqft",
-        "per_sqft": "sqft", "per_sq_ft": "sqft", "per_square_foot": "sqft",
+        "boxes": "box", "per_boxes": "box", "per_pieces": "piece",
+        "per_sqft": "sqft", "per_sq_ft": "sqft", "per_square_foot": "sqft", "square_feet": "sqft",
+        "bag": "bag", "bags": "bag", "per_bag": "bag", "per_bags": "bag", "per_pcs": "piece",
     }
     unit = units.get(_header(value))
     if unit is None:
-        raise ValueError("Choose Piece, Box or Sqft.")
+        raise ValueError("Choose Piece, Box, Sqft or Bag.")
     return unit
 
 
 def new_product_issues(fields: dict, floor_id: str, *, allow_unpriced: bool = False) -> list[str]:
     """Check fields required for a new SKU, including in an otherwise partial sync."""
-    absent = [PRODUCT_COLUMNS[key] for key in ("name", "category", "mrp") if key not in fields]
+    absent = [PRODUCT_COLUMNS[key] for key in ("name", "category") if not fields.get(key)]
+    if not allow_unpriced and not {"price", "mrp"} & fields.keys():
+        absent.append("Base Rate or MRP")
     if floor_id == "ground-floor":
-        if not fields.get("size"):
-            absent.append("Size")
         specs = fields.get("specs", {})
         unit = specs.get("price_unit")
         if not unit and not allow_unpriced:
             absent.append("Price Unit")
-        elif allow_unpriced or unit == "box" or unit == "sqft" and {"pcs_per_box", "sqft_per_box"} & specs.keys():
+        if unit == "bag" and not specs.get("package_weight_kg"):
+            absent.append("Package Weight")
+        if unit == "box" or unit == "sqft" and {"pcs_per_box", "sqft_per_box"} & specs.keys():
             for key in ("pcs_per_box",) if unit == "box" else ("pcs_per_box", "sqft_per_box"):
                 if not specs.get(key):
                     absent.append(TILE_COLUMNS[key])
@@ -197,15 +223,19 @@ def _parse_row(row: int, sheet: str, cells: list[tuple[str, str, object, str, st
     fields, errors = output["fields"], output["errors"]
     specs = {}
     for key, label, value, fmt, cell_type in cells:
-        if _blank(value) and key != "sku":
+        if _blank(value):
             continue
-        if operation == "prices" and key not in {"sku", "department", "brand", "current_mrp", "new_mrp"}:
+        if not key or key == "serial":
+            continue
+        if operation == "prices" and key not in {
+            "sku", "name", "size", "finish", "department", "brand", "current_mrp", "new_mrp",
+            "price", "rate_per_sqft", "price_unit", "package_weight_kg", "packaging_unit",
+            "current_base_rate", "new_base_rate", "offer_rate",
+        }:
             continue
         try:
             if cell_type in {"f", "e"}:
                 raise ValueError("Paste a value in place of a formula or spreadsheet error.")
-            if not key:
-                raise ValueError("Unsupported catalogue column.")
             if key == "sku":
                 output["sku"] = _article(value, fmt)
             elif key == "department":
@@ -215,26 +245,46 @@ def _parse_row(row: int, sheet: str, cells: list[tuple[str, str, object, str, st
             elif key == "brand":
                 if brand and _identity(_text(value, key)) != _identity(brand):
                     raise ValueError("Does not match the selected brand.")
-            elif operation == "prices":
-                if key in {"current_mrp", "new_mrp"}:
-                    fields[key] = _number(value)
-            elif operation == "images" and key not in {"image", "dimension_image"}:
+            elif operation == "prices" and key in {"current_mrp", "new_mrp", "current_base_rate"}:
+                fields[key] = _number(value)
+            elif operation == "images" and key not in {"name", "size", "finish", "image", "dimension_image",
+                                                        "package_weight_kg", "packaging_unit"}:
                 continue
             elif key in {"image", "dimension_image"}:
                 raise ValueError("Insert the product picture as an embedded image and leave the cell text empty.")
-            elif key in TILE_COLUMNS and floor_id != "ground-floor":
+            elif key in (TILE_COLUMNS.keys() | CHEMICAL_COLUMNS.keys()) and floor_id != "ground-floor" and key != "offer_rate":
                 raise ValueError("This field is available on the Tiles template only.")
             elif key in {"current_mrp", "new_mrp"}:
                 raise ValueError("Use a price update for this column.")
             elif key in NUMERIC_COLUMNS:
                 if key == "tax_percent" and fmt.endswith("%") and isinstance(value, (int, float)) and not isinstance(value, bool):
                     value *= 100
+                if key == "package_weight_kg" and isinstance(value, str):
+                    value = re.sub(r"\s*kgs?\s*$", "", value, flags=re.I)
+                if key in {"price", "new_base_rate", "rate_per_sqft", "offer_rate"} and isinstance(value, str):
+                    amount = re.fullmatch(r"(.*?\d)\s*(?:per\s*|/\s*)?(pcs|pieces?|sq\.?\s*ft\.?|square feet|boxes|box|bags?)",
+                                          value.strip(), re.I)
+                    if amount:
+                        value = amount[1]
+                        specs.setdefault("price_unit", _normalized_unit(amount[2]))
+                if key == "price" and (unit := _unit_in_header(label)):
+                    specs.setdefault("price_unit", unit)
                 number = _number(value, percent=key == "tax_percent")
+                if key == "package_weight_kg" and number <= 0:
+                    raise ValueError("Enter a package weight greater than zero.")
+                if key == "minimum_purchase_quantity" and (number <= 0 or not number.is_integer()):
+                    raise ValueError("Enter a positive whole quantity.")
                 if key == "sqft_per_box" and number <= 0:
                     raise ValueError("Enter coverage greater than zero.")
-                (specs if key in SPEC_FIELDS else fields)[key] = number
+                (specs if key in SPEC_FIELDS else fields)[key] = int(number) if key == "minimum_purchase_quantity" else number
             elif key == "price_unit":
                 specs[key] = _normalized_unit(value)
+            elif key == "packaging_unit" and (
+                _header(label) in {"bag", "bags"} and not isinstance(value, str)
+            ):
+                specs[key] = "Bag"
+            elif key == "product_type":
+                specs[key] = _header(_text(value, key))
             elif key == "pcs_per_box":
                 number = _number(value)
                 if number <= 0 or not number.is_integer():
@@ -252,50 +302,201 @@ def _parse_row(row: int, sheet: str, cells: list[tuple[str, str, object, str, st
                 (specs if key in SPEC_FIELDS else fields)[key] = _text(value, key)
         except (ValueError, OverflowError) as exc:
             errors.append(f"{label}: {exc}")
+    if "rate_per_sqft" in specs:
+        specs.setdefault("price_unit", "sqft")
+    if "offer_rate" in specs and "price" not in fields and "mrp" in fields and not specs.get("package_weight_kg"):
+        # Older BuildCon templates named the only sale-price column Offer Price.
+        fields["price"] = specs.pop("offer_rate")
     if specs:
         fields["specs"] = specs
-    if operation == "add":
-        errors.extend(new_product_issues(fields, floor_id))
     return output
 
 
-def _column_mapping(headers, operation: str) -> list[tuple[str, str]]:
-    mapping = []
-    seen = set()
-    for header in headers:
-        label = str(header).strip() if header is not None else ""
-        key = ALIASES.get(_header(label), "")
+def _unit_in_header(label: str) -> str | None:
+    words = _header(label)
+    for suffix, unit in (("sqft", "sqft"), ("sq_ft", "sqft"), ("piece", "piece"), ("pcs", "piece"),
+                         ("box", "box"), ("bag", "bag")):
+        if words.endswith("_" + suffix):
+            return unit
+    return None
+
+
+def _column_mapping(headers, operation: str, overrides: dict) -> list[tuple[str, str]]:
+    pairs = []
+    for raw in headers:
+        label = str(raw).strip()[:200] if raw is not None else ""
+        normalized = _header(label)
+        key = overrides.get(normalized, ALIASES.get(normalized, ""))
         if operation == "prices" and key == "mrp":
             key = "new_mrp"
-        if key and key in seen:
-            raise ValueError(f"Multiple columns map to {label}. Keep only one.")
-        seen.add(key)
-        mapping.append((key, label))
-    if "sku" not in seen:
-        raise ValueError("The worksheet must contain an Article No. column in the first row.")
-    if operation == "prices" and "new_mrp" not in seen:
-        raise ValueError("The worksheet must contain a New MRP or MRP column.")
-    return mapping
+        if operation == "prices" and key == "offer_rate" and normalized == "offer_price" and normalized not in overrides:
+            key = ""
+        pairs.append((key, label))
+    if not any(key == "name" for key, _ in pairs):
+        pairs = [("name" if key == "description" else key, label) for key, label in pairs]
+    return pairs
 
 
-def _tabular_rows(records, sheet: str, floor_id: str, operation: str, brand: str | None) -> tuple[list[dict], int | None, int | None]:
-    records = iter(records)
-    headers = next(records, ())
-    mapping = _column_mapping((value for value, _, _ in headers), operation)
+def _detect_headers(records, operation: str, overrides: dict, header_row: int | None):
+    candidates = list(islice(records, max(50, header_row or 0)))
+    if not candidates:
+        return None
+    scored = []
+    for index, record in enumerate(candidates):
+        mapping = _column_mapping((value for value, _, _ in record), operation, overrides)
+        keys = {key for key, _ in mapping if key and key != "serial"}
+        score = len(keys) if keys & {"sku", "name"} and len(keys) > 1 else 0
+        if index + 1 == header_row:
+            return index + 1, mapping, chain(candidates[index + 1:], records), bool(score)
+        scored.append((score, -index, mapping))
+    score, negative_index, mapping = max(scored)
+    if not score:
+        # Give the employee actual headings to map even when the auto-detection had no match.
+        for index, record in enumerate(candidates):
+            if sum(isinstance(value, str) and bool(value.strip()) for value, _, _ in record) >= 2:
+                return index + 1, _column_mapping((value for value, _, _ in record), operation, overrides), chain(candidates[index + 1:], records), False
+        return None
+    index = -negative_index
+    return index + 1, mapping, chain(candidates[index + 1:], records), True
+
+
+def _package_product(fields: dict, *, bag_column: bool) -> None:
+    specs = fields.get("specs") or {}
+    if specs.get("package_weight_kg") and (bag_column or _header(specs.get("packaging_unit")) in {"bag", "bags"}):
+        specs.setdefault("price_unit", "bag")
+        specs.setdefault("packaging_unit", "Bag")
+    if specs.get("price_unit") != "bag" and specs.get("product_type") != "tiles_chemicals":
+        return
+    fields["specs"] = specs
+    specs["product_type"] = "tiles_chemicals"
+    specs.setdefault("price_unit", "bag")
+    specs.setdefault("packaging_unit", "Bag")
+    fields.setdefault("category", "TILES CHEMICALS")
+    if name := fields.get("name"):
+        classification = re.search(r"\(([^()]+)\)", name)
+        if classification:
+            specs.setdefault("chemical_classification", classification[1])
+        display = re.sub(r"\s*\b\d+(?:\.\d+)?\s*kgs?\b", "", name, count=1, flags=re.I)
+        display = re.sub(r"\s+\d+(?:\.\d+)?\s*MT\s+TRUCK\s*LOAD\s*$", "", display, flags=re.I)
+        fields["name"] = display.strip()
+        fields.setdefault("description", name)
+    if weight := specs.get("package_weight_kg"):
+        fields.setdefault("variant_label", f"{weight:g} kg · {specs['packaging_unit']}")
+
+
+def _complete_supplier_row(row: dict, floor_id: str, operation: str, brand: str | None, price_unit: str | None,
+                           *, bag_column: bool, flex: bool) -> None:
+    from .adapters.tile_catalog_2026 import tile_internal_sku
+
+    fields = row["fields"]
+    specs = fields.get("specs", {})
+    if price_unit and floor_id == "ground-floor" and not specs.get("price_unit"):
+        fields.setdefault("specs", specs)["price_unit"] = price_unit
+    if floor_id == "ground-floor":
+        _package_product(fields, bag_column=bag_column)
+    specs = fields.get("specs", {})
+    if operation != "prices" and "offer_rate" in specs and "price" not in fields and "mrp" not in fields:
+        fields["price"] = specs["offer_rate"]
+    if floor_id == "ground-floor" and specs.get("price_unit") == "sqft" and "price" in fields:
+        specs.setdefault("rate_per_sqft", fields["price"])
+    if (flex or not row["sku"]) and floor_id == "ground-floor" and operation in {"add", "sync"} and fields.get("name") and "category" not in fields:
+        fields["category"] = "Tiles"
+        row["derived_category"] = True
+    if operation == "prices":
+        base_rate = fields.get("new_base_rate", fields.get("price", specs.get("rate_per_sqft")))
+        if base_rate is not None:
+            row["source_base_rate"] = base_rate
+        if "offer_rate" in specs:
+            row["source_offer_rate"] = specs["offer_rate"]
+        fields.pop("price", None)
+        fields.pop("new_base_rate", None)
+    if not row["sku"] and fields.get("name"):
+        name = fields["name"]
+        size = fields.get("size") or ""
+        finish = fields.get("finish") or ""
+        if specs.get("price_unit") == "bag" and (weight := specs.get("package_weight_kg")):
+            weight_key = f"{weight:g}".replace(".", "P")
+            size = f"{weight_key}KG-{specs.get('packaging_unit', '')}"
+        row["sku"] = tile_internal_sku(brand or "", name, size, finish)
+        row["supplier_identity"] = {"name": name, "size": fields.get("size"), "finish": finish, "specs": specs}
+    if (floor_id == "ground-floor" and fields.get("name") and operation in {"add", "sync", "update"}
+            and (flex or row.get("supplier_identity") or specs.get("price_unit") == "bag")):
+        row["group_supplier_variant"] = True
+    if operation == "prices" and not row.get("supplier_identity"):
+        for key in ("name", "size", "finish"):
+            fields.pop(key, None)
+    if not row["sku"]:
+        row["errors"].append("Identify the product using its name or catalogue article number.")
+    if "price" in fields and floor_id == "ground-floor" and not specs.get("price_unit"):
+        row["errors"].append("Set or map the supplier's pricing unit before importing this rate.")
+    if operation == "add" and not row.get("supplier_identity"):
+        row["errors"].extend(new_product_issues(fields, floor_id))
+
+
+def _add_continuation(previous: dict, text: str) -> None:
+    fields = previous["fields"]
+    specs = fields.setdefault("specs", {})
+    spec_notes = "\n".join(filter(None, (specs.get("usage_notes"), text)))
+    description = "\n".join(filter(None, (fields.get("description"), text)))
+    if len(spec_notes) > 4_000 or len(description) > 4_000:
+        previous["errors"].append("Product description exceeds the import limit.")
+        return
+    specs["usage_notes"] = spec_notes
+    fields["description"] = description
+    minimum = re.search(r"\b(?:MINIMUM|MIN\.?)\s+(\d+)\s+BAGS?\b", text, flags=re.I)
+    if minimum and specs.get("price_unit") == "bag":
+        specs.setdefault("minimum_purchase_quantity", int(minimum[1]))
+
+
+def _tabular_rows(records, sheet: str, floor_id: str, operation: str, brand: str | None, *,
+                  overrides: dict | None = None, price_unit: str | None = None, header_row: int | None = None,
+                  merged_names: dict | None = None) -> tuple[list[dict], list[tuple[int | None, str]], dict] | None:
+    found = _detect_headers(iter(records), operation, overrides or {}, header_row)
+    if not found:
+        return None
+    start, mapping, records, recognized = found
+    keys = {key for key, _ in mapping}
+    conflicts = {key for key, count in Counter(key for key, _ in mapping if key).items() if count > 1}
+    review = {"sheet": sheet, "row": start, "recognized": recognized and not conflicts,
+              "columns": [{"label": label, "field": key or ""} for key, label in mapping if label]}
     rows = []
-    for row_number, record in enumerate(records, start=2):
-        if not any(not _blank(value) for value, _, _ in record):
+    if not recognized:
+        return rows, [], review
+    bag_column = any(_header(label) in {"bags", "bag"} for key, label in mapping if key == "packaging_unit")
+    use_bag_image = bag_column and "image" not in keys
+    images = [(index, "dimension" if key == "dimension_image" else "hero") for index, (key, label) in enumerate(mapping)
+              if key in {"image", "dimension_image"} or use_bag_image and _header(label) in {"bag", "bags"}]
+    previous = None
+    for row_number, record in enumerate(records, start=start + 1):
+        cells = [(*mapping[index], value, fmt, cell_type)
+                 for index, (value, fmt, cell_type) in enumerate(record) if index < len(mapping)]
+        useful = {key for key, _, value, _, _ in cells if key and not _blank(value)}
+        if not useful:
             continue
+        if (previous and useful <= {"name", "description", "usage_notes"}
+                and operation in {"add", "update", "sync"}):
+            continuation = next((value for key, _, value, _, _ in cells
+                                 if key in useful and isinstance(value, str) and value.strip()), None)
+            if continuation and re.match(r"\s*(?:\(|for\b|suitable\b|application\b|minimum\b|usage\b)", continuation, re.I):
+                _add_continuation(previous, continuation.strip())
+                continue
         if len(rows) >= MAX_ROWS:
             raise ValueError("Catalogue row limit exceeded. Split the source file.")
-        cells = [
-            (*(mapping[index] if index < len(mapping) and mapping[index][1] else ("", f"Column {index + 1}")), value, fmt, cell_type)
-            for index, (value, fmt, cell_type) in enumerate(record)
-        ]
-        rows.append(_parse_row(row_number, sheet, cells, floor_id, operation, brand))
-    image_column = next((i for i, (key, _) in enumerate(mapping) if key == "image"), None)
-    dimension_column = next((i for i, (key, _) in enumerate(mapping) if key == "dimension_image"), None)
-    return rows, image_column, dimension_column
+        if merged_names and useful & {"serial", "size", "finish", "price", "rate_per_sqft", "new_mrp", "mrp", "package_weight_kg"}:
+            for index, (key, label, value, fmt, cell_type) in enumerate(cells):
+                if key in {"name", "brand", "category"} and _blank(value):
+                    reference = merged_names.get(index + 1, ())
+                    if carried := next((item for lower, upper, item in reference if lower <= row_number <= upper), None):
+                        cells[index] = (key, label, *carried)
+        row = _parse_row(row_number, sheet, cells, floor_id, operation, brand)
+        if conflicts:
+            row["errors"].append("Map each catalogue field to a single source column.")
+        _complete_supplier_row(row, floor_id, operation, brand, price_unit, bag_column=bag_column, flex="sku" not in keys)
+        rows.append(row)
+        previous = row if row["fields"].get("name") else None
+    if not images and "dimension_image" not in keys:
+        images = [(None, "hero")]
+    return rows, images, review
 
 
 def _stage_image(result: CatalogueExtraction, row: dict, url: str, *, role: str = "hero", image_bytes: list[int]) -> str | None:
@@ -405,7 +606,7 @@ def _reviewed_workbook(path, data, *, floor_id, brand, operation, worksheet, hea
 
         records = extract_rows(path)
         source = "biana"
-    elif (recognized, headers) in (
+    elif operation != "prices" and (recognized, headers) in (
         ("mcm", (*REVIEWED_TILE_HEADERS, "RATE SQFT")), ("granoland", (*REVIEWED_TILE_HEADERS, "RATE")),
     ):
         if floor_id != "ground-floor":
@@ -482,13 +683,31 @@ def _reviewed_workbook(path, data, *, floor_id, brand, operation, worksheet, hea
     return result
 
 
-def _xlsx(path: Path, floor_id: str, operation: str, brand: str | None, sheet: str | None, include_images: bool) -> CatalogueExtraction:
-    from openpyxl import load_workbook
-    from .image_extractor import extract_images_from_xlsx_ex
+def _merged_values(worksheet) -> dict:
+    from openpyxl.utils.cell import range_boundaries
+    from xml.etree.ElementTree import iterparse
 
-    # Reuse the supplier archive/expansion checks before invoking a workbook decoder.
+    # Read just vertical merge metadata. The streaming sheet reader leaves merged
+    # children empty and avoids opening drawing media before the image budget.
+    ranges = []
+    with worksheet._get_source() as source:
+        for _, element in iterparse(source, events=("end",)):
+            if element.tag.endswith("}mergeCell") and element.get("ref"):
+                left, top, right, bottom = range_boundaries(element.get("ref"))
+                if left == right and top < bottom:
+                    ranges.append((left, top, bottom))
+            element.clear()
+    return {(column, top): bottom for column, top, bottom in ranges}
+
+
+def _xlsx(path: Path, floor_id: str, operation: str, brand: str | None, sheet: str | None, include_images: bool,
+          overrides: dict, price_unit: str | None, header_row: int | None) -> CatalogueExtraction:
+    from openpyxl import load_workbook
+
     data = path.read_bytes()
     validate_source(data, path.name)
+    result = CatalogueExtraction()
+    targets = []
     try:
         with path.open("rb") as source:
             workbook = load_workbook(source, read_only=True, keep_links=False)
@@ -496,58 +715,94 @@ def _xlsx(path: Path, floor_id: str, operation: str, brand: str | None, sheet: s
                 if sheet and sheet not in workbook.sheetnames:
                     raise ValueError(f"Worksheet {sheet!r} was not found.")
                 default = "Price Updates" if operation == "prices" else "Products"
-                worksheet = workbook[sheet or default] if sheet or default in workbook.sheetnames else workbook.active
-                if worksheet is None:
-                    raise ValueError("The workbook has no worksheet.")
-                headers = tuple(next(worksheet.values, ()))
-                if floor_id == "ground-floor" and headers == MIXED_TILE_HEADERS:
-                    return _mixed_tiles_workbook(data, worksheet, brand=brand, operation=operation,
-                                                 include_images=include_images)
-                reviewed = _reviewed_workbook(path, data, floor_id=floor_id, brand=brand, operation=operation,
-                    worksheet=worksheet.title, headers=headers, include_images=include_images)
-                if reviewed is not None:
-                    return reviewed
-                records = (
-                    tuple((cell.value, cell.number_format, cell.data_type) for cell in record)
-                    for record in worksheet.iter_rows()
-                )
-                rows, image_column, dimension_column = _tabular_rows(records, worksheet.title, floor_id, operation, brand)
-                sheet = worksheet.title
+                worksheets = [workbook[sheet]] if sheet else [
+                    ws for ws in workbook.worksheets if ws.sheet_state == "visible"
+                    and ws.title != "Instructions" and not (ws.title == "Product Photos" and default in workbook.sheetnames)
+                ]
+                for worksheet in worksheets:
+                    headers = tuple(next(worksheet.values, ()))
+                    if not overrides and not header_row:
+                        if floor_id == "ground-floor" and operation != "prices" and headers == MIXED_TILE_HEADERS:
+                            extracted = _mixed_tiles_workbook(data, worksheet, brand=brand, operation=operation,
+                                                              include_images=include_images)
+                        else:
+                            extracted = _reviewed_workbook(path, data, floor_id=floor_id, brand=brand, operation=operation,
+                                worksheet=worksheet.title, headers=headers, include_images=include_images)
+                        if extracted is not None:
+                            result.rows.extend(extracted.rows)
+                            result.images.update(extracted.images)
+                            result.warnings.extend(extracted.warnings)
+                            continue
+                    merges = _merged_values(worksheet)
+                    merged_values = defaultdict(list)
+
+                    def records():
+                        for number, record in enumerate(worksheet.iter_rows(), 1):
+                            output = tuple((cell.value, cell.number_format, cell.data_type) for cell in record)
+                            for column, value in enumerate(output, 1):
+                                if bottom := merges.get((column, number)):
+                                    merged_values[column].append((number + 1, bottom, value))
+                            yield output
+
+                    parsed = _tabular_rows(records(), worksheet.title, floor_id, operation, brand, overrides=overrides,
+                                           price_unit=price_unit, header_row=header_row, merged_names=merged_values)
+                    if parsed is None:
+                        continue
+                    rows, images, review = parsed
+                    if not rows and not review["recognized"] and len(worksheets) > 1:
+                        result.warnings.append(f"{worksheet.title}: no catalogue headers detected. Review its column mapping to include it.")
+                    result.mappings.append(review)
+                    result.rows.extend(rows)
+                    if len(result.rows) > MAX_ROWS:
+                        raise ValueError("Catalogue row limit exceeded. Split the source file.")
+                    if rows and include_images and operation != "prices" and images:
+                        targets.append((worksheet.title, rows, images))
             finally:
                 workbook.close()
     except (KeyError, OSError, TypeError) as exc:
         raise ValueError("This workbook could not be read.") from exc
-    result = CatalogueExtraction(rows=rows)
-    if not include_images or operation == "prices" or not rows:
-        return result
-    targets = {row["row"]: row for row in rows}
-    total = [0]
-    invalid: set[int] = set()
-    for column, role in ((image_column, "hero"), (dimension_column, "dimension")):
-        if column is None and (role == "dimension" or dimension_column is not None):
-            continue
-        by_row: dict[int, str] = {}
-        for _, row_number, _, image in extract_images_from_xlsx_ex(
-            data, selected_sheet=sheet, selected_rows=set(targets), selected_column=column, invalid_rows=invalid,
-        ):
-            row = targets[row_number]
-            previous = by_row.get(row_number)
-            if previous is not None:
-                _, encoded = image.data_url.split(",", 1)
-                digest = hashlib.sha256(base64.b64decode(encoded)).hexdigest()
-                if digest == previous:
-                    continue
-                row["errors"].append("Multiple different images have the same role on this row. Keep one exact image per role.")
-            else:
-                digest = _stage_image(result, row, image.data_url, role=role, image_bytes=total)
-                if digest:
-                    by_row[row_number] = digest
-    for row_number in invalid:
-        targets[row_number]["errors"].append("The embedded image could not be decoded.")
+    if len(result.rows) > MAX_ROWS:
+        raise ValueError("Catalogue row limit exceeded. Split the source file.")
+    if not result.rows and not result.mappings:
+        raise ValueError("Could not detect catalogue headings. Choose a sheet with column names for the products.")
+    total = [sum(len(image.data) for image in result.images.values())]
+    if total[0] > MAX_TOTAL_IMAGE_BYTES:
+        raise ValueError("Decoded images exceed the import limit. Split the workbook into smaller files.")
+    for title, rows, images in targets:
+        _attach_workbook_images(data, result, title, rows, images, total)
     return result
 
 
-def _csv(path: Path, floor_id: str, operation: str, brand: str | None) -> CatalogueExtraction:
+def _attach_workbook_images(data, result, sheet, rows, columns, total) -> None:
+    from .image_extractor import extract_images_from_xlsx_ex
+
+    targets = {row["row"]: row for row in rows}
+    invalid: set[int] = set()
+    by_role = {}
+    role_by_column = dict(columns)
+    exact_column = columns[0][0] if len(columns) == 1 else None
+    for _, row_number, column, image in extract_images_from_xlsx_ex(
+        data, selected_sheet=sheet, selected_rows=set(targets), selected_column=exact_column, invalid_rows=invalid,
+    ):
+        role = role_by_column.get(column, role_by_column.get(None))
+        if role is None:
+            continue
+        row = targets[row_number]
+        previous = by_role.get((row_number, role))
+        if previous is not None:
+            _, encoded = image.data_url.split(",", 1)
+            if hashlib.sha256(base64.b64decode(encoded)).hexdigest() != previous:
+                row["errors"].append("Multiple different images have the same role on this row. Keep one exact image per role.")
+        else:
+            digest = _stage_image(result, row, image.data_url, role=role, image_bytes=total)
+            if digest:
+                by_role[row_number, role] = digest
+    for row_number in invalid:
+        targets[row_number]["errors"].append("The embedded image could not be decoded.")
+
+
+def _csv(path: Path, floor_id: str, operation: str, brand: str | None, overrides: dict,
+         price_unit: str | None, header_row: int | None) -> CatalogueExtraction:
     try:
         with path.open(encoding="utf-8-sig", newline="") as handle:
             def records():
@@ -555,10 +810,14 @@ def _csv(path: Path, floor_id: str, operation: str, brand: str | None) -> Catalo
                     if len(row) > MAX_WORKSHEET_COLUMNS:
                         raise ValueError("CSV contains too many columns.")
                     yield tuple((value, "", "s") for value in row)
-            rows, _, _ = _tabular_rows(records(), "CSV", floor_id, operation, brand)
+            parsed = _tabular_rows(records(), "CSV", floor_id, operation, brand,
+                                   overrides=overrides, price_unit=price_unit, header_row=header_row)
     except (UnicodeError, csv.Error) as exc:
         raise ValueError("Use a valid, comma-separated UTF-8 CSV file.") from exc
-    return CatalogueExtraction(rows=rows)
+    if not parsed:
+        raise ValueError("Could not detect catalogue headings in this CSV.")
+    rows, _, review = parsed
+    return CatalogueExtraction(rows=rows, mappings=[review])
 
 
 def _select_pdf_pages(document, physical_pages: tuple[int, int] | None, printed_pages: tuple[int, int] | None) -> list[int]:
@@ -739,6 +998,7 @@ def _pdf(path: Path, floor_id: str, operation: str, brand: str | None, physical_
 def read_catalogue(
     source: Path, *, floor_id: str, operation: str, sheet: str | None = None, brand: str | None = None,
     physical_pages: tuple[int, int] | None = None, printed_pages: tuple[int, int] | None = None, include_images: bool = True,
+    columns: dict[str, str] | None = None, price_unit: str | None = None, header_row: int | None = None,
 ) -> CatalogueExtraction:
     """Return row-level validation and deduplicated source media without database access."""
     _check_scope(floor_id, operation)
@@ -749,15 +1009,20 @@ def read_catalogue(
         raise ValueError("Choose either physical or printed PDF pages for a PDF source.")
     if sheet and suffix != ".xlsx":
         raise ValueError("A worksheet selection requires an XLSX workbook.")
+    overrides = {_header(label): field for label, field in (columns or {}).items()}
+    if price_unit:
+        price_unit = _normalized_unit(price_unit)
+    if any(field not in {*ALIASES.values(), ""} for field in overrides.values()):
+        raise ValueError("Unknown catalogue field in the column mapping.")
     if suffix == ".xlsx":
-        result = _xlsx(source, floor_id, operation, brand, sheet, include_images)
+        result = _xlsx(source, floor_id, operation, brand, sheet, include_images, overrides, price_unit, header_row)
     elif suffix == ".csv":
-        result = _csv(source, floor_id, operation, brand)
+        result = _csv(source, floor_id, operation, brand, overrides, price_unit, header_row)
     elif suffix == ".pdf":
         result = _pdf(source, floor_id, operation, brand, physical_pages, printed_pages, include_images)
     else:
         raise ValueError("Use an XLSX, UTF-8 CSV or supported text PDF catalogue.")
-    if not result.rows:
+    if not result.rows and not result.mappings:
         raise ValueError("The selected source has no product rows below the headers.")
     if operation == "images" and include_images:
         for row in result.rows:
@@ -776,11 +1041,11 @@ def write_template(floor_id: str, operation: str, rows: Iterable[dict] = (), *, 
 
     _check_scope(floor_id, operation)
     if operation == "prices":
-        columns = PRICE_COLUMNS
+        columns = {key: label for key, label in PRICE_COLUMNS.items() if key != "price_unit" or floor_id == "ground-floor"}
     elif operation == "images":
         columns = IMAGE_COLUMNS
     else:
-        columns = {**PRODUCT_COLUMNS, **(TILE_COLUMNS if floor_id == "ground-floor" else {})}
+        columns = {**PRODUCT_COLUMNS, **({**TILE_COLUMNS, **CHEMICAL_COLUMNS} if floor_id == "ground-floor" else {})}
     workbook = Workbook(write_only=True)
     data = workbook.create_sheet("Price Updates" if operation == "prices" else "Products")
     data.freeze_panes = "B2"
@@ -797,7 +1062,7 @@ def write_template(floor_id: str, operation: str, rows: Iterable[dict] = (), *, 
         elif key in NUMERIC_COLUMNS:
             dimension.number_format = "#,##0.00"
         if key in {"price_unit", "availability"}:
-            choices = "Piece,Box,Sqft" if key == "price_unit" else "In Stock,On Order,Unavailable"
+            choices = "Piece,Box,Sqft,Bag" if key == "price_unit" else "In Stock,On Order,Unavailable"
             validation = DataValidation(type="list", formula1=f'"{choices}"', allow_blank=True, showErrorMessage=True)
             validation.errorTitle = "Choose a listed value"
             validation.error = "Use the dropdown to select a value."
@@ -816,6 +1081,8 @@ def write_template(floor_id: str, operation: str, rows: Iterable[dict] = (), *, 
             value = fields.get(key)
             if key == "current_mrp" and key not in fields:
                 value = fields.get("mrp")
+            if key == "current_base_rate" and key not in fields:
+                value = fields.get("price")
             if key in SPEC_FIELDS and value is None:
                 value = (fields.get("specs") or {}).get(key)
             if isinstance(value, list):
@@ -839,10 +1106,10 @@ def write_template(floor_id: str, operation: str, rows: Iterable[dict] = (), *, 
     title = WriteOnlyCell(instructions, value=FLOORS[floor_id])
     title.font = Font(color="24515A", size=15, bold=True)
     instructions.append([title])
-    notes = ["Write one product per row. Keep the headers and enter the supplier article as text, including leading zeros."]
+    notes = ["Write one product per row. Enter an article as text when the supplier provides one, including leading zeros."]
     if operation == "prices":
         notes.extend((
-            "Required for a price change: Article No. and New MRP. Blank New MRP leaves the product unchanged.",
+            "For a price change, identify the saved product and provide its new rate or MRP. Blank prices leave it unchanged.",
             "Keep exported Current MRP as shown. It is used to detect a price change made while the workbook was offline.",
             "Example: Article No. 00125A · Current MRP 11350 · New MRP 12500.",
         ))
@@ -850,13 +1117,13 @@ def write_template(floor_id: str, operation: str, rows: Iterable[dict] = (), *, 
         notes.append("Anchor exact product images and optional dimension diagrams in their named columns on the article's row.")
     else:
         notes.extend((
-            "Required for new products: Article No., Product Name, Category and MRP. Enter Offer Price only when supplied.",
+            "For new products, provide Product Name, Category and a Base Rate or MRP. Leave unavailable fields blank.",
             "Optional fields can stay blank. Keep an embedded product picture anchored in that product's Product Image cell.",
             "Example: Article No. 00125A · Product Name Basin Mixer · Category Basin Mixer · Finish Chrome · MRP 12500.",
         ))
         if floor_id == "ground-floor":
             notes.extend((
-                "For new Tiles products, include Size and Price Unit. MRP and Offer Price use the selected Price Unit.",
+                "For Ground Floor products, clarify the Price Unit. Enter chemical weight per package, with Bag pricing.",
                 "For Box pricing, enter Pieces per Box. For Sqft pricing sold by the box, enter Pieces per Box and Square Feet per Box.",
                 "For direct Sqft pricing, leave both box fields blank.",
             ))

@@ -14,6 +14,7 @@ import { SafeAreaView } from "react-native-safe-area-context";
 
 import { api } from "@/src/api/client";
 import { ProductImage } from "@/src/components/ProductImage";
+import { CHEMICAL_CATEGORY, isTileChemical } from "@/src/components/catalog/ChemicalFields";
 import { toast } from "@/src/components/Toast";
 import { productImageList } from "@/src/components/quotation/helpers/media";
 import type { Product, ProductVariant } from "@/src/components/quotation/helpers/types";
@@ -39,12 +40,13 @@ function tileSizes(product: Product): string[] {
 }
 
 export function TilesProductPicker({
-  open, onClose, onPick, customerId,
+  open, onClose, onPick, customerId, allowChemicals = false,
 }: {
   open: boolean;
   onClose: () => void;
   onPick: (product: Product, history?: ProductHistory) => boolean;
   customerId?: string | null;
+  allowChemicals?: boolean;
 }) {
   const { width } = useWindowDimensions();
   const [pickerWidth, setPickerWidth] = useState(0);
@@ -53,6 +55,8 @@ export function TilesProductPicker({
   const cardWidth = (availableWidth - spacing.lg * 2 - spacing.md * (columns - 1)) / columns;
   const isPhonePicker = columns === 1;
   const [query, setQuery] = useState("");
+  const [chemicalsOnly, setChemicalsOnly] = useState(false);
+  const [chemicalCategoryIds, setChemicalCategoryIds] = useState<string[]>([]);
   const [results, setResults] = useState<Product[]>([]);
   const [total, setTotal] = useState(0);
   const [hasMore, setHasMore] = useState(false);
@@ -63,8 +67,8 @@ export function TilesProductPicker({
   const openedRef = useRef(false);
   const nextOffset = useRef(0);
   const pendingPage = useRef<number | null>(null);
-  const queryContext = useRef({ query, open, customerId });
-  queryContext.current = { query, open, customerId };
+  const queryContext = useRef({ query, open, customerId, chemicalsOnly, chemicalCategoryIds });
+  queryContext.current = { query, open, customerId, chemicalsOnly, chemicalCategoryIds };
   const selection = useRef<AbortController | null>(null);
   const [choosing, setChoosing] = useState(false);
   const mounted = useRef(true);
@@ -73,19 +77,35 @@ export function TilesProductPicker({
     selection.current = null;
     setChoosing(false);
     return () => { selection.current?.abort(); selection.current = null; };
-  }, [open, customerId]);
+  }, [open, customerId, chemicalsOnly]);
+  useEffect(() => {
+    if (!open || !allowChemicals) return;
+    const controller = new AbortController();
+    void api.get<{ id: string; name: string }[]>("/categories", { floorId: "ground-floor", signal: controller.signal })
+      .then(categories => {
+        if (!controller.signal.aborted) setChemicalCategoryIds(categories
+          .filter(category => category.name.trim().toUpperCase() === CHEMICAL_CATEGORY)
+          .map(category => category.id));
+      }).catch(() => { /* Product and brand search remain available. */ });
+    return () => controller.abort();
+  }, [open, allowChemicals]);
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; requestId.current += 1; }; }, []);
 
   const search = useCallback(async (q: string, skip = 0) => {
     if (!mounted.current || !queryContext.current.open || q !== queryContext.current.query || (skip > 0 && pendingPage.current !== null)) return;
+    const scopedChemicals = queryContext.current.chemicalsOnly;
+    const isCurrent = () => mounted.current && queryContext.current.open && q === queryContext.current.query
+      && scopedChemicals === queryContext.current.chemicalsOnly;
     const id = ++requestId.current;
     pendingPage.current = id;
     if (skip === 0) { nextOffset.current = 0; setHasMore(false); setLoading(true); }
     else setLoadingMore(true);
     if (skip === 0) setLoadError(null);
     try {
-      const res = await fetchCatalogPage<Product>({ mode: "products", q, sort: "popular" }, skip, PAGE_SIZE, { floorId: "ground-floor" });
-      if (!mounted.current || !queryContext.current.open || q !== queryContext.current.query || id !== requestId.current) return;
+      const res = await fetchCatalogPage<Product>({ mode: "products", q, sort: "popular",
+        categoryIds: scopedChemicals ? queryContext.current.chemicalCategoryIds : undefined,
+      }, skip, PAGE_SIZE, { floorId: "ground-floor" });
+      if (!isCurrent() || id !== requestId.current) return;
       const items = res.items || [];
       setResults((current) => skip === 0 ? items : mergeCatalogPage(current, items));
       const progress = catalogPageProgress(skip, items.length, res.total || 0);
@@ -93,12 +113,12 @@ export function TilesProductPicker({
       setHasMore(progress.hasMore);
       setTotal(res.total || 0);
     } catch (error: any) {
-      if (mounted.current && queryContext.current.open && q === queryContext.current.query && id === requestId.current) {
+      if (isCurrent() && id === requestId.current) {
         setLoadError(error?.detail || "Could not load the tile catalog. Check your connection and try again.");
       }
     } finally {
       if (pendingPage.current === id) pendingPage.current = null;
-      if (mounted.current && queryContext.current.open && q === queryContext.current.query && id === requestId.current) { setLoading(false); setLoadingMore(false); }
+      if (isCurrent() && id === requestId.current) { setLoading(false); setLoadingMore(false); }
     }
   }, []);
 
@@ -111,6 +131,7 @@ export function TilesProductPicker({
     setHasMore(false);
     if (!open) {
       openedRef.current = false;
+      setChemicalsOnly(false);
       return;
     }
     // Opening with a prior query should first clear the input; the following
@@ -123,7 +144,7 @@ export function TilesProductPicker({
     }
     const debounce = setTimeout(() => { void search(query); }, 180);
     return () => { clearTimeout(debounce); requestId.current += 1; pendingPage.current = null; };
-  }, [query, open, search]);
+  }, [query, open, search, chemicalsOnly]);
 
   const pick = useCallback(async (product: Product, size?: string) => {
     if (selection.current || !mounted.current || !queryContext.current.open) return;
@@ -139,7 +160,7 @@ export function TilesProductPicker({
         selected = resolution.product;
       }
       if (!current()) return;
-      const history = customerId && !size
+      const history = customerId && !size && !isTileChemical(selected.specs)
         ? await tilePickerHistory(signal => api.get<{ found: boolean } & Partial<ProductHistory>>(
           `/quotations/tiles/product-history?customer_id=${encodeURIComponent(customerId)}&product_id=${encodeURIComponent(selected.id)}`,
           { floorId: "ground-floor", signal },
@@ -167,15 +188,16 @@ export function TilesProductPicker({
     if (queryContext.current.open && queryContext.current.query === query && !loading && !loadingMore && hasMore) void search(query, nextOffset.current);
   }, [hasMore, loading, loadingMore, query, search]);
 
+  const title = allowChemicals ? "Add products" : "Add tiles";
   return (
-    <Overlay open={open} onClose={onClose} title="Add tiles" presentation="fullscreen" scroll={false} header={false}>
+    <Overlay open={open} onClose={onClose} title={title} presentation="fullscreen" scroll={false} header={false}>
       <SafeAreaView style={styles.screen} edges={[]} onLayout={(event) => setPickerWidth(event.nativeEvent.layout.width)}>
         <View style={styles.header}>
           <Pressable onPress={onClose} hitSlop={12} style={styles.close} testID="tiles-picker-close" accessibilityRole="button" accessibilityLabel="Close catalog">
             <Feather name="x" size={21} color={colors.onSurface} />
           </Pressable>
           <View style={{ flex: 1, minWidth: 0 }}>
-            <Text style={styles.title}>Add tiles</Text>
+            <Text style={styles.title}>{title}</Text>
             <Text style={styles.subtitle}>{total > 0 ? `${total.toLocaleString("en-IN")} products · ` : ""}Choose a product to add it to this document</Text>
           </View>
         </View>
@@ -185,7 +207,7 @@ export function TilesProductPicker({
             autoFocus
             value={query}
             onChangeText={setQuery}
-            placeholder="Search SKU, tile name or brand"
+            placeholder={allowChemicals ? "Search SKU, product name or brand" : "Search SKU, tile name or brand"}
             accessibilityLabel="Search tile catalog"
             placeholderTextColor={colors.onSurfaceMuted}
             style={styles.input}
@@ -195,9 +217,20 @@ export function TilesProductPicker({
           {query ? <Pressable onPress={() => setQuery("")} style={styles.clearSearch} accessibilityRole="button" accessibilityLabel="Clear search"><Feather name="x-circle" size={17} color={colors.onSurfaceMuted} /></Pressable> : null}
           {loading || choosing ? <ActivityIndicator size="small" color={colors.brand} /> : null}
         </View>
+        {allowChemicals && chemicalCategoryIds.length > 0 ? (
+          <View style={[styles.sizeChoices, { paddingHorizontal: spacing.lg, paddingBottom: spacing.sm }]}>
+            {([["All products", false], ["Tiles Chemicals", true]] as const).map(([label, selected]) => (
+              <Pressable key={label} accessibilityRole="button" accessibilityState={{ selected: chemicalsOnly === selected }}
+                style={[styles.sizeChoice, styles.catalogFilter, chemicalsOnly === selected && styles.sizeChoiceCurrent]}
+                onPress={() => { if (chemicalsOnly !== selected) { setResults([]); setTotal(0); setChemicalsOnly(selected); } }}>
+                <Text style={[styles.sizeChoiceText, chemicalsOnly === selected && styles.sizeChoiceTextCurrent]}>{label}</Text>
+              </Pressable>
+            ))}
+          </View>
+        ) : null}
         <FlatList
           key={`tiles-picker-${columns}`}
-          data={results}
+          data={allowChemicals ? results : results.filter(p => !isTileChemical(p.specs))}
           keyExtractor={(product) => product.id}
           numColumns={columns}
           columnWrapperStyle={columns > 1 ? styles.gridRow : undefined}
@@ -221,7 +254,7 @@ export function TilesProductPicker({
           onEndReachedThreshold={0.5}
           onScroll={(event) => { if (isNearScrollEnd(event.nativeEvent, 0.5)) loadMore(); }}
           scrollEventThrottle={50}
-          ListEmptyComponent={!loading && !loadError ? <Text style={styles.empty}>No tiles match “{query}”. Try another search.</Text> : null}
+          ListEmptyComponent={!loading && !loadError ? <Text style={styles.empty}>No products match “{query}”. Try another search.</Text> : null}
           ListFooterComponent={loadingMore ? <ActivityIndicator style={{ paddingVertical: spacing.lg }} color={colors.brand} /> : null}
         />
         {loadError ? (
@@ -249,7 +282,8 @@ function TileCatalogCard({
   product: Product; compact: boolean; cardWidth: number; onPress: () => void; onPickSize: (size: string) => void;
   onPickVariant: (product: Product) => void;
 }) {
-  const sizes = tileSizes(product);
+  const chemical = isTileChemical(product.specs);
+  const sizes = chemical ? [] : tileSizes(product);
   const canSwitchSize = sizes.length >= 2;
   const selectedSize = String(product.size || product.dimensions || "").trim();
   const name = tileProductName(product.name, selectedSize);
@@ -264,7 +298,12 @@ function TileCatalogCard({
   );
   const alternateRates = variants.filter(variant => (variant.size || variant.dimensions) === selectedSize && !variant.finish && !product.finish
     && ((variant.price > 0 && variant.price !== product.price) || hasDifferentPackaging(variant)));
-  const packaging = alternateRates.some(hasDifferentPackaging) ? product.variant_label : null;
+  const chemicalVariants = chemical ? variants : [];
+  const chemicalPack = (entry: Product | ProductVariant) => [
+    entry.specs?.package_weight_kg ? `${entry.specs.package_weight_kg} kg` : null,
+    entry.specs?.packaging_unit,
+  ].filter(Boolean).join(" · ");
+  const packaging = chemical ? chemicalPack(product) : alternateRates.some(hasDifferentPackaging) ? product.variant_label : null;
   const selectVariant = (variant: ProductVariant & { id: string }) => onPickVariant({
     ...product, ...variant, name: variant.name || product.name, price_unknown: variant.price_unknown,
     hero_image_url: variant.image || null, images: [...(variant.image ? [variant.image] : []), ...(variant.image_candidates || [])], gallery: [],
@@ -297,7 +336,7 @@ function TileCatalogCard({
               </View>
             </View>
           ) : null}
-          {alternateRates.filter(variant => !hasDifferentPackaging(variant)).map(variant => (
+          {!chemical && alternateRates.filter(variant => !hasDifferentPackaging(variant)).map(variant => (
             <Pressable key={variant.id} accessibilityRole="button" testID={`tiles-picker-rate-${variant.id}`}
               style={styles.sizeChoice} onPress={event => { event.stopPropagation(); selectVariant(variant); }}>
               <Text style={styles.sizeChoiceText}>{variant.sku} · {money(variant.price)} {tilePriceUnit(tileSourcePriceUnit(variant.specs))}</Text>
@@ -312,7 +351,17 @@ function TileCatalogCard({
           </View>
         </View>
       </Pressable>
-      {packaging ? (
+      {chemicalVariants.length ? (
+        <View style={[styles.sizeChoices, styles.finishChoices]}>
+          {chemicalVariants.map(variant => (
+            <Pressable key={variant.id} accessibilityRole="button" testID={`tiles-picker-chemical-pack-${variant.id}`}
+              style={[styles.sizeChoice, styles.finishChoice]} onPress={() => selectVariant(variant)}>
+              <Text style={styles.sizeChoiceText}>{chemicalPack(variant) || variant.sku} · {money(variant.price)}</Text>
+            </Pressable>
+          ))}
+        </View>
+      ) : null}
+      {!chemical && packaging ? (
         <View style={[styles.sizeChoices, styles.finishChoices]}>
           {alternateRates.filter(hasDifferentPackaging).map(variant => (
             <Pressable key={variant.id} accessibilityRole="button" testID={`tiles-picker-rate-${variant.id}`}
@@ -322,7 +371,7 @@ function TileCatalogCard({
           ))}
         </View>
       ) : null}
-      {alternateFinishes.length ? (
+      {!chemical && alternateFinishes.length ? (
         <View style={[styles.sizeChoices, styles.finishChoices]}>
           {alternateFinishes.map(variant => {
             const isDuplicate = (product.finish === variant.finish && selectedSize === variantSize(variant))
@@ -370,6 +419,7 @@ const styles = StyleSheet.create({
   sizeChoice: { maxWidth: 104, minHeight: 44, justifyContent: "center", borderWidth: StyleSheet.hairlineWidth, borderColor: colors.border, borderRadius: radius.pill, paddingHorizontal: 7, paddingVertical: 3, backgroundColor: colors.surface },
   finishChoices: { paddingHorizontal: spacing.sm, paddingBottom: spacing.sm },
   finishChoice: { maxWidth: "100%" },
+  catalogFilter: { maxWidth: "100%", paddingHorizontal: spacing.md },
   sizeChoiceCurrent: { backgroundColor: colors.brand, borderColor: colors.brand },
   sizeChoicePressed: { opacity: 0.72 },
   sizeChoiceText: { fontSize: 12, fontWeight: "600", color: colors.onSurfaceSecondary },

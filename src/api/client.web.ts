@@ -309,7 +309,7 @@ async function request<T>(method: string, path: string, body?: unknown, opts?: R
 }
 /** Refreshes after a write must not reuse reads started before it committed. */
 async function mutate<T>(method: string, path: string, body?: unknown, opts?: RequestOptions): Promise<T> {
-  const deleting = method === "DELETE" || (method === "POST" && path === "/customers/floor-reset");
+  const deleting = method === "DELETE" || (method === "POST" && /^\/settings\/floor-reset\/[^/]+$/.test(path));
   let committed = false;
   if (deleting) updateDeletionProgress(1);
   clearApiResponseCache();

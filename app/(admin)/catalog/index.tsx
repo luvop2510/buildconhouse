@@ -1,4 +1,5 @@
 import { tilePriceUnit, tileSourcePriceUnit } from "@/src/components/tiles/tileQuantityUnit";
+import { isTileChemical } from "@/src/components/catalog/ChemicalFields";
 import { tileProductName } from "@/src/components/tiles/tileProductName";
 // Catalog — premium family-first browsing.
 // -----------------------------------------------------------------------------
@@ -799,7 +800,9 @@ function FamilyCard({ family: f, brandName, onPress }: { family: Family; brandNa
         <Text numberOfLines={2} style={styles.title}>{name}</Text>
         {(isTile || f.catalog_entry) && representative ? (
           <Text style={type.caption} numberOfLines={2}>
-            {[f.catalog_entry?.source_sku || representative.sku, representative.size, representative.finish].filter(Boolean).join(" · ")}
+            {[f.catalog_entry?.source_sku || representative.sku, ...(isTileChemical(representative.specs)
+              ? [representative.specs?.package_weight_kg ? `${representative.specs.package_weight_kg} kg` : null]
+              : [representative.size, representative.finish])].filter(Boolean).join(" · ")}
           </Text>
         ) : null}
         {f.variants.length > 0 && f.variants.every(variant => variant.specs?.availability === "Coming Soon")
@@ -845,6 +848,7 @@ function FamilyCard({ family: f, brandName, onPress }: { family: Family; brandNa
 // ---------- Product (variant) card ----------
 function ProductCard({ product: p, brandName, onPress }: { product: Product; brandName: string; onPress: () => void }) {
   const size = p.floor_id === "ground-floor" ? p.size || p.dimensions : null;
+  const chemical = isTileChemical(p.specs);
   const name = tileProductName(p.name, size);
   return (
     <Pressable
@@ -865,7 +869,7 @@ function ProductCard({ product: p, brandName, onPress }: { product: Product; bra
         <View style={styles.brandOverlay}>
           <Text style={styles.brandOverlayText}>{brandName.toUpperCase()}</Text>
         </View>
-        {!p.price_unknown && p.mrp > p.price ? (
+        {!chemical && !p.price_unknown && p.mrp > p.price ? (
           <View style={styles.discountPill}>
             <Text style={styles.discountPillText}>−{Math.round((1 - p.price / p.mrp) * 100)}%</Text>
           </View>
@@ -877,6 +881,7 @@ function ProductCard({ product: p, brandName, onPress }: { product: Product; bra
         </View>
         <Text numberOfLines={2} style={styles.title}>{name}</Text>
         {size ? <Text style={type.caption} numberOfLines={1}>{[size, p.finish].filter(Boolean).join(" · ")}</Text> : null}
+        {chemical && p.specs?.package_weight_kg ? <Text style={type.caption}>{p.specs.package_weight_kg} kg · {p.specs.packaging_unit || "Bag"}</Text> : null}
         <Text style={type.caption} numberOfLines={1}>{p.catalog_entry?.source_sku || p.sku}{!size && p.finish ? ` · ${p.finish}` : ""}</Text>
         {p.specs?.availability === "Coming Soon" ? <Text style={type.caption}>Coming Soon</Text> : null}
         {p.must_buy_concealed && (p.concealed_skus?.length || p.concealed_sku) ? (
@@ -885,7 +890,7 @@ function ProductCard({ product: p, brandName, onPress }: { product: Product; bra
           </Text>
         ) : null}
         <View style={{ marginTop: 6 }}>
-          {p.price_unknown ? <Text style={type.bodyMuted}>Price unavailable</Text> : <PriceTag price={p.price} mrp={p.mrp} size="md" />}
+          {p.price_unknown ? <Text style={type.bodyMuted}>Price unavailable</Text> : <PriceTag price={p.price} mrp={chemical ? undefined : p.mrp} size="md" />}
           {p.floor_id === "ground-floor" && tilePriceUnit(tileSourcePriceUnit(p.specs)) ? <Text style={{ alignSelf: "flex-start", overflow: "hidden", borderWidth: 1, borderColor: colors.border, borderRadius: 4, paddingHorizontal: 6, paddingVertical: 2, fontSize: 11, color: colors.onSurfaceSecondary }}>{tilePriceUnit(tileSourcePriceUnit(p.specs))}</Text> : null}
         </View>
       </View>

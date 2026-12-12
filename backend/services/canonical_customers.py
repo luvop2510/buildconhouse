@@ -224,13 +224,26 @@ async def reuse_customer_for_floor(database, user, source_id, source_floor, targ
     if not source:
         raise HTTPException(404, "Selected customer is unavailable")
     if source_floor == target_floor:
+        if source.get("floor_reset_id"):
+            raise HTTPException(404, "Select a customer with an active association on this floor")
         return source, False
+
+    async def use_existing(target):
+        # Explicitly linking an active source to the target floor starts a new
+        # association with the same identity after a floor reset.
+        if marker := target.pop("floor_reset_id", None):
+            restored = await database.customers.update_one(
+                {"id": target["id"], "floor_id": target_floor, **LIVE_CUSTOMER,
+                 "floor_reset_id": {"$in": [None, marker]}}, {"$unset": {"floor_reset_id": ""}})
+            if not restored.matched_count:
+                raise HTTPException(409, "This customer link changed. Refresh and try again.")
+        return target, False
 
     canonical, linked = await linked_customer_scope(database, source_id)
     query = {"id": {"$in": linked}, "floor_id": target_floor, **LIVE_CUSTOMER}
     target = await database.customers.find_one(query, {"_id": 0, "password_hash": 0}, sort=[("created_at", 1), ("id", 1)])
     if target:
-        return target, False
+        return await use_existing(target)
 
     target_id = str(uuid5(NAMESPACE_URL, f"customer-floor:{canonical}:{target_floor}"))
     copied = {field: source.get(field) for field in ("name", "phone", "address", "alternate_phone") if source.get(field)}
@@ -242,7 +255,7 @@ async def reuse_customer_for_floor(database, user, source_id, source_floor, targ
         existing = await database.customers.find_one({"_id": target_id, "floor_id": target_floor, **LIVE_CUSTOMER},
             {"_id": 0, "password_hash": 0})
         if existing and target_id in await linked_customer_ids(database, source_id):
-            return existing, False
+            return await use_existing(existing)
         raise HTTPException(409, "This customer link changed. Refresh and try again.")
     await log_event(
         event_type="customer.identity_linked", entity_type="customer", entity_id=target_id,
