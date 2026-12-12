@@ -5,13 +5,32 @@ import { Text, TextInput } from "@/src/components/AppText";
 import { BottomSheet } from "@/src/components/BottomSheet";
 import { Button } from "@/src/components/ui";
 import { colors, radius, spacing } from "@/src/theme/tokens";
+import { SANITARY_FLOOR_ID } from "@/src/constants/floors";
 
 import { useBuilder } from "../context/BuilderContext";
 import { DEFAULT_ROOMS } from "../helpers/types";
 
+const SANITARY_ROOM_PRESETS = [
+  "MASTER BATHROOM",
+  "SON BATHROOM",
+  "DAUGHTER BATHROOM",
+  "GUEST BATHROOM",
+  "THEATER BATHROOM",
+  "KID’S BATHROOM",
+  "PARENTS BATHROOM",
+  "PARKING BATHROOM",
+  "POWDER BATHROOM",
+  "CHILDREN BATHROOM",
+  "COMMON TOILET",
+  "KITCHEN",
+  "LIVING",
+];
+
 export function RoomSheet() {
   const b = useBuilder();
   const cur = b.roomSheet;
+  const sanitaryAdd = cur?.kind === "add" && b.activeFloorId === SANITARY_FLOOR_ID;
+  const suggestions = sanitaryAdd ? SANITARY_ROOM_PRESETS : DEFAULT_ROOMS.filter(room => !b.s.rooms.includes(room));
   const close = () => b.setRoomSheet(null);
 
   const submit = () => {
@@ -35,14 +54,16 @@ export function RoomSheet() {
     >
       <View style={{ gap: spacing.md }}>
         <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
-          {DEFAULT_ROOMS.filter((r) => !b.s.rooms.includes(r)).map((r) => (
+          {suggestions.map((r) => (
             <Pressable
               key={r}
               testID={`suggest-${r}`}
+              accessibilityRole="button"
+              accessibilityState={{ selected: b.roomInput === r }}
               onPress={() => b.setRoomInput(r)}
-              style={styles.suggestion}
+              style={[styles.suggestion, b.roomInput === r && styles.selectedSuggestion]}
             >
-              <Text style={{ fontSize: 12, fontWeight: "600", color: colors.onSurfaceSecondary }}>{r}</Text>
+              <Text style={styles.suggestionLabel}>{r}</Text>
             </Pressable>
           ))}
         </View>
@@ -50,9 +71,10 @@ export function RoomSheet() {
           testID="room-input"
           value={b.roomInput}
           onChangeText={b.setRoomInput}
-          placeholder="e.g. Master Bath"
+          accessibilityLabel="Room name"
+          placeholder={sanitaryAdd ? "e.g. MASTER BATHROOM" : "e.g. Master Bath"}
           style={styles.bigInput}
-          autoFocus
+          autoFocus={!sanitaryAdd}
         />
       </View>
     </BottomSheet>
@@ -65,7 +87,10 @@ const styles = StyleSheet.create({
     borderRadius: radius.md, paddingHorizontal: 14, paddingVertical: 12, fontSize: 15, color: colors.onSurface,
   },
   suggestion: {
-    paddingHorizontal: 10, paddingVertical: 6, borderRadius: 999,
+    minHeight: 44, maxWidth: "100%", justifyContent: "center",
+    paddingHorizontal: 12, paddingVertical: 6, borderRadius: 999,
     backgroundColor: colors.surfaceTertiary, borderWidth: 1, borderColor: colors.border,
   },
+  selectedSuggestion: { borderColor: colors.onSurfaceSecondary },
+  suggestionLabel: { fontSize: 13, fontWeight: "600", color: colors.onSurfaceSecondary },
 });

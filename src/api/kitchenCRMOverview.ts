@@ -32,7 +32,7 @@ export type KitchenCRMDetails = Record<
   "project_site" | "city" | "lead_date" | "first_showroom_visit" | "source" |
   "interior" | "budget" | "kitchen_preference" | "site_address" | "original_lead_status" | "stage_basis",
   string | null
->;
+> & { enquiry_notes?: string | null };
 
 export type KitchenCRMProject = {
   id: string;

@@ -209,6 +209,11 @@ def visible_attachment_ids(project, user):
     return ids
 
 
+def can_read_enquiry(project, user):
+    stages = semantic_stages(user)
+    return "lead" in stages or (project.get("intake_stage") == "visit" and "visit" in stages)
+
+
 def redact_project(result, project, user, *, attachments=True):
     # A quotation-stage worker may not see orders, but needs to know whether
     # editing a quotation would alter recorded order evidence. This flag is
@@ -226,7 +231,7 @@ def redact_project(result, project, user, *, attachments=True):
     from models_kitchen import LeadFields, VisitFields, CadFields
     stages = semantic_stages(user)
     for stage, model in (("lead", LeadFields), ("visit", VisitFields), ("cad", CadFields)):
-        if stage not in stages:
+        if stage not in stages and not (stage == "lead" and can_read_enquiry(project, user)):
             result[stage] = model().model_dump()
     for key in ("activity", "work_history", "approvals", "revision_events", "site_visits"):
         result[key] = []

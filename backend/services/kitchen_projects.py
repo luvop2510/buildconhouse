@@ -21,7 +21,9 @@ from models_kitchen import (AdvancePayload, AttachmentDate, CadFields, Configure
                             CrmDetailsPayload, InterestPayload, INTEREST_STATUSES)
 from services import kitchen_access as access
 from services import kitchen_workflow as workflow
-from services.canonical_customers import reuse_customer_for_floor
+from services.canonical_customers import (
+    LIVE_CUSTOMER, linked_customer_ids, normalized_name, normalized_phone, reuse_customer_for_floor,
+)
 from services.referrer_identity import referrer_query
 
 MAX_AGGREGATE_BYTES = 12 * 1024 * 1024
@@ -597,10 +599,17 @@ class KitchenProjectService:
     async def create(self, user, body):
         scope = ({"customer_id": body.customer_id} if body.customer_id else
                  {"phone": re.sub(r"\D", "", body.customer.phone)[-10:]})
-        async with self.admission(user, "create", scope=scope):
-            return await self._create(user, body)
+        stage = "visit" if body.visit is not None else "lead"
+        await self.require_intake(user, stage)
+        async with self.write_scope(scope=scope, creating=True) as policy:
+            return await self._create(user, body, stage, policy)
 
-    async def creation_status(self, user, key):
+    async def require_intake(self, user, stage):
+        await access.require_capability(self.db, user, "create", stage=stage)
+        if stage == "visit":
+            await access.require_capability(self.db, user, "view", stage=stage)
+
+    async def creation_status(self, user, key, stage="lead"):
         """Confirm one actor's interrupted intake without replaying a write.
 
         An absent result is only a snapshot: the original request may still
@@ -609,11 +618,11 @@ class KitchenProjectService:
         still finishing or a crashed writer requires operator reconciliation.
         """
         async with bounded_read():
-            await access.require_capability(self.db, user, "create", stage="lead")
+            await self.require_intake(user, stage)
             project_id = str(uuid5(NAMESPACE_URL, f"kitchen:{user.id}:{access.KITCHEN_FLOOR}:{key}"))
             policy, project = await asyncio.gather(self.policy(), self.db.kitchen_projects.find_one(
                 {"id": project_id, "floor_id": access.KITCHEN_FLOOR}))
-            if not project:
+            if not project or project.get("intake_stage", "lead") != stage:
                 return {"project": None}
             receipt = next((row for row in project.get("command_receipts", [])
                             if row.get("actor_id") == user.id and row.get("key") == key
@@ -670,9 +679,37 @@ class KitchenProjectService:
             contact = existing
         return {key: value for key, value in contact.items() if key in projection and key != "_id"}
 
-    async def _create(self, user, body):
-        await access.require_capability(self.db, user, "create", stage="lead")
-        policy = await self.policy()
+    async def _require_distinct_visit_project(self, customer, lead, project_id):
+        ids = await linked_customer_ids(self.db, customer["id"])
+        site = normalized_name(lead.get("site_location"))
+        existing = self.db.kitchen_projects.find({
+            "floor_id": access.KITCHEN_FLOOR, "customer_id": {"$in": ids},
+            "id": {"$ne": project_id}, "deleted_at": {"$exists": False},
+            "stage": {"$ne": "completed"}, "status": {"$nin": ["Lost", "Cancelled"]},
+            "lifecycle_status": {"$nin": ["Lost", "Cancelled"]},
+        }, {"lead.site_location": 1, "project_name": 1}).max_time_ms(READ_MAX_TIME_MS)
+        async for row in existing:
+            previous = normalized_name((row.get("lead") or {}).get("site_location") or row.get("project_name"))
+            if not site or not previous or previous == site:
+                raise HTTPException(409, "A Kitchen project already exists for this customer and site, or its site is missing. Open the existing project to record the visit.")
+
+    async def _require_distinct_visit_customer(self, details, project_id):
+        phone = normalized_phone(details.phone)
+        if not phone:
+            return
+        suffix = r"[^0-9]*".join(phone) + r"[^0-9]*$"
+        matches = self.db.customers.find({
+            **LIVE_CUSTOMER, "floor_id": access.KITCHEN_FLOOR,
+            "kitchen_creation_project_id": {"$ne": project_id},
+            "$or": [{field: {"$regex": suffix}} for field in ("phone", "alternate_phone")],
+        }, {"name": 1, "phone": 1, "alternate_phone": 1}).max_time_ms(READ_MAX_TIME_MS)
+        async for row in matches:
+            if normalized_name(row.get("name")) == normalized_name(details.name) and any(
+                normalized_phone(row.get(field)) == phone for field in ("phone", "alternate_phone")
+            ):
+                raise HTTPException(409, "Check for an existing customer before saving. Review the match or confirm that this is a separate customer.")
+
+    async def _create(self, user, body, stage, policy):
         project_id = str(uuid5(NAMESPACE_URL, f"kitchen:{user.id}:{access.KITCHEN_FLOOR}:{body.idempotency_key}"))
         request_fields = body.model_dump(exclude={"idempotency_key"})
         # Optional additions must not change receipts for pre-existing requests.
@@ -692,6 +729,9 @@ class KitchenProjectService:
         if body.identity_source_customer_id is None:
             request_fields.pop("identity_source_customer_id", None)
             request_fields.pop("identity_source_floor_id", None)
+        for field in ("visit", "interest_status", "separate_customer"):
+            if request_fields.get(field) is None:
+                request_fields.pop(field, None)
         digest = fingerprint(request_fields)
         previous = await self.db.kitchen_projects.find_one({"id": project_id, "floor_id": access.KITCHEN_FLOOR})
         if previous:
@@ -708,6 +748,14 @@ class KitchenProjectService:
             raise HTTPException(422, "A lost reason is required")
         if body.customer is not None and not str(body.customer.address or "").strip():
             raise HTTPException(422, "Customer address is required before creating a lead")
+        visit = (body.visit or VisitFields()).model_dump()
+        if stage == "visit":
+            if access.restricted(user):
+                lead.update(notes=None, budget=None)
+                visit.update(notes=None, requirements=None, budget_discussion=None)
+            required = required_fields_error({"visit": visit}, stage, policy)
+            if required:
+                raise HTTPException(422, required)
         reference_fields = await self.referrer_fields(lead.get("referrer_id"))
         if body.identity_source_customer_id:
             linked, _ = await reuse_customer_for_floor(
@@ -715,7 +763,14 @@ class KitchenProjectService:
             )
             customer = {key: value for key, value in linked.items() if key in CUSTOMER_PROJECTION and key != "_id"}
         elif body.customer is not None:
+            if stage == "visit" and not body.separate_customer:
+                await self._require_distinct_visit_customer(body.customer, project_id)
             customer = await self.lead_customer(body.customer, project_id=project_id, creation_fingerprint=digest)
+        elif stage == "visit":
+            linked, _ = await reuse_customer_for_floor(
+                self.db, user, body.customer_id, access.KITCHEN_FLOOR, access.KITCHEN_FLOOR,
+            )
+            customer = {key: value for key, value in linked.items() if key in CUSTOMER_PROJECTION}
         else:
             customer = await self.db.customers.find_one({"id": body.customer_id, "floor_id": access.KITCHEN_FLOOR},
                                                         CUSTOMER_PROJECTION)
@@ -729,6 +784,8 @@ class KitchenProjectService:
                 raise HTTPException(422, "Customer address is required; update the existing customer before creating a lead")
             customer["address"] = address.strip()
         customer_id = customer["id"]
+        if stage == "visit" and (body.identity_source_customer_id or body.customer_id):
+            await self._require_distinct_visit_project(customer, lead, project_id)
         lead.update(reference_fields)
         if not lead.get("lead_date"):
             lead["lead_date"] = datetime.now(timezone(timedelta(hours=5, minutes=30))).date().isoformat()
@@ -739,11 +796,11 @@ class KitchenProjectService:
                    "floor_id": access.KITCHEN_FLOOR, "customer_id": customer_id, "customer": customer,
                    "customer_phone_normalized": re.sub(r"\D", "", customer.get("phone") or "")[-10:],
                    "customer_name_normalized": " ".join((customer.get("name") or "").casefold().split()),
-                   "version": 1, "stage": "lead", "status": lead["status"], "lead": lead,
+                   "version": 1, "stage": stage, "status": (visit if stage == "visit" else lead)["status"], "lead": lead,
                    **reference_fields,
-                   "visit": VisitFields().model_dump(), "cad": CadFields().model_dump(),
-                   "assignments": {"lead": assignee["id"]} if assignee else {},
-                   "assignment_names": {"lead": assignee["full_name"]} if assignee else {},
+                   "visit": visit, "cad": CadFields().model_dump(),
+                   "assignments": {stage: assignee["id"]} if assignee else {},
+                   "assignment_names": {stage: assignee["full_name"]} if assignee else {},
                    "assigned_to": assignee["id"] if assignee else None,
                    "assigned_to_name": assignee["full_name"] if assignee else None,
                    "next_action": None, "deadline": None, "target_completion_date": None,
@@ -754,19 +811,27 @@ class KitchenProjectService:
                    **{key: [] for key in HISTORY_FIELDS}}
         if lead_error(project):
             raise HTTPException(422, lead_error(project))
-        selector = duplicate_selector(customer_id, project["customer_phone_normalized"], project["customer_name_normalized"], project_id)
-        candidates = await self.db.kitchen_projects.find(selector, {"_id": 0, "id": 1}).limit(100).to_list(100)
-        project["duplicate_review"] = {"status": "pending" if candidates else "cleared", "candidate_ids": [row["id"] for row in candidates]}
-        project["activity"] = [event(user, "project.created", {
-            "customer_id": customer_id, "lead": {field: lead.get(field) for field in ("lead_date", "lead_source", "site_location", "kitchen_type", "notes", "status")},
-        })]
+        creation = {"customer_id": customer_id, "lead": {
+            field: lead.get(field) for field in ("lead_date", "lead_source", "site_location", "kitchen_type", "notes", "status")
+        }}
+        if stage == "visit":
+            project.update(intake_stage="visit", interest_status=body.interest_status)
+            creation.update(to_stage="visit", changes={"visit": {"after": visit}})
+        else:
+            selector = duplicate_selector(customer_id, project["customer_phone_normalized"], project["customer_name_normalized"], project_id)
+            candidates = await self.db.kitchen_projects.find(selector, {"_id": 0, "id": 1}).limit(100).to_list(100)
+            project["duplicate_review"] = {"status": "pending" if candidates else "cleared", "candidate_ids": [row["id"] for row in candidates]}
+        project["activity"] = [event(user, "project.created", creation)]
         project["command_receipts"] = [{"actor_id": user.id, "key": body.idempotency_key,
                                          "fingerprint": digest, "version": 1, "command": "create"}]
-        required = required_fields_error(project, "lead", policy)
-        if required:
-            raise HTTPException(422, required)
+        if stage == "lead":
+            required = required_fields_error(project, stage, policy)
+            if required:
+                raise HTTPException(422, required)
         if body.customer is not None and body.customer.city:
             project["crm_details"] = {"city": body.customer.city}
+        if stage == "visit" and body.customer is not None:
+            project.setdefault("crm_details", {})["site_address"] = body.customer.address
         bounded(project)
         # This permanent, idempotent pin and customer deletion's tombstone
         # compete on the SAME Mongo document. Whichever wins excludes the
@@ -800,9 +865,10 @@ class KitchenProjectService:
             previous = await self.db.kitchen_projects.find_one({"id": project_id, "floor_id": access.KITCHEN_FLOOR})
             if not previous:
                 raise HTTPException(409, "Project reference collision; retry with another creation key")
-            await access.require_project(self.db, user, previous, policy, "create")
             if previous.get("creation_fingerprint") != digest:
                 raise HTTPException(409, "This creation key was already used with different fields")
+            if not access.project_visible(previous, user, policy):
+                return {"id": previous["id"], "stage": previous["stage"], "version": previous["version"], "access_handoff": True}
             return await self.public(previous, user, policy, replayed=True)
         return result
 

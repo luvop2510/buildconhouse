@@ -39,6 +39,7 @@ function DashboardContent() {
   const canAccess = useModuleAccess();
   const canCreateLead = useActionAccess("kitchen_lead", "create");
   const canRecordVisit = useActionAccess("kitchen_visit", "update");
+  const canCreateVisit = useActionAccess("kitchen_visit", "create");
   const [width, setWidth] = useState(0);
   const [overview, setOverview] = useState<KitchenCRMOverview | null>(null);
   const [summary, setSummary] = useState<ReminderSummary | null>(null);
@@ -83,7 +84,8 @@ function DashboardContent() {
     customerSearch={false} contentStyle={{ gap: 16 }}
     right={<>
       {leadAccess && canCreateLead ? <Button label="Add lead" variant="outline" icon="plus" testID="kitchen-overview-add-lead" onPress={() => router.push("/kitchen/stages/lead?create=1" as any)} /> : null}
-      {visitAccess && canRecordVisit ? <Button label="Add visit" icon="plus" testID="kitchen-overview-add-visit" onPress={() => setVisitPicker(true)} /> : null}
+      {visitAccess && canCreateVisit ? <Button label="Add visit" icon="plus" testID="kitchen-overview-add-visit" onPress={() => router.push("/kitchen/stages/visit?create=1" as any)} /> : null}
+      {visitAccess && canRecordVisit ? <Button label="Visit for existing project" variant="outline" testID="kitchen-overview-existing-visit" onPress={() => setVisitPicker(true)} /> : null}
     </>}>
     <View testID="kitchen-dashboard" onLayout={event => setWidth(Math.round(event.nativeEvent.layout.width))} style={{ minWidth: 0, gap: 14 }}>
       {!overview && !overviewError ? <LoadingState label="Loading Kitchen overview…" /> : null}
@@ -239,7 +241,7 @@ function VisitPicker({ allowLead, onClose }: { allowLead: boolean; onClose: () =
     onClose();
     router.push(`/kitchen/${encodeURIComponent(id)}/stages/visit?returnTo=%2Fkitchen` as any);
   };
-  return <Overlay open onClose={onClose} title="Add visit" subtitle="Choose a Kitchen project to open its showroom visit form."
+  return <Overlay open onClose={onClose} title="Visit for existing project" subtitle="Choose a Kitchen project to open its showroom visit form."
     dismissable={!submission.busy} testID="kitchen-add-visit">
     {allowLead && !selected ? <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
       <Button label="Showroom visits" variant={stage === "visit" ? "brandLight" : "secondary"} onPress={() => setStage("visit")} />

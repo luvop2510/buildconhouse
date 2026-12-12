@@ -322,6 +322,82 @@ def test_inline_lead_intake_keeps_distinct_contacts_and_retries_without_duplicat
     asyncio.run(run())
 
 
+def test_direct_showroom_intake_persists_visit_details_and_prevents_duplicate_records():
+    async def run():
+        async with environment() as env:
+            from services.access_grants import build_grant
+
+            path = "/api/kitchen-projects"
+            database, api = env["db"], env["api"]
+            owner = headers(env)
+            grant = build_grant(user_id=env["ids"]["worker"], resource="kitchen_visit",
+                actions=["view", "create", "update"], floor_id="second-floor", expires_at=None,
+                actor_id=env["ids"]["owner"], actor_name="Owner")
+            await database.users.update_one({"id": env["ids"]["worker"]}, {"$set": {"delegation_grants": [grant]}})
+            worker = headers(env, "worker")
+            referrer = str(uuid4())
+            await database.referrers.insert_one({
+                "id": referrer, "name": "Synthetic designer", "type": "interior_designer",
+                "floor_id": "second-floor", "active": True,
+            })
+            body = {
+                "idempotency_key": str(uuid4()),
+                "customer": {"name": "Synthetic walk-in", "phone": "+91 98888 00429", "address": "Showroom site address", "city": "Ahmedabad"},
+                "lead": {"site_location": "North site", "lead_source": "Showroom", "referrer_id": referrer,
+                         "status": "Contacted", "lead_date": "2026-12-10", "kitchen_type": "Renovation",
+                         "budget": "250000", "notes": "Synthetic enquiry notes"},
+                "visit": {"status": "Visited", "visit_date": "2026-12-12", "display_model": "GI", "notes": "Synthetic showroom notes"},
+                "interest_status": "Final",
+            }
+            lead_only = {key: value for key, value in body.items() if key not in {"visit", "interest_status"}}
+            for candidate, actor in ((body, headers(env, "denied")), (lead_only, worker)):
+                denied = await api.post(path, json=candidate, headers=actor)
+                assert denied.status_code == 403, denied.text
+            missing_date = await api.post(path, json={**body, "visit": {"status": "Visited"}}, headers=worker)
+            assert missing_date.status_code == 422
+            assert not await database.kitchen_projects.count_documents({})
+            assert not await database.customers.count_documents({"name": body["customer"]["name"]})
+            response = await api.post(path, json=body, headers=worker)
+            assert response.status_code == 200, response.text
+            saved = response.json()
+            assert saved["stage"] == "visit" and saved["status"] == "Visited"
+            assert saved["interest_status"] == "Final"
+            assert saved["lead"]["budget"] == "250000.00"
+            assert saved["visit"]["notes"] == "Synthetic showroom notes"
+            assert saved["lead"]["referrer_name"] == "Synthetic designer"
+
+            listing = await api.get(f"{path}/crm/projects", params={"stage": "visit", "search": saved["reference"]}, headers=worker)
+            assert [row["id"] for row in listing.json()["rows"]] == [saved["id"]]
+            detail = (await api.get(f"{path}/crm/projects/{saved['id']}", headers=worker)).json()
+            assert detail["showroom_visits"] == 1 and detail["details"]["first_showroom_visit"] == "2026-12-12"
+            assert detail["details"]["city"] == "Ahmedabad" and detail["details"]["project_site"] == "North site"
+            assert detail["details"]["enquiry_notes"] == "Synthetic enquiry notes"
+            assert [event["type"] for event in detail["history"]] == ["showroom_visit"]
+            overview = (await api.get(f"{path}/crm/overview", headers=owner)).json()
+            assert overview["pipelines"]["visit"]["Final"] == 1 and not sum(overview["pipelines"]["lead"].values())
+            assert overview["recent"][0]["project_id"] == saved["id"]
+
+            status = await api.get(f"{path}/creation-status", params={"key": body["idempotency_key"], "intake_stage": "visit"}, headers=worker)
+            assert status.json()["project"]["id"] == saved["id"] and status.json()["project"]["replayed"]
+            retry = await api.post(path, json=body, headers=worker)
+            assert retry.json()["id"] == saved["id"] and retry.json()["replayed"]
+            conflict = await api.post(path, json={**body, "idempotency_key": str(uuid4())}, headers=owner)
+            assert conflict.status_code == 409
+            linked = {**body, "identity_source_customer_id": saved["customer_id"], "identity_source_floor_id": "second-floor"}
+            repeated = await api.post(path, json={**linked, "idempotency_key": str(uuid4())}, headers=owner)
+            assert repeated.status_code == 409
+            new_site = {**linked, "idempotency_key": str(uuid4()), "lead": {**body["lead"], "site_location": "South site"},
+                        "customer": {**body["customer"], "address": "South site address"}}
+            distinct = await api.post(path, json=new_site, headers=owner)
+            assert distinct.status_code == 200, distinct.text
+            assert distinct.json()["customer_id"] == saved["customer_id"] and distinct.json()["id"] != saved["id"]
+            assert distinct.json()["crm_details"]["site_address"] == "South site address"
+            assert distinct.json()["customer"]["address"] == "Showroom site address"
+            assert await database.customers.count_documents({"name": body["customer"]["name"]}) == 1
+            assert await database.kitchen_projects.count_documents({"stage": "visit"}) == 2
+    asyncio.run(run())
+
+
 def test_kitchen_explicit_identity_choice_reuses_one_floor_record_and_enforces_source_access():
     async def run():
         async with environment() as env:

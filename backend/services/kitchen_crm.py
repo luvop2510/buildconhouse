@@ -30,7 +30,7 @@ IDENTITY_PROJECTION = {field: 1 for field in (
     "id", "customer_id", "reference", "project_reference", "stage", "status", "lifecycle_status",
     "version", "lost_customer", "interest_status", "customer", "project_name", "project_type",
     "referrer_id", "referrer_name", "lead.referrer_id", "lead.referrer_name", "lead.kitchen_type",
-    "lead.site_location", "crm_details", "duplicate_review.status",
+    "lead.site_location", "crm_details", "duplicate_review.status", "intake_stage",
 )}
 
 
@@ -92,13 +92,14 @@ def project_row(project, user, can_update):
     overrides = project.get("crm_details") or {}
     allowed = can_update and project["stage"] in access.allowed_stages(user, "update")
     restoration = restoration_fields(project, user, allowed)
+    can_read_enquiry = access.can_read_enquiry(project, user)
     return {
         "id": project["id"], "reference": project.get("project_reference") or project["reference"],
         "customer_id": project["customer_id"],
         "customer": {**{key: customer.get(key) for key in ("name", "phone", "property_name")},
             "id": project["customer_id"], "city": overrides.get("city", customer.get("city"))},
-        "project_name": project.get("project_name") or (lead.get("site_location") if "lead" in access.semantic_stages(user) else None) or customer.get("property_name"),
-        "project_type": project.get("project_type") or (lead.get("kitchen_type") if "lead" in access.semantic_stages(user) else None),
+        "project_name": project.get("project_name") or (lead.get("site_location") if can_read_enquiry else None) or customer.get("property_name"),
+        "project_type": project.get("project_type") or (lead.get("kitchen_type") if can_read_enquiry else None),
         "interior_name": referrer_value(project, "referrer_name"),
         "interest_status": valid_interest(project.get("interest_status")),
         "stage": project["stage"], "status": project.get("status"),
@@ -130,6 +131,8 @@ def contact_note(fields, keys, note_key="notes"):
 
 
 def recorded_lead(project):
+    if project.get("intake_stage") == "visit":
+        return None, {}
     activity = project.get("activity") or []
     creation = next((row for row in activity if row.get("type") == "project.created"), None)
     for row in activity:
@@ -339,7 +342,7 @@ class KitchenCrm:
                 key=lambda item: (sortable_datetime(item["at"]), item["id"]), reverse=True)
             row["showroom_visits"] = visit_count
             customer = project["customer"]
-            lead = (project.get("lead") or {}) if "lead" in stages else {}
+            lead = (project.get("lead") or {}) if access.can_read_enquiry(project, user) else {}
             _event, original_lead = recorded_lead(project) if "lead" in stages else (None, {})
             overrides = project.get("crm_details") or {}
             for field in ("referrer_id", "referrer_name", "referrer_type", "referrer_company"):
@@ -358,6 +361,8 @@ class KitchenCrm:
                 "original_lead_status": (project.get("original_lead_status") or original_lead.get("status")) if "lead" in stages else None,
                 "stage_basis": project.get("stage_basis") if "lead" in stages else None,
             }
+            if project.get("intake_stage") == "visit" and not access.restricted(user):
+                row["details"]["enquiry_notes"] = lead.get("notes")
             editable = row["permissions"]["can_update"] and not lost(project) and project.get("lifecycle_status") not in {"On Hold", "Cancelled"}
             row["permissions"]["can_edit_details"] = editable
             row["permissions"]["can_edit_lead"] = editable and "lead" in access.semantic_stages(user, "update")

@@ -24,7 +24,7 @@ const stageText = (stage: KitchenStage) => stage === "cad" ? "Plans" : stage ===
 const detailLabels: Record<keyof KitchenCRMDetails, string> = {
   project_site: "Project / site", city: "City", lead_date: "Lead date", first_showroom_visit: "First showroom visit",
   source: "Source", interior: "Architect / interior", budget: "Budget", kitchen_preference: "Kitchen preference",
-  site_address: "Site address", original_lead_status: "Original lead status", stage_basis: "Stage basis",
+  site_address: "Site address", enquiry_notes: "Enquiry details and notes", original_lead_status: "Original lead status", stage_basis: "Stage basis",
 };
 const editFields = ["project_site", "city", "source", "budget", "site_address"] as const;
 const leadFields = ["project_site", "source"] as const;
@@ -144,7 +144,7 @@ function ProjectDrawer({ id, onClose }: { id: string; onClose: () => void }) {
               {(project.permissions.can_edit_details ?? project.permissions.can_update) ? <Button label="Edit details" variant="outline" size="sm" onPress={() => setMode("details")} testID="kitchen-crm-edit-details" /> : null}
             </View>
             <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 12 }}>
-              {(Object.keys(detailLabels) as (keyof KitchenCRMDetails)[]).map(key => <View key={key} style={{ flexBasis: key === "stage_basis" ? "100%" : "44%", flexGrow: 1, minWidth: 0, gap: 2 }}>
+              {(Object.keys(detailLabels) as (keyof KitchenCRMDetails)[]).filter(key => key !== "enquiry_notes" || project.details.enquiry_notes).map(key => <View key={key} style={{ flexBasis: key === "stage_basis" || key === "enquiry_notes" ? "100%" : "44%", flexGrow: 1, minWidth: 0, gap: 2 }}>
                 <Text style={type.caption}>{detailLabels[key]}</Text>
                 <Text style={type.bodySm}>{key === "lead_date" || key === "first_showroom_visit" ? displayDate(project.details[key]) : project.details[key] || "—"}</Text>
               </View>)}

@@ -307,6 +307,7 @@ async def test_optional_existing_address_preserves_old_creation_fingerprints(set
     old_fields = body.model_dump(exclude={
         "idempotency_key", "customer", "assigned_to", "customer_address",
         "identity_source_customer_id", "identity_source_floor_id",
+        "visit", "interest_status", "separate_customer",
     })
     for field in ("referrer_id", "referrer_name", "referrer_type", "referrer_company"):
         if old_fields["lead"].get(field) is None:

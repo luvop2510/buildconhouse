@@ -97,6 +97,7 @@ export type KitchenCreate = {
   customer?: Omit<KitchenCustomer, "id"> & { phone: string };
   identity_source_customer_id?: string; identity_source_floor_id?: string;
   idempotency_key: string; lead: KitchenLead;
+  visit?: KitchenVisit; interest_status?: KitchenInterest | null; separate_customer?: boolean;
 };
 export type KitchenCommand = "set_interest" | "restore_lost" | "crm_move_stage" | "crm_edit_details" | "attachment_date" | "mark_lost" | "assign" | "move_stage" | "review_duplicate" | "edit_lead" | "convert" | "save_visit" | "save_cad" | "advance_stage" | "metadata" | "design_present" | "design_update" | "design_share" | "design_response" | "design_revision" | "design_handoff" | "quotation_receive" | "quotation_update" | "quotation_share" | "quotation_response" | "order_confirm" | "order_confirmation" | "order_update" | "order_document" | "order_advance" | "order_installment" | "order_installment_edit" | "order_installment_delete" | "order_material_arrived" | "installation_material_photos" | "order_amend" | "order_status" | "exception" | "production_update" | "production_document" | "installation_update" | "site_visit" | "approval";
 const options = { floorId: KITCHEN_FLOOR_ID, cacheMs: 0 };
@@ -111,11 +112,11 @@ export function kitchenCreateOutcomeUncertain(error: unknown) {
   const failure = error as { status?: number; name?: string };
   return failure?.name === "AbortError" || failure?.status === 408 || (failure?.status || 0) >= 500;
 }
-async function kitchenCreationStatus(key: string) {
+async function kitchenCreationStatus(body: KitchenCreate) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 3000);
   try {
-    const result = await api.get<{ project: KitchenProject | null }>(`/kitchen-projects/creation-status${query({ key })}`, { ...options, signal: controller.signal });
+    const result = await api.get<{ project: KitchenProject | null }>(`/kitchen-projects/creation-status${query({ key: body.idempotency_key, intake_stage: body.visit ? "visit" : undefined })}`, { ...options, signal: controller.signal });
     return result.project;
   } finally { clearTimeout(timer); }
 }
@@ -143,7 +144,7 @@ export const kitchenProjectsApi = {
     // represent distinct leads. An absent row is not proof a prior write stopped,
     // so an explicit retry still sends the original body and operation key.
     if (retry) {
-      const saved = await kitchenCreationStatus(body.idempotency_key);
+      const saved = await kitchenCreationStatus(body);
       if (saved) return saved;
     }
     try { return await api.post<KitchenProject>("/kitchen-projects", body, options); }
@@ -151,7 +152,7 @@ export const kitchenProjectsApi = {
       // Identity/workspace aborts must not start a read under the new context.
       if (!kitchenCreateOutcomeUncertain(error) || (error as { name?: string })?.name === "AbortError") throw error;
       try {
-        const saved = await kitchenCreationStatus(body.idempotency_key);
+        const saved = await kitchenCreationStatus(body);
         if (saved) return saved;
       } catch { /* Keep the original error and receipt for an explicit retry. */ }
       throw error;

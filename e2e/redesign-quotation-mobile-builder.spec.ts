@@ -32,6 +32,37 @@ async function builderFixture(page: Page) {
   return { requests, customProducts, saved: () => document };
 }
 
+test('critical Sanitary Add Room keeps ordered presets and saves preset and custom names', async ({ page }) => {
+  const fixture = await builderFixture(page);
+  const fullscreen = page.getByTestId('expand-quotation-workspace');
+  if (await fullscreen.isVisible()) await fullscreen.click();
+  const add = async () => {
+    const browseRooms = page.getByTestId('browse-room-toggle');
+    if (await browseRooms.isVisible()) await browseRooms.click();
+    await page.getByTestId('add-room-btn').filter({ visible: true }).first().click();
+  };
+  await add();
+  const sheet = page.getByTestId('room-sheet');
+  const presets = sheet.getByTestId(/^suggest-/);
+  await expect(presets).toHaveText([
+    'MASTER BATHROOM', 'SON BATHROOM', 'DAUGHTER BATHROOM', 'GUEST BATHROOM',
+    'THEATER BATHROOM', 'KID’S BATHROOM', 'PARENTS BATHROOM', 'PARKING BATHROOM',
+    'POWDER BATHROOM', 'CHILDREN BATHROOM', 'COMMON TOILET', 'KITCHEN', 'LIVING',
+  ]);
+  expect(await presets.evaluateAll(elements => elements.every(el =>
+    el.clientWidth >= el.scrollWidth && getComputedStyle(el.firstElementChild!).textOverflow !== 'ellipsis'))).toBe(true);
+  expect(await presets.evaluateAll(elements => new Set(elements.map(el => el.getBoundingClientRect().top)).size)).toBeGreaterThan(1);
+  const input = sheet.getByTestId('room-input');
+  await expect(input).toHaveAttribute('placeholder', 'e.g. MASTER BATHROOM');
+  await sheet.getByRole('button', { name: 'KID’S BATHROOM', exact: true }).click();
+  await expect(input).toHaveValue('KID’S BATHROOM');
+  await sheet.getByTestId('submit-room').click();
+  await add();
+  await input.fill('Terrace Shower');
+  await sheet.getByTestId('submit-room').click();
+  await expect.poll(() => fixture.saved().rooms).toEqual(['Master Bath', 'KID’S BATHROOM', 'Terrace Shower']);
+});
+
 test('critical mobile quotation product focus preserves filtering and exposes complete catalog actions', async ({ page }, info) => {
   test.skip(page.viewportSize()!.width > 1024, 'Compact quotation workspace');
   const fixture = await builderFixture(page);

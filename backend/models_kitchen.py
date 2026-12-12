@@ -126,6 +126,9 @@ class CreateProject(StrictModel):
     identity_source_floor_id: Identifier | None = None
     idempotency_key: CommandKey
     lead: LeadFields = Field(default_factory=LeadFields)
+    visit: VisitFields | None = None
+    interest_status: InterestStatus | None = None
+    separate_customer: StrictBool | None = None
 
     @model_validator(mode="after")
     def one_customer_source(self):
@@ -137,6 +140,12 @@ class CreateProject(StrictModel):
             self.identity_source_customer_id and self.customer is None
         ):
             raise ValueError("A confirmed customer link requires a source department and contact")
+        if self.visit is None and (self.interest_status is not None or self.separate_customer is not None):
+            raise ValueError("Visit intake fields require a showroom visit")
+        if self.visit is not None and not self.visit.visit_date:
+            raise ValueError("Enter the showroom visit date")
+        if self.separate_customer and (self.customer is None or self.identity_source_customer_id):
+            raise ValueError("A separate customer requires new customer details")
         return self
 
 
