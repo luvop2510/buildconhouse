@@ -2,6 +2,36 @@
 
 The owner explicitly authorized deleting customers and their transaction records across all floors, while keeping the entire catalog (product details and images), suppliers, staff and operational configuration. This is a customer reset, not an empty database or a catalog reset.
 
+## Owner floor reset
+
+Open **Settings → Data Management → Reset Floor Data**. Choose one floor and select
+**Review & create backup**. Review the affected and retained counts and copy the
+backup reference. Type the displayed floor-specific phrase to execute. The previous
+Customers shortcut now routes owners to Settings. The backend refuses requests
+without current Owner access, a matching floor, a verified backup and a matching
+review snapshot.
+
+The reset hides customer floor associations while keeping the underlying identities
+available to other departments and historical records. It archives Kitchen
+projects in place, retaining their embedded orders, advances, payments and attached
+documents. It removes the selected floor's leads, visits, follow-ups and unpaid
+or uncommitted quotations under the reviewed scope. Placed customer orders,
+purchase orders, payments, dispatch, stock and movements remain intact. The reset
+leaves all object storage files in place.
+
+For recovery, an operator can locate the completed audit in the settings
+collection by the backup reference and the `floor-reset:` prefix. The audit
+contains the private object key and checksums. Download with deployment credentials,
+verify the SHA-256 of the gzip object and of the decompressed Extended JSON, then
+decode with BSON Extended JSON support. Test recovery against an isolated database.
+Under the mutation gate, restore only the reviewed IDs for the recorded floor.
+Clear matching customer association markers and Kitchen project tombstones without
+replacing later edits. Keep Kitchen project versions monotonic. Insert removed
+records only if their keys are still free, and review pending outbox records before
+restoring any external side effects. Preserve the audit and the backup.
+
+The procedure below describes the historical October reset.
+
 ## Controlled reset
 
 `services/customer_data_reset.py` is a one-time operator procedure, separate from schema migrations and disabled by default. It requires the exact request `customer-reset-20261010` and maintenance mode. A durable receipt in `settings` prevents replay from deleting newly entered customers.

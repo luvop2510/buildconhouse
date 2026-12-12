@@ -19,6 +19,7 @@ from pymongo import ReturnDocument
 from pymongo.errors import DuplicateKeyError
 
 from catalog_pipeline.isolated_parser import _stop_parser
+from catalog_pipeline.self_service_files import _header
 from catalog_policy import removed_brand_document
 from db import db
 from media_storage import get_media_storage
@@ -26,8 +27,8 @@ from media_storage.factory import private_bucket, public_bucket
 from models import Product, ProductMedia, now_iso
 from services import catalog_service
 from services.catalogue_changes import (
-    LISTING_FIELDS, MATCH_FIELDS, RATE_FIELDS, applicable_categories, before_values, effective_mrp, get_or_create_brand, get_or_create_category,
-    matching_products, new_product, preview_rows, resolve_reviewed_tile_identities, save_preview, scoped_brand,
+    LISTING_FIELDS, MATCH_FIELDS, RATE_FIELDS, applicable_categories, before_values, catalogue_price_changes, effective_mrp, get_or_create_brand, get_or_create_category,
+    matching_products, new_product, preview_rows, resolve_reviewed_tile_identities, resolve_supplier_identities, save_preview, scoped_brand, slug_for,
 )
 from services.catalogue_permissions import OPERATION_PERMISSIONS, require_capabilities
 from services.mutation_admission import AdmissionBusy, AdmissionUnavailable, admission, finish_on_cancel
@@ -88,7 +89,7 @@ async def _assemble(job: dict, destination: Path) -> str:
 async def _extract(job: dict, directory: Path) -> dict:
     source = directory / ("source" + Path(job["filename"]).suffix.lower())
     source_hash = await _assemble(job, source)
-    settings = {key: job[key] for key in ("floor_id", "operation", "sheet", "physical_pages", "printed_pages") if job.get(key)}
+    settings = {key: job[key] for key in ("floor_id", "operation", "sheet", "physical_pages", "printed_pages", "columns", "price_unit", "header_row") if job.get(key)}
     settings.update(source=source.name, brand=job["brand_name"],
                     include_images=job["operation"] != "prices")
     (directory / "input.json").write_text(json.dumps(settings))
@@ -198,6 +199,31 @@ async def _publish_media(assets: list[dict]) -> list[dict]:
     return published
 
 
+def _workbook_layout(mappings: list[dict]) -> tuple:
+    return tuple((item["sheet"], item["row"], tuple(_header(col["label"]) for col in item["columns"])) for item in mappings)
+
+
+async def _read_workbook(job: dict, directory: Path) -> tuple[dict, dict]:
+    if job.get("mapping_reviewed") or job.get("sheet") or not job["filename"].lower().endswith((".xlsx", ".csv")):
+        return await _extract(job, directory), {}
+    remembered = await db.catalogue_imports.find_one({
+        "floor_id": job["floor_id"], "brand_name": job["brand_name"], "filename": job["filename"],
+        "operation": job["operation"], "status": "complete", "mapping_reviewed": True, "sheet": None,
+        "result.applied": {"$gt": 0},
+    }, {"columns": 1, "price_unit": 1, "header_row": 1, "mappings": 1}, sort=[("updated_at", -1)])
+    if remembered and remembered.get("mappings"):
+        settings = {key: remembered.get(key) for key in ("columns", "price_unit", "header_row")}
+        try:
+            result = await _extract({**job, **settings}, directory)
+        except ValueError:
+            pass
+        else:
+            if _workbook_layout(result["mappings"]) == _workbook_layout(remembered["mappings"]):
+                result["warnings"].insert(0, "Applied the saved supplier column mapping. Review it before importing.")
+                return result, {**settings, "mapping_reviewed": True}
+    return await _extract(job, directory), {}
+
+
 async def _preview(job: dict, selector: dict, grants: set[str]) -> dict:
     floor_id = job["floor_id"]
     brand = await scoped_brand(db, floor_id, brand_id=job.get("brand_id"), name=job["brand_name"])
@@ -209,11 +235,16 @@ async def _preview(job: dict, selector: dict, grants: set[str]) -> dict:
         raise ValueError("The selected brand is unavailable in this department.")
     with TemporaryDirectory(prefix="buildcon-catalogue-") as temporary:
         directory = Path(temporary)
-        result = await _extract(job, directory)
+        result, remembered_mapping = await _read_workbook(job, directory)
         await db.catalogue_imports.update_one(selector, {"$set": {"stage": "validating", "lease_until": now() + LEASE}})
         rows = result["rows"]
         if brand and floor_id == "ground-floor" and job["operation"] != "prices":
             await resolve_reviewed_tile_identities(db, floor_id, brand["id"], rows)
+        if brand:
+            await resolve_supplier_identities(db, floor_id, brand, rows, job["operation"])
+        elif any(row.get("group_supplier_variant") for row in rows):
+            await resolve_supplier_identities(db, floor_id, {"id": None, "slug": slug_for(job["brand_name"])},
+                                              rows, job["operation"])
         skus = sorted({row["sku"] for row in rows if row["sku"]})
         existing = await matching_products(db, floor_id, brand["id"], skus, job["operation"]) if brand else {}
         categories = await applicable_categories(db, floor_id, brand["id"] if brand else None)
@@ -238,12 +269,21 @@ async def _preview(job: dict, selector: dict, grants: set[str]) -> dict:
         cursor = db.products.find(missing_filter, {"_id": 0, "sku": 1}).sort("sku", 1).limit(10000)
         missing = [product["sku"] async for product in cursor]
     return {
-        "status": "preview", "stage": "ready", "preview_id": preview_id,
+        **remembered_mapping, "status": "preview", "stage": "ready", "preview_id": preview_id,
         "brand_id": brand["id"] if brand else None, "warnings": result["warnings"],
         "source_sha256": result["source_sha256"], "categories_to_create": len({
             row["category"]["name"] for row in allowed if row.get("category") and not row["category"].get("id")
         }),
         "summary": dict(Counter(row["action"] for row in changes)),
+        "mappings": result.get("mappings", []),
+        "preview_counts": {
+            "products_detected": len(changes),
+            "existing_products": sum(bool(row["product_id"]) for row in changes),
+            "new_variants": sum(row["new_variant"] for row in changes),
+            "price_changes": sum(row["price_change"] for row in changes),
+            "images_detected": len(result["images"]),
+            "image_mappings": sum(len(row["image_hashes"]) for row in rows),
+        },
         "assets_to_attach": sum(len(row["assets"]) for row in allowed),
         "missing_from_source": missing, "missing_from_source_total": missing_total,
     }
@@ -296,7 +336,7 @@ async def _apply_row(job: dict, selector: dict, row: dict, brand: dict, session)
     floor = job["floor_id"]
     identity = {"floor_id": floor, "brand_id": brand["id"], "sku": row["sku"]}
     is_price = row["action"] == "price"
-    price_fields = MATCH_FIELDS | catalog_service.CATALOGUE_PRICE_FIELDS
+    price_fields = MATCH_FIELDS | catalog_service.CATALOGUE_PRICE_FIELDS | {"specs"}
     projection = {"_id": 0, **(dict.fromkeys(price_fields, 1) if is_price else {})}
     old = await db.products.find_one(identity, projection, session=session)
     is_new = row["action"] == "add"
@@ -304,7 +344,8 @@ async def _apply_row(job: dict, selector: dict, row: dict, brand: dict, session)
         not old or old.get("active") is False or old["id"] != row["product_id"]
         or old.get("updated_at") != row["expected_updated_at"]
         or old.get("catalog_version") != row.get("expected_version")
-        or is_price and effective_mrp(old) != row["previous_mrp"]
+        or is_price and "mrp" in row["delta"] and effective_mrp(old) != row["previous_mrp"]
+        or is_price and "price" in row["delta"] and old.get("price") != row["previous_price"]
     )):
         await db.catalogue_import_rows.update_one({"_id": row["_id"]}, {"$set": {
             "outcome": "conflict", "error": "Product changed after preview. Preview it again before applying."
@@ -356,7 +397,7 @@ async def _apply_row(job: dict, selector: dict, row: dict, brand: dict, session)
     changed_at = now_iso()
     version = 1 if is_new else int(old.get("catalog_version") or 0) + 1
     changes = {"updated_at": changed_at, "catalog_updated_by": job["created_by"]}
-    if RATE_FIELDS & delta.keys():
+    if catalogue_price_changes(old or {}, delta):
         changes["catalog_price_updated_at"] = changed_at
     previous, absent = before_values(old or {}, {**delta, **changes})
     if is_new:
@@ -439,7 +480,7 @@ async def _apply(job: dict, selector: dict, *, undo: bool) -> dict:
                             extras.add("catalogue_images")
                         if row.get("category") and not row["category"].get("id"):
                             extras.add("catalogue_categories")
-                        if row["action"] != "add" and RATE_FIELDS & row["delta"].keys():
+                        if row["action"] != "add" and (row.get("price_change") or RATE_FIELDS & row["delta"].keys()):
                             extras.add("catalogue_prices")
                         if not extras <= grants:
                             raise HTTPException(403, "Permission changed since the preview.")
@@ -452,7 +493,9 @@ async def _apply(job: dict, selector: dict, *, undo: bool) -> dict:
                     }})
                 index = row["index"]
         await db.catalogue_imports.update_one(selector, {"$set": {"processed_through": index, "lease_until": now() + LEASE}})
-    if job["operation"] == "prices":
+    if job["operation"] == "prices" and not await db.catalogue_import_rows.count_documents(
+        {**filters, "outcome": "applied", "delta.specs": {"$exists": True}}, limit=1,
+    ):
         cursor = db.catalogue_import_rows.find({**filters, "outcome": "applied"}, {"applied_product_id": 1})
         product_ids = [row["applied_product_id"] async for row in cursor]
         for start in range(0, len(product_ids), 250):

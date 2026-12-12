@@ -3,6 +3,7 @@ import { useRef, useState } from "react";
 import { View } from "react-native";
 
 import { api } from "@/src/api/client";
+import { ChemicalFields, parseChemical, type ChemicalDraft } from "@/src/components/catalog/ChemicalFields";
 import { TilePricingUnitField } from "@/src/components/catalog/TilePricingUnitField";
 import { Button, TextField } from "@/src/components/ds";
 import { toast } from "@/src/components/Toast";
@@ -40,12 +41,14 @@ export function TilePackagingFields({ value, onChange }: { value: TilePackagingD
   </View>;
 }
 
-export function TileVariantForm({ productId, floorId, lifecycle, onCreated, onCancel, onBusy }: {
+export function TileVariantForm({ productId, floorId, lifecycle, chemicalDraft, onCreated, onCancel, onBusy }: {
   productId: string; floorId: string; lifecycle: AbortSignal;
+  chemicalDraft?: ChemicalDraft;
   onCreated: (id: string) => void; onCancel: () => void; onBusy: (busy: boolean) => void;
 }) {
   const [form, setForm] = useState({ sku: "", size: "", finish: "", price: "", mrp: "", price_unit: "" });
   const [packaging, setPackaging] = useState(blankPackaging);
+  const [chemicalPackage, setChemicalPackage] = useState(chemicalDraft);
   const [busy, setBusy] = useState(false);
   const pending = useRef(false);
   const intent = useRef<{ fingerprint: string; requestId: string } | null>(null);
@@ -53,9 +56,9 @@ export function TileVariantForm({ productId, floorId, lifecycle, onCreated, onCa
   const save = async () => {
     if (pending.current || lifecycle.aborted) return;
     const { sku, size, finish, price, mrp, price_unit } = form;
-    if (!size.trim() || !finish.trim() || !price_unit || !decimal.test(price.trim())
+    if (!chemicalPackage && (!size.trim() || !finish.trim() || !price_unit) || !decimal.test(price.trim())
         || !Number.isFinite(Number(price)) || (mrp.trim() && (!decimal.test(mrp.trim()) || !Number.isFinite(Number(mrp))))) {
-      toast.error("Enter a size, finish, pricing unit and valid selling rate.");
+      toast.error(chemicalPackage ? "Enter a valid base rate and MRP." : "Enter a size, finish, pricing unit and valid selling rate.");
       return;
     }
     try {
@@ -64,8 +67,9 @@ export function TileVariantForm({ productId, floorId, lifecycle, onCreated, onCa
         throw new Error("Enter both box measurements to quote square-foot rates by the box.");
       }
       const body = {
-        sku: sku.trim(), size: size.trim(), finish: finish.trim(), price: Number(price),
-        mrp: mrp.trim() ? Number(mrp) : null, price_unit, tile_packaging,
+        sku: sku.trim(), price: Number(price), mrp: mrp.trim() ? Number(mrp) : null,
+        ...(chemicalPackage ? { chemical_packaging: parseChemical(chemicalPackage) }
+          : { size: size.trim(), finish: finish.trim(), price_unit, tile_packaging }),
       };
       const fingerprint = JSON.stringify(body);
       if (intent.current?.fingerprint !== fingerprint) intent.current = { fingerprint, requestId: randomUUID() };
@@ -89,12 +93,15 @@ export function TileVariantForm({ productId, floorId, lifecycle, onCreated, onCa
   return <View style={{ gap: spacing.md }}>
     <TextField label="SKU (optional)" helper="Leave blank to generate an internal SKU." value={form.sku} maxLength={200}
       onChangeText={value => set("sku", value)} testID="tile-variant-sku" />
-    <TextField label="Size" value={form.size} maxLength={120} onChangeText={value => set("size", value)} testID="tile-variant-size" />
-    <TextField label="Finish" value={form.finish} maxLength={120} onChangeText={value => set("finish", value)} testID="tile-variant-finish" />
-    <TilePricingUnitField value={form.price_unit} onChange={value => set("price_unit", value)} testID="tile-variant-unit" disabled={busy} />
-    <TextField label="Selling rate (₹)" value={form.price} keyboardType="decimal-pad" onChangeText={value => set("price", value)} testID="tile-variant-price" />
+    {chemicalPackage ? null : <>
+      <TextField label="Size" value={form.size} maxLength={120} onChangeText={value => set("size", value)} testID="tile-variant-size" />
+      <TextField label="Finish" value={form.finish} maxLength={120} onChangeText={value => set("finish", value)} testID="tile-variant-finish" />
+      <TilePricingUnitField value={form.price_unit} onChange={value => set("price_unit", value)} testID="tile-variant-unit" disabled={busy} />
+    </>}
+    <TextField label={chemicalPackage ? "Base rate per package (₹)" : "Selling rate (₹)"} value={form.price} keyboardType="decimal-pad" onChangeText={value => set("price", value)} testID="tile-variant-price" />
     <TextField label="MRP (₹, optional)" value={form.mrp} keyboardType="decimal-pad" onChangeText={value => set("mrp", value)} testID="tile-variant-mrp" />
-    <TilePackagingFields value={packaging} onChange={setPackaging} />
+    {chemicalPackage ? <ChemicalFields value={chemicalPackage} onChange={setChemicalPackage} />
+      : <TilePackagingFields value={packaging} onChange={setPackaging} />}
     <View style={{ flexDirection: "row", gap: spacing.sm }}>
       <Button label="Cancel" onPress={onCancel} variant="secondary" disabled={busy} />
       <Button label="Save variant" onPress={save} loading={busy} testID="tile-variant-save" />

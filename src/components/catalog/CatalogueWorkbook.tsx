@@ -5,7 +5,7 @@ import type { DocumentPickerAsset } from "expo-document-picker";
 
 import {
   catalogueApi, cataloguePath, sendCatalogueParts, type CatalogueJob, type CatalogueJobInput,
-  type CatalogueOperation, type CatalogueOptions,
+  type CatalogueOperation, type CatalogueOptions, type WorkbookMappingInput,
 } from "@/src/api/catalogueManagement";
 import { Text } from "@/src/components/AppText";
 import { ConfirmDialog, Dropdown } from "@/src/components/ds";
@@ -34,8 +34,10 @@ const STAGES: Record<string, string> = {
 };
 const COUNTS: Record<string, string> = {
   add: "New products", update: "Updated products", price: "Price changes", image: "Image changes",
-  unchanged: "Unchanged", rejected: "Rejected", applied: "Rows applied", conflict: "Conflicts", restored: "Changes reversed",
+  unchanged: "Unchanged", rejected: "Rows requiring review", applied: "Rows applied", conflict: "Conflicts", restored: "Changes reversed",
   added: "Products added", updated: "Products updated", prices_updated: "Prices updated", images_updated: "Images updated",
+  products_detected: "Products detected", existing_products: "Existing products",
+  new_variants: "New variants", price_changes: "Price changes", images_detected: "Unique images detected",
 };
 const IN_PROGRESS = new Set(["queued", "applying", "rolling_back"]);
 const NEW_BRAND = "__new";
@@ -86,6 +88,7 @@ export function CatalogueWorkbook({
   const pendingAction = useRef(false);
   const [failure, setFailure] = useState("");
   const [confirm, setConfirm] = useState<"apply" | "rollback" | null>(null);
+  const [showMapping, setShowMapping] = useState(false);
   const storageKey = `forge.catalogue.active-job.${actorId}.${floorId}`;
   const brand = options.brands.find(brand => brand.id === brandId);
   const creatingBrand = brandId === NEW_BRAND;
@@ -192,21 +195,31 @@ export function CatalogueWorkbook({
     if (!signal.aborted) {
       if (jobId !== id) { setAsset(null); setProgress(0); }
       publish(data); setRowOffset(offset);
+      if (jobId !== id) setShowMapping(false);
     }
   }, "Could not load this import. Try again.");
   const command = (action: "apply" | "resume" | "rollback") => {
     if (!job) return;
     return run(action, async () => {
-      const result = await request.command(job.id, action);
+      const result = await request.command(job.id, action, action === "apply" ? job.preview_token : undefined);
       if (signal.aborted) return;
       publish(result); setConfirm(null); setRowOffset(0);
       if (result.status === "complete" || result.status === "rolled_back") refresh();
     }, "Could not confirm the import action. Refresh this import to check its status.");
   };
 
+  const remap = (input: WorkbookMappingInput) => {
+    if (!job) return;
+    void run("mapping", async () => {
+      const result = await request.map(job.id, input);
+      if (signal.aborted) return;
+      publish(result); setShowMapping(false); setConfirm(null); setRowOffset(0);
+    }, "Could not update the mapping. Refresh the preview and try again.");
+  };
+
   const clearJob = () => {
     if (pendingAction.current) return;
-    setJob(null); setProgress(0); setAsset(null); setFailure(""); setRowOffset(0);
+    setJob(null); setProgress(0); setAsset(null); setFailure(""); setRowOffset(0); setShowMapping(false);
     selection.current = null; rememberedJob.current = ""; void storage.removeItem(storageKey);
   };
   const download = (kind: "template" | "export" | "prices" | "errors") => run(kind, async () => {
@@ -249,8 +262,8 @@ export function CatalogueWorkbook({
       </View>
       {allowed.length && (!job || job.status === "upload" && canActOnJob) ? <>
         <Text style={type.bodyMuted}>{operation?.id === "prices"
-          ? "Export your brand, fill the New MRP column offline, then upload it here. Leave unchanged prices blank."
-          : "Fill the downloaded template offline. For product photos, place one photo on its product row in Excel."}</Text>
+          ? "Upload a supplier workbook or fill the optional price template. Leave unchanged prices blank."
+          : "Upload a supplier workbook or use the optional template. Embed each product photo on its product row."}</Text>
         {!job && canCreateCategory ? <View style={styles.actions}>
           <Switch value={createCategories} onValueChange={setCreateCategories} disabled={Boolean(busy)} accessibilityLabel="Create missing categories" />
           <Text style={type.body}>Create missing categories</Text>
@@ -278,9 +291,16 @@ export function CatalogueWorkbook({
       </View> : null}
       {job.status === "queued" && job.stage && STAGES[job.stage] ? <Text accessibilityLiveRegion="polite" style={type.bodyMuted}>{STAGES[job.stage]}</Text> : null}
       {job.status === "applying" && typeof job.processed_through === "number" ? <Text accessibilityLiveRegion="polite" style={type.bodyMuted}>{job.processed_through + 1} rows checked</Text> : null}
-      <JobCounts values={job.rollback_result || job.result || job.summary}
+      <JobCounts values={job.status === "preview" && job.preview_counts
+        ? { ...job.summary, price: undefined, ...job.preview_counts }
+        : job.rollback_result || job.result || job.summary}
         assets={job.status === "preview" ? job.assets_to_attach : undefined}
         categories={job.status === "preview" ? job.categories_to_create : undefined} />
+      {job.status === "preview" && canActOnJob && job.mappings?.length ? <>
+        <Button label={showMapping ? "Hide column mapping" : "Review or change column mapping"} variant="secondary"
+          disabled={Boolean(busy)} onPress={() => setShowMapping(value => !value)} />
+        {showMapping ? <WorkbookMappingReview key={job.preview_token} job={job} busy={Boolean(busy)} submit={remap} /> : null}
+      </> : null}
       {job.missing_from_source_total ? <Text style={type.bodyMuted}>
         {job.missing_from_source_total} saved articles absent from this source. Download the report for article numbers.
       </Text> : null}
@@ -288,10 +308,12 @@ export function CatalogueWorkbook({
         <Text accessibilityRole="header" style={type.titleSm}>{job.status === "preview" ? "Preview changes" : "Rows"}</Text>
         {currentRows.map(row => <View key={`${row.sheet || ""}:${row.row}:${row.sku || ""}`}
           style={{ borderTopColor: colors.divider, borderTopWidth: 1, paddingVertical: spacing.sm, gap: 4 }}>
-          <Text style={type.bodyStrong}>{[row.sheet, `Row ${row.row}`, row.sku].filter(Boolean).join(" · ")}</Text>
-          <Text style={type.bodyMuted}>{COUNTS[row.action || ""] || row.action || "Check row"}{row.outcome ? ` · ${row.outcome}` : ""}</Text>
+          <Text style={type.bodyStrong}>{[row.sheet, `Row ${row.row}`, row.name || row.sku].filter(Boolean).join(" · ")}</Text>
+          <Text style={type.bodyMuted}>{row.new_variant ? "New variant" : COUNTS[row.action || ""] || row.action || "Check row"}{row.outcome ? ` · ${row.outcome}` : ""}</Text>
           {typeof row.previous_mrp === "number" && typeof row.delta?.mrp === "number" ?
-            <Text style={type.body}>{money(row.previous_mrp)} → {money(row.delta.mrp)}</Text> : null}
+            <Text style={type.body}>MRP {money(row.previous_mrp)} → {money(row.delta.mrp)}</Text> : null}
+          {typeof row.previous_price === "number" && typeof row.delta?.price === "number" ?
+            <Text style={type.body}>Base rate {money(row.previous_price)} → {money(row.delta.price)}</Text> : null}
           {row.errors?.length || row.error ? <Text style={[type.bodyMuted, { color: colors.error }]}>{[...(row.errors || []), row.error].filter(Boolean).join(" · ")}</Text> : null}
         </View>)}
         {(job.total_rows || 0) > PAGE_SIZE ? <View style={styles.actions}>
@@ -341,8 +363,62 @@ export function CatalogueWorkbook({
   </>;
 }
 
-function JobCounts({ values, assets, categories }: { values?: Record<string, number>; assets?: number; categories?: number }) {
-  const entries = Object.entries(values || {}).filter(([label, count]) => label in COUNTS && typeof count === "number");
+const MAPPABLE_FIELDS: Record<string, string> = {
+  "": "Ignore", sku: "Article number", name: "Product name", brand: "Brand", category: "Category",
+  description: "Description", size: "Size", finish: "Finish", image: "Product image",
+  price: "Base rate", mrp: "MRP", new_mrp: "New MRP", current_mrp: "Current MRP",
+  offer_rate: "Offer rate", price_unit: "Price unit", rate_per_sqft: "Rate per square foot",
+  pcs_per_box: "Pieces per box", sqft_per_box: "Square feet per box", packaging_unit: "Packaging",
+  package_weight_kg: "Weight per package", minimum_purchase_quantity: "Minimum purchase",
+  usage_notes: "Usage notes", chemical_classification: "Chemical classification", product_type: "Product type",
+};
+const PRICE_UNITS = [
+  { label: "Detect pricing unit", value: undefined }, { label: "Per square foot", value: "sqft" },
+  { label: "Per piece", value: "piece" }, { label: "Per box", value: "box" }, { label: "Per bag", value: "bag" },
+] as const;
+
+function WorkbookMappingReview({ job, busy, submit }: {
+  job: CatalogueJob; busy: boolean; submit: (mapping: WorkbookMappingInput) => void;
+}) {
+  const mappings = job.mappings || [];
+  const [sheet, setSheet] = useState(mappings.find(mapping => !mapping.recognized)?.sheet || mappings[0]?.sheet);
+  const [columns, setColumns] = useState<Record<string, string>>({});
+  const [reportHeader, setReportHeader] = useState("");
+  const [priceUnit, setPriceUnit] = useState<WorkbookMappingInput["price_unit"]>(job.price_unit || undefined);
+  const current = mappings.find(mapping => mapping.sheet === sheet);
+  const headerRow = reportHeader ? Number(reportHeader) : undefined;
+  const validHeader = headerRow == null || Number.isInteger(headerRow) && headerRow >= 1 && headerRow <= 250;
+  if (!current || !job.preview_token) return null;
+  return <View style={{ gap: spacing.sm }}>
+    <Text style={type.bodyMuted}>Choose the fields for this workbook. A default pricing unit fills only rows where no unit was provided.</Text>
+    {mappings.length > 1 ? <Dropdown label={sheet || "Worksheet"} items={mappings.map(mapping => ({
+      label: mapping.sheet, disabled: busy, onPress: () => { setSheet(mapping.sheet); setReportHeader(""); },
+    }))} /> : null}
+    <TextField label={`Header row (detected ${current.row})`} value={reportHeader}
+      onChangeText={setReportHeader} keyboardType="number-pad" maxLength={3} editable={!busy} />
+    <Dropdown label={PRICE_UNITS.find(unit => unit.value === priceUnit)?.label || "Detect pricing unit"}
+      items={PRICE_UNITS.map(unit => ({ label: unit.label, disabled: busy, onPress: () => setPriceUnit(unit.value) }))} />
+    {current.columns.map((column, index) => {
+      const field = columns[column.label] ?? column.field;
+      return <Dropdown key={`${column.label}:${index}`} label={`${column.label} → ${MAPPABLE_FIELDS[field] ?? field}`}
+        items={Object.entries(MAPPABLE_FIELDS).map(([value, label]) => ({
+          label, disabled: busy, onPress: () => setColumns(previous => ({ ...previous, [column.label]: value })),
+        }))} />;
+    })}
+    <Button label="Update preview" disabled={busy || !validHeader} onPress={() => submit({
+      preview_token: job.preview_token!,
+      columns: { ...job.columns, ...columns },
+      price_unit: priceUnit,
+      sheet: (headerRow != null && mappings.length > 1) ? sheet : job.sheet || undefined,
+      header_row: headerRow,
+    })} />
+  </View>;
+}
+
+function JobCounts({ values, assets, categories }: { values?: Record<string, number | undefined>; assets?: number; categories?: number }) {
+  const entries = Object.entries(values || {}).flatMap(([label, count]) =>
+    label in COUNTS && typeof count === "number" ? [[label, count] as const] : [],
+  );
   if (!entries.length && !assets && !categories) return null;
   return <View style={styles.actions} testID="catalogue-import-counts">
     {entries.map(([label, count]) => <View key={label} style={{ backgroundColor: colors.surfaceSecondary, borderRadius: 8, padding: spacing.sm }}>

@@ -40,6 +40,18 @@ from services.tile_order_status import (
 router = APIRouter(prefix="/tile-orders", tags=["tile-orders"])
 
 
+def _quantity_totals(items, field: str = "qty") -> dict[str, float]:
+    totals: dict[str, float] = {}
+    for item in items:
+        unit = item.get("quantity_unit") or "Box"
+        totals[unit] = totals.get(unit, 0) + float(item.get(field) or 0)
+    return totals
+
+
+def _unit_plural(unit: str | None) -> str:
+    return {"Bag": "bags", "Pieces": "pieces", "Sq. Ft.": "sq. ft."}.get(unit, "boxes")
+
+
 @router.get("/drivers")
 async def list_saved_drivers(
     response: Response, search: str = Query(default="", max_length=80),
@@ -174,7 +186,7 @@ async def mark_items_ready(
                     raise HTTPException(status_code=400, detail=f"Unknown item {entry.po_item_id}")
                 pending = float(item.get("boxes_pending") or 0)
                 if entry.qty > pending + 1e-6:
-                    raise HTTPException(status_code=400, detail=f"Only {pending:g} boxes of '{item.get('name')}' are pending")
+                    raise HTTPException(status_code=400, detail=f"Only {pending:g} {_unit_plural(item.get('quantity_unit'))} of '{item.get('name')}' are pending")
 
                 batch_number = await next_number("ready_batch", f"RB-{year}-", collection="ready_batches", session=session)
                 batch = TileReadyBatch(
@@ -231,7 +243,7 @@ async def mark_items_ready(
         await log_event(
             event_type="ready_batch.created", entity_type="purchase", entity_id=po_id, actor=user, floor_id=TILES_FLOOR_ID,
             customer_id=po.get("customer_id"), purchase_id=po_id,
-            summary=f"Marked {batch['qty']:g} boxes of '{batch['tile_name']}' ready ({batch['batch_number']})",
+            summary=f"Marked {batch['qty']:g} {_unit_plural(batch.get('quantity_unit'))} of '{batch['tile_name']}' ready ({batch['batch_number']})",
             payload={"ready_batch_id": batch["id"], "batch_number": batch["batch_number"], "po_item_id": batch["po_item_id"], "qty": batch["qty"]},
         )
     if new_status:
@@ -299,14 +311,14 @@ async def _resolve_dispatch_lines(po: dict, body: DispatchBody, session=None) ->
             already_claimed = claimed_batch.get(entry.ready_batch_id, 0.0)
             remaining = float(batch.get("remaining_qty") or 0) - already_claimed
             if entry.qty > remaining + 1e-6:
-                raise HTTPException(status_code=400, detail=f"Only {remaining:g} boxes remain in batch {batch['batch_number']}")
+                raise HTTPException(status_code=400, detail=f"Only {remaining:g} {_unit_plural(batch.get('quantity_unit'))} remain in batch {batch['batch_number']}")
             claimed_batch[entry.ready_batch_id] = already_claimed + entry.qty
             resolved.append({"po_item_id": entry.po_item_id, "qty": entry.qty, "source": "existing", "item": item, "batch": batch})
         else:
             already_claimed = claimed_pending.get(entry.po_item_id, 0.0)
             pending = float(item.get("boxes_pending") or 0) - already_claimed
             if entry.qty > pending + 1e-6:
-                raise HTTPException(status_code=400, detail=f"Only {pending:g} boxes of '{item.get('name')}' are pending")
+                raise HTTPException(status_code=400, detail=f"Only {pending:g} {_unit_plural(item.get('quantity_unit'))} of '{item.get('name')}' are pending")
             claimed_pending[entry.po_item_id] = already_claimed + entry.qty
             warnings.append(f"'{item.get('name')}' will be dispatched directly from Pending — a Ready Batch is created automatically for the audit trail.")
             resolved.append({"po_item_id": entry.po_item_id, "qty": entry.qty, "source": "pending", "item": item, "batch": None})
@@ -550,7 +562,7 @@ async def move_material_to_godown(
                     raise HTTPException(status_code=400, detail=f"Unknown item {entry.po_item_id}")
                 released = float(item.get("boxes_ready") or 0)
                 if entry.qty > released + 1e-6:
-                    raise HTTPException(status_code=400, detail=f"Only {released:g} boxes of '{item.get('name')}' are Released")
+                    raise HTTPException(status_code=400, detail=f"Only {released:g} {_unit_plural(item.get('quantity_unit'))} of '{item.get('name')}' are Released")
                 await _consume_released_pool(po_id, entry.po_item_id, entry.qty, session)
                 item["boxes_ready"] = released - entry.qty
                 item["boxes_godown"] = float(item.get("boxes_godown") or 0) + entry.qty
@@ -597,7 +609,7 @@ async def move_material_to_godown(
         await log_event(
             event_type="item.moved_to_godown", entity_type="purchase", entity_id=po_id, actor=user, floor_id=TILES_FLOOR_ID,
             customer_id=po.get("customer_id"), purchase_id=po_id,
-            summary=f"Moved {row['qty']:g} boxes of '{row['tile_name']}' to Godown",
+            summary=f"Moved {row['qty']:g} {_unit_plural(row.get('quantity_unit'))} of '{row['tile_name']}' to Godown",
             payload={"po_item_id": row["po_item_id"], "qty": row["qty"]},
         )
     return response
@@ -710,13 +722,13 @@ async def _commit_simple_dispatch(
                 if source == "released":
                     released = float(item.get("boxes_ready") or 0)
                     if qty > released + 1e-6:
-                        raise HTTPException(status_code=400, detail=f"Only {released:g} boxes of '{item.get('name')}' are Released")
+                        raise HTTPException(status_code=400, detail=f"Only {released:g} {_unit_plural(item.get('quantity_unit'))} of '{item.get('name')}' are Released")
                     consumed.extend(await _consume_released_pool(po_id, entry.po_item_id, qty, session))
                     item["boxes_ready"] = released - qty
                 else:
                     godown = float(item.get("boxes_godown") or 0)
                     if qty > godown + 1e-6:
-                        raise HTTPException(status_code=400, detail=f"Only {godown:g} boxes of '{item.get('name')}' are at Godown")
+                        raise HTTPException(status_code=400, detail=f"Only {godown:g} {_unit_plural(item.get('quantity_unit'))} of '{item.get('name')}' are at Godown")
                     item["boxes_godown"] = godown - qty
 
                 item["boxes_dispatched"] = float(item.get("boxes_dispatched") or 0) + qty
@@ -1258,7 +1270,12 @@ async def _tile_order_page(query: dict, page: int, page_size: int, sort: str) ->
                 {"$project": {"_id": 0, "id": 1, "number": 1, "customer_id": 1,
                               "customer_name": 1, "created_at": 1, "overall_status": 1,
                               "completion_percentage": 1, "items.qty": 1,
-                              "items.boxes_ready": 1, "items.boxes_pending": 1}},
+                              "items.boxes_ready": 1, "items.boxes_pending": 1, "items.quantity_unit": 1}},
+            ],
+            "quantities": [
+                {"$unwind": "$items"},
+                {"$group": {"_id": {"$ifNull": ["$items.quantity_unit", "Box"]},
+                            "remaining": {"$sum": "$items.boxes_pending"}, "released": {"$sum": "$items.boxes_ready"}}},
             ],
             "metrics": [{"$group": {
                 "_id": None, "orders": {"$sum": 1},
@@ -1278,6 +1295,8 @@ async def _tile_order_page(query: dict, page: int, page_size: int, sort: str) ->
     metric = (facet.get("metrics") or [{}])[0]
     kpi = {key: metric.get(key, 0) for key in ("orders", "pending", "ready", "partially_dispatched", "completed")}
     kpi["other"] = metric.get("other", 0)
+    kpi["remaining_by_unit"] = {row["_id"]: row["remaining"] for row in facet.get("quantities", [])}
+    kpi["released_by_unit"] = {row["_id"]: row["released"] for row in facet.get("quantities", [])}
     kpi.update({key: float(metric.get(key) or 0) for key in ("boxes_pending", "boxes_ready", "boxes_dispatched")})
     kpi["oldest_pending_days"] = waiting_days(metric["oldest_pending_at"]) if metric.get("pending") and metric.get("oldest_pending_at") else 0
     return facet.get("orders") or [], kpi
@@ -1322,6 +1341,8 @@ async def brand_orders(
     if not database_paging:
         kpi = {"orders": len(all_pos), "pending": 0, "ready": 0, "partially_dispatched": 0, "completed": 0,
                "boxes_remaining": 0.0, "boxes_released": 0.0, "boxes_dispatched": 0.0, "oldest_pending_days": 0}
+        kpi["remaining_by_unit"] = _quantity_totals((item for po in all_pos for item in po.get("items", [])), "boxes_pending")
+        kpi["released_by_unit"] = _quantity_totals((item for po in all_pos for item in po.get("items", [])), "boxes_ready")
         for po in all_pos:
             kpi[_STATUS_TO_KPI_KEY.get(po.get("overall_status"), "pending")] += 1
             kpi["boxes_remaining"] += float(po.get("pending_boxes") or 0)
@@ -1342,6 +1363,9 @@ async def brand_orders(
             "arrival_date": po.get("created_at"), "waiting_days": days, "ageing_band": ageing_band(days),
             "total_products": len(po.get("items", [])), "total_boxes": total_boxes,
             "boxes_released": boxes_released, "boxes_remaining": boxes_remaining,
+            "quantities_by_unit": _quantity_totals(po.get("items", [])),
+            "released_by_unit": _quantity_totals(po.get("items", []), "boxes_ready"),
+            "remaining_by_unit": _quantity_totals(po.get("items", []), "boxes_pending"),
             "overall_status": po.get("overall_status"), "completion_percentage": po.get("completion_percentage"),
         })
     if not database_paging:
@@ -1537,6 +1561,7 @@ async def list_customer_orders(
             "customer_phone": co.get("customer_phone"), "order_date": co.get("created_at"),
             "waiting_days": days, "ageing_band": ageing_band(days), "brands": co.get("brands", []),
             "total_products": co.get("total_products"), "total_boxes": co.get("total_boxes"),
+            "quantities_by_unit": co.get("quantities_by_unit"),
             "total_value": co.get("total_value"), "overall_status": co.get("overall_status"),
             "completion_percentage": co.get("completion_percentage"),
         })
@@ -1572,6 +1597,7 @@ async def customer_order_detail(co_id: str, user: UserPublic = Depends(require_m
             "id": co["id"], "number": co.get("number"), "customer_name": co.get("customer_name"),
             "order_date": co.get("created_at"), "brand_count": len(co.get("brands", [])),
             "total_products": co.get("total_products"), "total_boxes": co.get("total_boxes"),
+            "quantities_by_unit": co.get("quantities_by_unit") or _quantity_totals(item for po in pos for item in po.get("items", [])),
             "completion_percentage": co.get("completion_percentage"), "waiting_days": days,
             "ageing_band": ageing_band(days), "overall_status": co.get("overall_status"),
         },
@@ -1876,7 +1902,11 @@ async def completed_tile_order_history(
                 pieces_per_box = item.get("pieces_per_box")
                 quantity_unit = item.get("quantity_unit") or "Box"
                 pieces = None
-                try: pieces = float(item.get("boxes_dispatched") or 0) if quantity_unit == "Pieces" else float(item.get("boxes_dispatched") or 0) * float(pieces_per_box)
+                try:
+                    if quantity_unit == "Pieces":
+                        pieces = float(item.get("boxes_dispatched") or 0)
+                    elif quantity_unit == "Box":
+                        pieces = float(item.get("boxes_dispatched") or 0) * float(pieces_per_box)
                 except (TypeError, ValueError): pass
                 products.append({"product": item.get("name"), "sku": item.get("sku"), "size": item.get("size"), "quantity": item.get("qty"), "boxes": item.get("boxes_dispatched") or 0, "pieces": pieces, "quantity_unit": quantity_unit})
         events = events_by_order.get(order["id"], [])
@@ -1937,8 +1967,9 @@ async def export_completed_tile_order_history(
                 f'{p["product"]} ({p.get("sku") or "No SKU"} · {p.get("size") or "—"})'
                 for p in row["products"]
             ),
-            "quantities": ", ".join(str(p.get("quantity") or 0) for p in row["products"]),
-            "boxes": sum(float(p.get("boxes") or 0) for p in row["products"]),
+            "quantities": ", ".join(f'{p.get("quantity") or 0:g} {_unit_plural(p["quantity_unit"])}' for p in row["products"]),
+            "boxes": sum(float(p.get("boxes") or 0) for p in row["products"] if p["quantity_unit"] == "Box"),
+            "bags": sum(float(p.get("boxes") or 0) for p in row["products"] if p["quantity_unit"] == "Bag"),
             "pieces": ", ".join(str(p.get("pieces") or "—") for p in row["products"]),
             "final_amount": row["final_amount"], "delivery_status": row["delivery_status"],
             "delivery_notes": row.get("delivery_notes") or "",
@@ -1948,7 +1979,7 @@ async def export_completed_tile_order_history(
     columns = [
         ("customer", "Customer"), ("order_number", "Order Number"), ("delivery_date", "Delivery Date"),
         ("completion_date", "Completion Date"), ("brands", "Brands"), ("products", "Products"),
-        ("quantities", "Quantities"), ("boxes", "Boxes"), ("pieces", "Pieces"),
+        ("quantities", "Quantities"), ("boxes", "Boxes"), ("bags", "Bags"), ("pieces", "Pieces"),
         ("final_amount", "Final Amount"), ("delivery_status", "Delivery Status"),
         ("delivery_notes", "Delivery Notes"), ("chalan_references", "Chalan References"),
         ("dispatch_references", "Dispatch References"),

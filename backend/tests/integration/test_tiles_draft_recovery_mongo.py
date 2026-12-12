@@ -108,7 +108,8 @@ def test_tile_draft_recovery_and_cancellation_use_real_transactions(monkeypatch)
     asyncio.run(run())
 
 
-def test_first_tile_selection_moves_directly_and_creates_one_order_with_real_mongo(monkeypatch):
+@pytest.mark.parametrize("mixed", [False, True], ids=["tiles", "tiles-and-chemicals"])
+def test_first_tile_selection_moves_directly_and_creates_one_order_with_real_mongo(monkeypatch, mixed):
     uri = os.environ.get("TILE_DRAFT_TEST_MONGO_URL")
     if uri != "mongodb://127.0.0.1:28176":
         pytest.skip("Explicit run-owned local tile replica required")
@@ -121,7 +122,7 @@ def test_first_tile_selection_moves_directly_and_creates_one_order_with_real_mon
     from routes import quotation_routes as quotes, customer_routes as customers
     import services.domain_outbox as outbox
     # Load the dependencies before binding every backend database reference.
-    import services.sequence, services.tile_movement_log, services.walkin_service, services.followup_engine
+    import services.catalog_database, services.sequence, services.tile_movement_log, services.walkin_service, services.followup_engine
 
     async def run():
         client = AsyncIOMotorClient(uri, serverSelectionTimeoutMS=3000)
@@ -169,6 +170,34 @@ def test_first_tile_selection_moves_directly_and_creates_one_order_with_real_mon
                 qid = selection.json()["id"]
                 moved = await http.post(f"/api/quotations/{qid}/move-to-quotation")
                 assert moved.status_code == 200, moved.text
+                if mixed:
+                    await database.products.insert_one({
+                        "id": "chemical-local", "sku": "QA-ADHESIVE", "name": "Synthetic adhesive",
+                        "floor_id": "ground-floor", "brand_id": "brand-local", "category_id": "chemicals",
+                        "price": 775, "mrp": 1350, "active": True,
+                        "specs": {"product_type": "tiles_chemicals", "price_unit": "bag",
+                                  "package_weight_kg": 25, "packaging_unit": "Bag"},
+                    })
+                    quote = moved.json()
+                    saved = await http.patch(f"/api/quotations/{qid}", json={
+                        "expected_updated_at": quote["updated_at"], "transportation_fee": 600,
+                        "items": [*quote["items"], {
+                            "product_id": "chemical-local", "sku": "QA-ADHESIVE", "name": "Synthetic adhesive",
+                            "qty": 50, "offer_rate": 760, "quantity_unit": "Bag",
+                        }],
+                    })
+                    assert saved.status_code == 200, saved.text
+                    quote = saved.json()
+                    assert quote["subtotal"] == 38200
+                    assert quote["grand_total"] == 38800
+                    assert quote["items"][-1]["unit_price"] == 760
+                    assert quote["items"][-1]["catalog_price"] == 775
+                    await database.products.update_one({"id": "chemical-local"}, {"$set": {"price": 800}})
+                    sent = await http.post(f"/api/quotations/{qid}/mark-sent", json={
+                        "expected_updated_at": quote["updated_at"], "followup_days": 2,
+                    })
+                    assert sent.status_code == 200, sent.text
+                    assert sent.json()["items"][-1]["catalog_price"] == 775
                 preview = await http.get(f"/api/quotations/{qid}/place-order/preview")
                 assert preview.status_code == 200, preview.text
                 review = preview.json().get("price_review") or {}
@@ -181,7 +210,15 @@ def test_first_tile_selection_moves_directly_and_creates_one_order_with_real_mon
                           for collection in ["quotations", "purchase_orders", "customer_orders", "payments"]}
                 assert counts == {"quotations": 1, "purchase_orders": 1, "customer_orders": 1, "payments": 1}
                 assert (await database.quotations.find_one({"id": qid}))["status"] == "ordered"
-                assert (await database.purchase_orders.find_one({}))["floor_id"] == "ground-floor"
+                purchase = await database.purchase_orders.find_one({})
+                assert purchase["floor_id"] == "ground-floor"
+                if mixed:
+                    chemical = next(item for item in purchase["items"] if item["product_id"] == "chemical-local")
+                    assert (chemical["qty"], chemical["quantity_unit"], chemical["unit_cost"]) == (50, "Bag", 760)
+                    assert chemical["package_weight_kg"] == 25
+                    customer_order = await database.customer_orders.find_one({})
+                    assert customer_order["quantities_by_unit"] == {"Box": 2, "Bag": 50}
+                    assert customer_order["total_value"] == 38800
                 assert ordered.json()["count"] == 1
         finally:
             await client.drop_database(name)

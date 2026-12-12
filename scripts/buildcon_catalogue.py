@@ -93,10 +93,10 @@ class Api:
             except (UnicodeError, json.JSONDecodeError):
                 raise CatalogueError("The server did not return a catalogue API response.") from None
 
-    def job(self, job_id: str, command: str | None = None):
+    def job(self, job_id: str, command: str | None = None, preview_token: str | None = None):
         path = f"/jobs/{quote(job_id, safe='')}"
         if command:
-            return self.request("POST", f"{path}/{command}", {})
+            return self.request("POST", f"{path}/{command}", {"preview_token": preview_token} if preview_token else {})
         return self.request("GET", path)
 
 
@@ -176,7 +176,7 @@ def stable_upload(api: Api, args, options: dict) -> dict:
 
 
 def summarize(job: dict) -> dict:
-    visible = ("id", "status", "summary", "result", "rollback_result", "missing_from_source_count")
+    visible = ("id", "status", "summary", "preview_counts", "result", "rollback_result", "missing_from_source_count")
     summary = {key: job[key] for key in visible if key in job}
     if "missing_from_source_total" in job:
         summary["missing_from_source_count"] = job["missing_from_source_total"]
@@ -207,10 +207,11 @@ def execute(args, api: Api) -> dict:
         options = api.request("GET", "/options")
         job = wait_for_job(api, stable_upload(api, args, options), args.wait_seconds)
         if job.get("status") == "preview" and args.apply:
-            job = wait_for_job(api, api.job(job["id"], "apply"), args.wait_seconds)
+            job = wait_for_job(api, api.job(job["id"], "apply", job.get("preview_token")), args.wait_seconds)
     else:
         if args.action:
-            job = wait_for_job(api, api.job(args.job_id, args.action), args.wait_seconds)
+            token = api.job(args.job_id).get("preview_token") if args.action == "apply" else None
+            job = wait_for_job(api, api.job(args.job_id, args.action, token), args.wait_seconds)
         else:
             job = api.job(args.job_id)
     save_error_report(api, job, args.errors)

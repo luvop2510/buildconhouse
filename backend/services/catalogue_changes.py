@@ -11,7 +11,7 @@ from fastapi import HTTPException
 from pymongo import UpdateOne
 
 from catalog_policy import MANUAL_CATALOG_SOURCE, removed_brand_document
-from catalog_pipeline.self_service_files import new_product_issues
+from catalog_pipeline.self_service_files import _normalized_unit, new_product_issues
 from models import Brand, Category, Product
 
 TEXT_FIELDS = frozenset((
@@ -42,10 +42,19 @@ def effective_mrp(product: dict) -> float | None:
     return next(iter(entry_values), product.get("mrp"))
 
 
+def catalogue_price_changes(product: dict, delta: dict) -> bool:
+    if RATE_FIELDS & delta.keys():
+        return True
+    specs = delta.get("specs") or {}
+    previous = product.get("specs") or {}
+    return any(key in specs and specs[key] != previous.get(key) for key in ("offer_rate", "price_unit", "rate_per_sqft"))
+
+
 def preview_rows(job: dict, rows: list[dict], existing: dict, categories: dict, grants: set[str]) -> list[dict]:
     """Build an immutable, exact SKU plan with row-level validation outcomes."""
     operation = job["operation"]
     duplicates = Counter(row["sku"] for row in rows if row["sku"])
+    categories_by_id = {category["id"]: category for category in categories.values() if category.get("id")}
     changes = []
     for index, row in enumerate(rows):
         sku = row["sku"]
@@ -61,14 +70,15 @@ def preview_rows(job: dict, rows: list[dict], existing: dict, categories: dict, 
         if duplicates[sku] > 1:
             errors.append("Duplicate article number in the source.")
         if not sku:
-            errors.append("Article number is required.")
+            errors.append("Product name or catalogue article number is required.")
         if product and product.get("active") is False:
             errors.append("Article number belongs to an inactive product.")
         if not product and operation in {"prices", "update", "images"}:
             errors.append("Article number has no matching product in this brand.")
         if operation == "prices" and product and "new_mrp" in fields:
             previous_mrp = effective_mrp(product)
-            if previous_mrp is None:
+            if previous_mrp is None and len({entry["mrp"] for entry in product.get("catalog_entries", [])
+                                              if entry.get("mrp") is not None}) > 1:
                 errors.append("This article has conflicting catalogue placement prices.")
             elif "current_mrp" in fields and previous_mrp != fields["current_mrp"]:
                 errors.append("Current MRP changed since this workbook was exported.")
@@ -76,6 +86,34 @@ def preview_rows(job: dict, rows: list[dict], existing: dict, categories: dict, 
                 delta = {"mrp": fields["new_mrp"], "catalog_mrp_only_override": True}
                 action = "price"
             photos = []
+        price = row.get("source_base_rate")
+        offer = row.get("source_offer_rate")
+        if operation == "prices" and product and (price is not None or offer is not None):
+            specs = product.get("specs") or {}
+            source_unit = (fields.get("specs") or {}).get("price_unit")
+            updated_specs = {}
+            if job["floor_id"] == "ground-floor":
+                try:
+                    current_unit = _normalized_unit(specs.get("price_unit") or specs.get("rate_unit") or (
+                        "sqft" if specs.get("rate_per_sqft") or specs.get("sqft_per_box") else "piece"))
+                except ValueError:
+                    current_unit = None
+                if not source_unit or source_unit != current_unit:
+                    errors.append("The source rate unit must match the saved product pricing unit.")
+                if current_unit == "sqft" and price is not None and specs.get("rate_per_sqft") != price:
+                    updated_specs["rate_per_sqft"] = price
+            if "current_base_rate" in fields and fields["current_base_rate"] != product.get("price"):
+                errors.append("Current base rate changed since this workbook was exported.")
+            if offer is not None and specs.get("offer_rate") != offer:
+                updated_specs["offer_rate"] = offer
+            if updated_specs:
+                delta["specs"] = {**specs, **updated_specs}
+                action = "price"
+            if price is not None and product.get("price") != price:
+                delta["price"] = price
+                if product.get("has_catalogue_placements"):
+                    delta["catalog_offer_override"] = True
+                action = "price"
         if operation == "images":
             if not photos:
                 errors.append("No verified image was found for this row.")
@@ -89,7 +127,11 @@ def preview_rows(job: dict, rows: list[dict], existing: dict, categories: dict, 
                 if reviewed_granoland:
                     delta["price_status"] = fields["price_status"]
                 label = delta.pop("category", None)
-                if label:
+                if row.get("family_category_id"):
+                    category = categories_by_id.get(row["family_category_id"])
+                    if not category:
+                        errors.append("The existing product family's category is unavailable.")
+                elif label:
                     category = categories.get(label.casefold())
                     if category is None:
                         if not reviewed_granoland and job.get("create_categories") and "catalogue_categories" in grants:
@@ -97,7 +139,10 @@ def preview_rows(job: dict, rows: list[dict], existing: dict, categories: dict, 
                         else:
                             errors.append("Category does not exist for this brand.")
                 if not product:
-                    errors.extend(new_product_issues(fields, job["floor_id"], allow_unpriced=pending_rate))
+                    errors.extend(new_product_issues(
+                        {**fields, **({"category": category["name"]} if category else {})},
+                        job["floor_id"], allow_unpriced=pending_rate,
+                    ))
                     action = "add"
                 else:
                     saved_specs = product.get("specs") or {}
@@ -120,7 +165,7 @@ def preview_rows(job: dict, rows: list[dict], existing: dict, categories: dict, 
                         or product.get("catalog_mrp_override")
                     ):
                         delta.pop("price")
-                    if RATE_FIELDS & delta.keys() and "catalogue_prices" not in grants:
+                    if catalogue_price_changes(product, delta) and "catalogue_prices" not in grants:
                         errors.append("Updating prices requires Update Prices permission.")
                     if "mrp" in delta:
                         delta["catalog_mrp_only_override"] = True
@@ -141,6 +186,9 @@ def preview_rows(job: dict, rows: list[dict], existing: dict, categories: dict, 
         changes.append({
             "_id": f"{job['_id']}:{index}", "job_id": job["_id"], "index": index,
             "sku": sku, "sheet": row["sheet"], "row": row["row"], "action": action,
+            "name": fields.get("name"), "new_variant": bool(row.get("new_variant") and action == "add"),
+            "price_change": bool(product and catalogue_price_changes(product, delta) and action in {"update", "price"}),
+            "previous_price": product.get("price") if product and "price" in delta else None,
             "errors": list(dict.fromkeys(errors)), "category": category,
             "product_id": product.get("id") if product else None,
             "previous_mrp": effective_mrp(product) if product and "mrp" in delta else None,
@@ -188,6 +236,8 @@ async def matching_products(database, floor: str, brand_id: str, skus: list[str]
         if operation in {"update", "sync"} else set())
     if operation in {"update", "sync", "images"}:
         fields |= {"catalogue_image_key", "dimension_image_urls"}
+    if operation == "prices":
+        fields |= {"specs", "name", "catalog_offer_override"}
     projection = {"_id": 0, **dict.fromkeys(fields, 1)}
     found = {}
     for start in range(0, len(skus), 250):
@@ -253,6 +303,93 @@ async def resolve_reviewed_tile_identities(database, floor: str, brand_id: str, 
                 row["fields"].pop("category", None)
 
 
+def _supplier_key(fields: dict) -> tuple[str, ...]:
+    name, size, finish = _tile_identity(fields)
+    specs = fields.get("specs") or {}
+    if specs.get("price_unit") != "bag" and specs.get("product_type") != "tiles_chemicals":
+        return name, size, finish, "", ""
+    weight = specs.get("package_weight_kg")
+    return name, "", "", f"{float(weight):g}" if weight else "", str(specs.get("packaging_unit") or "Bag").casefold()
+
+
+async def resolve_supplier_identities(database, floor: str, brand: dict, rows: list[dict], operation: str) -> None:
+    """Resolve generated SKUs and put new variants in the existing product family."""
+    groups = defaultdict(list)
+    for row in rows:
+        if "supplier_identity" in row or row.get("group_supplier_variant"):
+            groups[_supplier_key(row.get("supplier_identity") or row["fields"])[0]].append(row)
+    if not groups:
+        return
+    by_sku = {}
+    related = defaultdict(list)
+    projection = {"_id": 0, "sku": 1, "name": 1, "family_name": 1, "family_key": 1, "active": 1,
+                  "size": 1, "finish": 1, "specs": 1, "category_id": 1, "variants": 1,
+                  "catalog_deleted_at": 1}
+    if brand["id"]:
+        async for product in database.products.find({"floor_id": floor, "brand_id": brand["id"]}, projection):
+            key = _supplier_key(product)
+            by_sku[product["sku"]] = (key, product)
+            name = _tile_identity({"name": product["family_name"]})[0] if product.get("family_name") else key[0]
+            for label in {name, key[0]} & groups.keys():
+                related[label].append(product)
+    for name, group in groups.items():
+        candidates = related[name]
+        source_keys = {_supplier_key(row.get("supplier_identity") or row["fields"])[1:] for row in group}
+        archived = [product for product in candidates if product.get("catalog_deleted_at")
+                    and _supplier_key(product)[1:] in source_keys]
+        if archived and operation in {"add", "sync", "update"}:
+            saved = ", ".join(product["sku"] for product in archived[:5])
+            for row in group:
+                row["errors"].append(f"Restore archived catalogue article {saved} before importing this product's variants.")
+            continue
+        active = [product for product in candidates if product.get("active") is not False]
+        multiple = any(any(_supplier_key(row.get("supplier_identity") or row["fields"])[1:]) for row in group)
+        family_keys = {product["family_key"] for product in active if product.get("family_key")}
+        category_ids = {product["category_id"] for product in active if product.get("category_id")}
+        family = next(iter(family_keys), None) or f"{brand['slug']}:{slug_for(group[0]['fields']['name'])}"
+        placeholder = active[0] if len(active) == 1 and not active[0].get("variants") else None
+        placeholder_row = None
+        if placeholder and len(group) > 1 and operation == "sync" and "supplier_identity" in group[0]:
+            placeholder_key = _supplier_key(placeholder)
+            # A single manually created family may predate variant metadata. Reuse
+            # its document identity for the first compatible workbook variant.
+            if placeholder_key[1:] not in source_keys and not all(placeholder_key[1:3]):
+                placeholder_row = next((row for row in group if not row["errors"] and "supplier_identity" in row and
+                                        all(not saved or saved == incoming for saved, incoming in zip(
+                                            placeholder_key[1:], _supplier_key(row["supplier_identity"])[1:], strict=True))), None)
+        for row in group:
+            fields = row["fields"]
+            key = _supplier_key(row.get("supplier_identity") or fields)
+            matches = [product for product in candidates if _supplier_key(product)[1:] == key[1:]]
+            if "supplier_identity" not in row:
+                matches = [by_sku[row["sku"]][1]] if row["sku"] in by_sku else []
+            collision = by_sku.get(row["sku"])
+            if (len(matches) > 1 or len(family_keys) > 1 or len(category_ids) > 1
+                    or "supplier_identity" in row and collision and collision[0] != key
+                    or any(product.get("variants") for product in active)):
+                row["errors"].append("This product has multiple saved identities. Map the exact catalogue article number.")
+                continue
+            if row is placeholder_row:
+                matches = [placeholder]
+            if matches:
+                row["sku"] = matches[0]["sku"]
+            if operation not in {"add", "sync", "update"}:
+                continue
+            if category_ids and (multiple or matches):
+                if row.get("derived_category") or "category" not in fields:
+                    row["family_category_id"] = next(iter(category_ids))
+            elif "category" not in fields and len(category_ids) == 1:
+                row["family_category_id"] = next(iter(category_ids))
+            if multiple:
+                fields.setdefault("family_key", family)
+                fields.setdefault("family_name", (active[0].get("family_name") if active else None) or group[0]["fields"]["name"])
+                if key[1] and key[2]:
+                    fields.setdefault("variant_label", fields.get("finish"))
+                row["new_variant"] = not matches and bool(active or len(group) > 1)
+                if operation == "add" and active and not family_keys and row["new_variant"]:
+                    row["errors"].append("Use Add and update products to join the saved product to these variants.")
+
+
 async def applicable_categories(database, floor: str, brand_id: str | None) -> dict:
     cursor = database.categories.find({"floor_id": floor, "brand_id": {"$in": [None, brand_id]}}, {"_id": 0})
     rows = await cursor.to_list(2000)
@@ -261,7 +398,8 @@ async def applicable_categories(database, floor: str, brand_id: str | None) -> d
 
 def new_product(floor: str, brand: str, category: str, sku: str, fields: dict, *, product_id=None) -> dict:
     payload = dict(fields)
-    payload.setdefault("price", payload["mrp"])
+    if "price" not in payload:
+        payload["price"] = payload["mrp"]
     return Product(
         **payload, id=product_id or str(uuid4()), floor_id=floor, brand_id=brand, category_id=category,
         sku=sku, catalog_source=MANUAL_CATALOG_SOURCE,

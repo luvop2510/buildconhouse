@@ -20,8 +20,21 @@ from typing import Any
 from models import QuotationLineItem, RoomDiscountCfg
 
 
+def is_bag_quote_item(item: dict) -> bool:
+    return str(item.get("quantity_unit") or "").strip().lower() in {"bag", "bags"} or item.get("price_basis") == "bag"
+
+
+def quote_packaging_name(item: dict) -> str:
+    return str(item.get("packaging_unit") or "Bag").strip() or "Bag"
+
+
 def saved_tile_unit_price(item: dict, *, per_piece: bool) -> float | None:
     """Resolve a quote snapshot's unit price without applying write-time pricing."""
+    if is_bag_quote_item(item):
+        value = item.get("unit_price")
+        if value is None:
+            value = item.get("offer_rate")
+        return float(value) if value is not None else None
     for value in (item.get("unit_price"), item.get("rate_box")):
         if value is not None:
             return float(value)
@@ -93,6 +106,13 @@ def normalize_tile_line_item(item: QuotationLineItem, *, keep_box_coverage: bool
     here—not in a presentation component. The offer rate is the actual
     selling price: if it is absent, the rate per SQ.FT is used instead.
     """
+    if item.quantity_unit == "Bag":
+        rate = item.offer_rate if item.offer_rate is not None else item.unit_price
+        item.offer_rate = item.unit_price = round(rate, 2)
+        item.price_basis = "bag"
+        item.rate_box = item.rate_sqft = item.box_sqft = item.pcs_per_box = None
+        return item
+
     if item.quantity_unit == "Sq. Ft.":
         offer = item.offer_rate if item.offer_rate is not None else item.rate_sqft
         item.unit_price = round(offer if offer is not None else item.unit_price, 2)

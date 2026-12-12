@@ -156,6 +156,10 @@ jobs:
         env:
           DELETION_TEST_MONGO_URL: mongodb://127.0.0.1:28124
         run: python -m pytest tests/integration/test_customer_deletion_mongo.py -v
+      - name: Verify floor reset permissions, backup and isolation
+        env:
+          FLOOR_RESET_TEST_MONGO_URL: mongodb://127.0.0.1:28124/?replicaSet=deletion_qa
+        run: python -m pytest tests/integration/test_floor_data_reset_mongo.py -v
       - name: Verify sanitary stock loan transactions and returns
         env:
           SANITARY_LOAN_TEST_MONGO_URL: mongodb://127.0.0.1:28124/?replicaSet=deletion_qa

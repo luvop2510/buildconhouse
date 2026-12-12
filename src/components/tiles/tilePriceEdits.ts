@@ -7,7 +7,8 @@ export function clearsManualTileTotal(patch: Record<string, unknown>): boolean {
 
 export type TilePriceRow = {
   offerRate: string; rateSqft: string; rateBox: string; boxSqft: string; totalBox: string;
-  total: string; totalEdited: boolean; quantityUnit: TileQuantityUnit; priceBasis?: "box" | "sqft" | "piece";
+  total: string; totalEdited: boolean; quantityUnit: TileQuantityUnit; priceBasis?: "box" | "sqft" | "piece" | "bag";
+  catalogRate?: number | null;
   inferredCoverage?: number;
   savedUnitRate?: number;
   savedLineTotal?: number;
@@ -30,6 +31,7 @@ export function tileAreaForBoxes(boxes: number, coverage: number): number {
 
 export function tileUnitRate(row: TilePriceRow): number {
   if (row.savedUnitRate != null) return row.savedUnitRate;
+  if (row.quantityUnit === "Bag") return row.offerRate.trim() ? number(row.offerRate) : row.catalogRate ?? 0;
   const offer = row.offerRate.trim() ? number(row.offerRate) : number(row.rateSqft);
   if (row.quantityUnit === "Sq. Ft.") return offer;
   const coverage = number(row.boxSqft);
@@ -41,6 +43,7 @@ export function savedTileUnitRate(item: { unit_price?: number | null; rate_box?:
   return savedRate == null ? undefined : Number(savedRate);
 }
 export function tileQuotationBoxRate(row: TilePriceRow & { pcsBox: string }): number | null {
+  if (row.quantityUnit === "Bag") return null;
   const basis = row.priceBasis ?? (row.quantityUnit === "Pieces" ? "piece" : "sqft");
   const offerText = row.offerRate.trim() || (basis === "sqft" ? row.rateSqft.trim() : "");
   const billsInPriceUnit = (basis === "piece" && row.quantityUnit === "Pieces")

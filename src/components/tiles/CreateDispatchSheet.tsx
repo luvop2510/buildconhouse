@@ -1,3 +1,4 @@
+import { formatTileQuantities, tileOperationalUnit, tileQuantities } from "@/src/utils/tileOrderQuantities";
 import { TILES_FLOOR_ID } from "@/src/constants/floors";
 // frontend/src/components/tiles/CreateDispatchSheet.tsx
 // "Create dispatch" straight from the Dispatch List — the tab used to be
@@ -30,7 +31,7 @@ type Source = "released" | "godown";
 const available = (item: { boxes_ready: number; boxes_godown: number }, source: Source) =>
   source === "released" ? item.boxes_ready : item.boxes_godown;
 
-const qtyUnit = (item: { quantity_unit?: string }) => item.quantity_unit === "Pieces" ? "pieces" : "boxes";
+const qtyUnit = (item: { quantity_unit?: string }) => tileOperationalUnit(item.quantity_unit);
 
 function validateDispatchQuantities(
   qtyByItem: Record<string, string>,
@@ -245,8 +246,8 @@ export function CreateDispatchSheet({ onClose, onCreated }: { onClose: () => voi
                 <View style={{ flex: 1, minWidth: 0 }}>
                   <Text style={type.bodyStrong}>{candidate.brand_name}</Text>
                   <Text style={type.caption}>
-                    {candidate.items.reduce((t, i) => t + i.boxes_ready, 0)} released ·{" "}
-                    {candidate.items.reduce((t, i) => t + i.boxes_godown, 0)} at Godown
+                    {formatTileQuantities(tileQuantities(candidate.items, item => item.boxes_ready))} released ·{" "}
+                    {formatTileQuantities(tileQuantities(candidate.items, item => item.boxes_godown))} at Godown
                   </Text>
                 </View>
                 <Text style={styles.pickAction}>Select →</Text>
