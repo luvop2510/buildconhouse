@@ -201,9 +201,9 @@ async def create_project(body: CreateProject, user: UserPublic = Depends(get_cur
 
 @router.get("/creation-status")
 async def creation_status(response: Response, key: Annotated[CommandKey, Query()],
-                          user: UserPublic = Depends(get_current_user)):
+                          intake_stage: Literal["lead", "visit"] = "lead", user: UserPublic = Depends(get_current_user)):
     response.headers["Cache-Control"] = "no-store"
-    return await KitchenProjectService(db).creation_status(user, key)
+    return await KitchenProjectService(db).creation_status(user, key, intake_stage)
 
 
 @router.get("/{project_id}")

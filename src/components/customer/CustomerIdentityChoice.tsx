@@ -8,7 +8,7 @@ import { useFloorAccess } from "@/src/hooks/use-floor-access";
 import type { CustomerMatch } from "@/src/components/HomeCustomerSearch";
 
 export function CustomerIdentityChoice({ name, phone, onSelect, onSeparate, onClose, autoContinueIfNoMatches, prefetched }: {
-  name: string; phone: string; onSelect: (match: CustomerMatch) => void; onSeparate: () => void; onClose: () => void;
+  name: string; phone: string; onSelect: (match: CustomerMatch) => void; onSeparate: (hasMatches: boolean) => void; onClose: () => void;
   autoContinueIfNoMatches?: boolean; prefetched?: CustomerMatch[];
 }) {
   const [loadedRows, setRows] = useState<CustomerMatch[] | null>(null);
@@ -28,7 +28,7 @@ export function CustomerIdentityChoice({ name, phone, onSelect, onSeparate, onCl
     const path = `/customer-search/candidates?name=${encodeURIComponent(name)}&phone=${encodeURIComponent(phone)}`;
     void api.get<CustomerMatch[]>(path, { cacheMs: 0, signal: controller.signal }).then(rows => {
       if (controller.signal.aborted) return;
-      if (autoContinueIfNoMatches && !rows.length) continueWithoutMatch.current();
+      if (autoContinueIfNoMatches && !rows.length) continueWithoutMatch.current(false);
       else setRows(rows);
     }).catch(() => {
       if (!controller.signal.aborted) setError(true);
@@ -49,7 +49,7 @@ export function CustomerIdentityChoice({ name, phone, onSelect, onSeparate, onCl
             <Button label={`Use ${row.name}`} variant="secondary" onPress={() => onSelect(row)} />
           </Surface>)}
         </>}
-      <Button label={rows?.length ? "Create separate customer" : "Create customer"} variant={rows?.length ? "secondary" : "primary"} disabled={!rows} onPress={onSeparate} />
+      <Button label={rows?.length ? "Create separate customer" : "Create customer"} variant={rows?.length ? "secondary" : "primary"} disabled={!rows} onPress={() => onSeparate(Boolean(rows?.length))} />
     </View>
   </Sheet>;
 }

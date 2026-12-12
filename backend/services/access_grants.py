@@ -64,7 +64,7 @@ KITCHEN_STAGE_RESOURCES = {stage: f"kitchen_{stage}" for stage in
     ("lead", "visit", "cad", "design", "quotation", "order", "production", "installation", "completed")}
 for _stage, _resource in KITCHEN_STAGE_RESOURCES.items():
     RESOURCE_REGISTRY[_resource] = {"label": {"cad": "CAD File"}.get(_stage, _stage.title()),
-        "floor_ids": ["second-floor"], "actions": ["view", *(["create"] if _stage == "lead" else []), "update", "export"],
+        "floor_ids": ["second-floor"], "actions": ["view", *(["create"] if _stage in {"lead", "visit"} else []), "update", "export"],
         "description": f"Access only Kitchen {_stage} records and their permitted workflow actions."}
 RESOURCE_REGISTRY["kitchen_restricted"] = {"label": "Restricted Kitchen staff", "floor_ids": ["second-floor"], "actions": ["view"], "description": "Hide commercial information and require explicit PDF permissions."}
 for _resource in ("kitchen_design", "kitchen_quotation"):
@@ -246,6 +246,10 @@ def granted_floor_ids(grants, *, user_id: str, path: str, action: str, resource:
                 resources = (*resources, "catalogue_images")
             elif method == "GET" and fullmatch(r"/api/products/[^/]+/media", path):
                 resources = (*resources, "catalogue_images")
+        # Walk-in intake can select an existing designer with Visit access.
+        # Creating or editing directory entries keeps its existing grants.
+        if not resource and floor == "second-floor" and method in {"GET", "HEAD"} and action == "view" and path in {"/api/referrers", "/api/referrers/page"}:
+            resources = (*resources, "kitchen_visit")
         if resource in KITCHEN_STAGE_RESOURCES.values():
             resources = (*resources, "kitchen_projects")
         if grant.get("resource") == "tiles" and floor is None:
