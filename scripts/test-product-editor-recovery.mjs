@@ -7,10 +7,14 @@ import ts from 'typescript';
 const source = readFileSync(new URL('../src/components/catalog/ProductEditor.tsx', import.meta.url), 'utf8');
 const marker = '  return (\n    <>\n    <Sheet';
 assert.ok(source.includes(marker));
+const compilerOptions = { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX };
 const compiled = ts.transpileModule(source.replace(marker,
-  '  return { save, set, form, original, saving, hasChanges };\n' + marker), {
-  compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX },
-}).outputText;
+  '  return { save, set, form, original, saving, hasChanges };\n' + marker), { compilerOptions }).outputText;
+const chemicalSource = readFileSync(new URL('../src/components/catalog/ChemicalFields.tsx', import.meta.url), 'utf8');
+const chemicalFields = {};
+vm.runInNewContext(ts.transpileModule(chemicalSource, { compilerOptions }).outputText, {
+  exports: chemicalFields, require: () => ({}), Error,
+});
 
 const deferred = () => {
   let resolve, reject;
@@ -47,6 +51,7 @@ function fixture() {
       editableTilePricingUnit: specs => specs?.price_unit || 'piece',
     },
     '@/src/components/catalog/TileVariantForm': { editableTilePackaging: () => ({ pcs_per_box: '', sqft_per_box: '' }) },
+    '@/src/components/catalog/ChemicalFields': chemicalFields,
     '@/src/services/catalogService': { clearCatalogCache() {} },
     '@/src/components/useDeletionConfirmation': { useDeletionConfirmation: () => ({}) },
     '@/src/theme/tokens': { colors: {}, radius: {}, spacing: {}, type: {} },
@@ -57,7 +62,7 @@ function fixture() {
     } },
   };
   const exports = {};
-  vm.runInNewContext(compiled, { exports, require: id => modules[id] || {}, AbortController });
+  vm.runInNewContext(compiled, { exports, require: id => modules[id] || {}, AbortController, Error });
   const render = () => { index = 0; dirty = false; state = exports.ProductEditor(props); while (effects.length) effects.shift()(); };
   render();
   return {
@@ -112,6 +117,35 @@ test('changing a tile pricing unit writes the reviewed rate, even when the rate 
   await save;
   await view.settle();
   assert.equal(view.state.form.price_unit, 'sqft');
+  assert.equal(view.state.hasChanges, false);
+  view.unmount();
+});
+
+test('chemical packaging edits validate and save the entered kilograms and minimum', async () => {
+  const view = fixture();
+  view.navigate({}, 'ground-floor');
+  const specs = { product_type: 'tiles_chemicals', price_unit: 'bag', package_weight_kg: 25, packaging_unit: 'Bag' };
+  await view.load('p1', { specs });
+  assert.equal(view.state.form.isChemical, true);
+  const pack = view.state.form.chemical_packaging;
+  assert.equal(pack.package_weight_kg, '25');
+
+  view.state.set('chemical_packaging', { ...pack, package_weight_kg: '' });
+  await view.settle();
+  await view.state.save();
+  assert.equal(view.requests.filter(row => row.method === 'PATCH').length, 0);
+  assert.match(view.notices.at(-1), /positive package weight/);
+
+  view.state.set('chemical_packaging', { ...pack, package_weight_kg: '40', minimum_purchase_quantity: '225' });
+  await view.settle();
+  const save = view.state.save();
+  const request = view.requests.at(-1);
+  assert.equal(request.method, 'PATCH');
+  assert.equal(request.body.chemical_packaging.package_weight_kg, 40);
+  assert.equal(request.body.chemical_packaging.minimum_purchase_quantity, 225);
+  request.resolve(product('p1', { specs: { ...specs, package_weight_kg: 40, minimum_purchase_quantity: 225 } }));
+  await save;
+  await view.settle();
   assert.equal(view.state.hasChanges, false);
   view.unmount();
 });

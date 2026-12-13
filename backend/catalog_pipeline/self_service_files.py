@@ -96,7 +96,7 @@ ALIASES.update({
     "product_description": "description", "product_discription": "description",
     "item_code": "sku", "item_no": "sku", "code": "sku", "product": "name", "floor": "department",
     "floor_id": "department", "brand_name": "brand", "category_name": "category", "color": "colour",
-    "variant_label": "variant_label", "dealer_price": "price", "selling_price": "price", "trade_price": "price",
+    "variant_label": "variant_label", "dealer_price": "price", "trade_price": "price",
     "name": "name", "item_name": "name", "product_size": "size", "finishes": "finish", "surface": "finish",
     "rate": "price", "rate_per_pcs": "price", "rate_per_piece": "price", "rate_pcs": "price",
     "rate_sqft": "price", "rate_per_sqft": "rate_per_sqft", "rate_per_box": "price", "rate_per_bag": "price",

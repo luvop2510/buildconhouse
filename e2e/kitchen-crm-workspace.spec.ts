@@ -151,12 +151,10 @@ test('A new Kitchen lead keeps its visit, reminders, history and document throug
 
   await page.goto('/kitchen');
   await expect(page.getByTestId('kitchen-crm-pipeline-lead').getByText(`Hot ${initial.pipelines.lead.Hot + 1}`, { exact: true })).toBeVisible();
-  await page.getByTestId('kitchen-overview-existing-visit').click();
-  const picker = page.getByTestId('kitchen-add-visit');
-  await picker.getByRole('button', { name: 'Open leads', exact: true }).click();
-  await picker.getByTestId('kitchen-universal-search').fill(marker);
-  await picker.getByTestId(`kitchen-search-project-${lead.id}`).click();
-  await picker.getByRole('button', { name: 'Open visit form' }).click();
+  await expect(page.getByTestId('kitchen-overview-existing-visit')).toHaveCount(0);
+  await expect(page.getByTestId('kitchen-overview-add-visit')).toBeVisible();
+  await page.goto(`/kitchen/${lead.id}/stages/lead`);
+  await page.getByTestId('kitchen-convert').click();
   await expect(page).toHaveURL(new RegExp(`/kitchen/${lead.id}/stages/visit\\b`));
   await page.getByRole('button', { name: 'Showroom visit status: Visited', exact: true }).click();
   await page.getByTestId('kitchen-visit-notes').fill(visitNote);

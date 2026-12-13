@@ -6,12 +6,11 @@ import Feather from "@expo/vector-icons/Feather";
 import { Text } from "@/src/components/AppText";
 import { ErrorState, LoadingState } from "@/src/components/ds";
 import { NavigationLink } from "@/src/design/NavigationLink";
-import { Overlay } from "@/src/design/Overlay";
 import { useActionAccess, useModuleAccess } from "@/src/hooks/use-permissions";
 import { kitchenCRMOverviewApi, useKitchenCRMRevision, type KitchenCRMOverview, type KitchenInterestCounts } from "@/src/api/kitchenCRMOverview";
-import { STAGE_LABELS, kitchenProjectsApi, type KitchenProject } from "@/src/api/kitchenProjects";
+import { STAGE_LABELS } from "@/src/api/kitchenProjects";
 import { kitchenRemindersApi, reminderScheduleLabel, useKitchenReminderRevision, type KitchenReminder } from "@/src/api/kitchenReminders";
-import { KitchenFloor, KitchenPage, ErrorNotice, useKitchenSubmission } from "./shared";
+import { KitchenFloor, KitchenPage } from "./shared";
 import { KitchenCustomerSearch } from "./KitchenCustomerSearch";
 import { KitchenButton as Button, kitchenColors as colors, kitchenType as type } from "./KitchenPrimitives";
 import { KITCHEN_INTEREST_COLORS, KITCHEN_INTERESTS } from "./KitchenInterestSelect";
@@ -38,7 +37,6 @@ function DashboardContent() {
   const focused = useIsFocused();
   const canAccess = useModuleAccess();
   const canCreateLead = useActionAccess("kitchen_lead", "create");
-  const canRecordVisit = useActionAccess("kitchen_visit", "update");
   const canCreateVisit = useActionAccess("kitchen_visit", "create");
   const [width, setWidth] = useState(0);
   const [overview, setOverview] = useState<KitchenCRMOverview | null>(null);
@@ -47,7 +45,6 @@ function DashboardContent() {
   const [reminderError, setReminderError] = useState<string | null>(null);
   const [retry, setRetry] = useState(0);
   const [projectId, setProjectId] = useState<string | null>(null);
-  const [visitPicker, setVisitPicker] = useState(false);
   const revision = useKitchenCRMRevision();
   const reminderRevision = useKitchenReminderRevision();
   const refresh = () => setRetry(value => value + 1);
@@ -85,7 +82,6 @@ function DashboardContent() {
     right={<>
       {leadAccess && canCreateLead ? <Button label="Add lead" variant="outline" icon="plus" testID="kitchen-overview-add-lead" onPress={() => router.push("/kitchen/stages/lead?create=1" as any)} /> : null}
       {visitAccess && canCreateVisit ? <Button label="Add visit" icon="plus" testID="kitchen-overview-add-visit" onPress={() => router.push("/kitchen/stages/visit?create=1" as any)} /> : null}
-      {visitAccess && canRecordVisit ? <Button label="Visit for existing project" variant="outline" testID="kitchen-overview-existing-visit" onPress={() => setVisitPicker(true)} /> : null}
     </>}>
     <View testID="kitchen-dashboard" onLayout={event => setWidth(Math.round(event.nativeEvent.layout.width))} style={{ minWidth: 0, gap: 14 }}>
       {!overview && !overviewError ? <LoadingState label="Loading Kitchen overview…" /> : null}
@@ -132,7 +128,6 @@ function DashboardContent() {
       </View>
     </View>
     <KitchenCRMProjectDrawer projectId={projectId} onClose={() => setProjectId(null)} />
-    {visitPicker ? <VisitPicker allowLead={leadAccess} onClose={() => setVisitPicker(false)} /> : null}
   </KitchenPage>;
 }
 
@@ -230,36 +225,4 @@ function RecentRow({ entry, onPress }: { entry: Recent; onPress: () => void }) {
       {entry.at ? <Text style={type.caption}>{kitchenActivityTime(entry.at, true)}</Text> : null}
     </View>
   </Pressable>;
-}
-
-function VisitPicker({ allowLead, onClose }: { allowLead: boolean; onClose: () => void }) {
-  const router = useRouter();
-  const [stage, setStage] = useState<"visit" | "lead">("visit");
-  const [selected, setSelected] = useState<KitchenProject | null>(null);
-  const submission = useKitchenSubmission();
-  const openVisit = (id: string) => {
-    onClose();
-    router.push(`/kitchen/${encodeURIComponent(id)}/stages/visit?returnTo=%2Fkitchen` as any);
-  };
-  return <Overlay open onClose={onClose} title="Visit for existing project" subtitle="Choose a Kitchen project to open its showroom visit form."
-    dismissable={!submission.busy} testID="kitchen-add-visit">
-    {allowLead && !selected ? <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
-      <Button label="Showroom visits" variant={stage === "visit" ? "brandLight" : "secondary"} onPress={() => setStage("visit")} />
-      <Button label="Open leads" variant={stage === "lead" ? "brandLight" : "secondary"} onPress={() => setStage("lead")} />
-    </View> : null}
-    {!selected ? <KitchenCustomerSearch key={stage} inline stage={stage} onProject={project => {
-      if (stage === "visit") openVisit(project.id);
-      else setSelected(project);
-    }} /> : <>
-      <Text style={type.body}>Move {selected.customer.name} to Visit and open the showroom visit form?</Text>
-      <ErrorNotice error={submission.error} stale={submission.stale} onReload={() => { setSelected(null); submission.clearFeedback(); }} />
-      <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
-        <Button label="Back to projects" variant="secondary" disabled={submission.busy} onPress={() => { setSelected(null); submission.clearFeedback(); }} />
-        <Button label="Open visit form" loading={submission.busy} onPress={() => void submission.submit(
-          [selected.id, selected.version], key => kitchenProjectsApi.command(selected.id, selected.version, key, "crm_move_stage", { target_stage: "visit" }),
-          saved => saved.access_handoff ? onClose() : openVisit(saved.id),
-        )} />
-      </View>
-    </>}
-  </Overlay>;
 }
