@@ -432,7 +432,7 @@ class ProductVariant(BaseModel):
     colour: Optional[str] = None
     color: Optional[str] = None
     variant_label: Optional[str] = None
-    mrp: float
+    mrp: Optional[float] = None
     catalog_mrp_override: bool = False
     catalog_mrp_only_override: bool = False
     price: float
@@ -520,7 +520,7 @@ class Product(TimestampedModel):
     dimension_image_urls: list[str] = []
     seat_cover_image_urls: list[str] = []
     warranty: Optional[str] = None
-    mrp: float = Field(ge=0, allow_inf_nan=False)
+    mrp: Optional[float] = Field(default=None, ge=0, allow_inf_nan=False)
     catalog_mrp_override: bool = False
     catalog_mrp_only_override: bool = False
     price: float = Field(ge=0, allow_inf_nan=False)  # trade price
@@ -562,6 +562,24 @@ class Product(TimestampedModel):
 
 
 TilePriceUnit = Literal["piece", "box", "sqft"]
+TILES_CHEMICALS = "TILES CHEMICALS"
+
+
+class ChemicalPackaging(BaseModel):
+    model_config = ConfigDict(allow_inf_nan=False, extra="forbid", str_strip_whitespace=True)
+
+    package_weight_kg: float = Field(gt=0)
+    packaging_unit: str = Field(default="Bag", min_length=1, max_length=80)
+    chemical_classification: Optional[str] = Field(default=None, max_length=200)
+    usage_notes: Optional[str] = Field(default=None, max_length=8000)
+    minimum_purchase_quantity: Optional[int] = Field(default=None, gt=0)
+    offer_rate: Optional[float] = Field(default=None, ge=0)
+
+    def catalog_specs(self) -> dict:
+        return {"price_unit": "bag", "product_type": "tiles_chemicals", **self.model_dump()}
+
+    def variant_label(self) -> str:
+        return f"{self.package_weight_kg:g} kg · {self.packaging_unit}"
 
 
 class TilePackaging(BaseModel):
@@ -595,9 +613,10 @@ class ProductCreate(BaseModel):
     material: Optional[str] = None
     dimensions: Optional[str] = None
     warranty: Optional[str] = None
-    mrp: float = Field(ge=0)
+    mrp: Optional[float] = Field(ge=0)
     price: float = Field(ge=0)
     price_unit: Optional[TilePriceUnit] = None
+    chemical_packaging: Optional[ChemicalPackaging] = None
     stock: int = 0
     images: list[str] = []
     tags: list[str] = []
@@ -608,6 +627,12 @@ class ProductCreate(BaseModel):
     is_custom: bool = False
     request_id: Optional[str] = Field(default=None, min_length=8, max_length=128, pattern=r"^[A-Za-z0-9_-]+$")
     keep_in_catalog: bool = True
+
+    @model_validator(mode="after")
+    def require_legacy_mrp(self):
+        if self.mrp is None and self.chemical_packaging is None:
+            raise ValueError("Enter MRP for this product type")
+        return self
 
 
 class ProductPatch(BaseModel):
@@ -635,9 +660,11 @@ class ProductPatch(BaseModel):
     dimension_image_urls: Optional[list[str]] = None
     seat_cover_image_urls: Optional[list[str]] = None
     mrp: Optional[float] = Field(default=None, ge=0)
+    clear_mrp: bool = False
     price: Optional[float] = Field(default=None, ge=0)
     price_unit: Optional[TilePriceUnit] = None
     tile_packaging: Optional[TilePackaging] = None
+    chemical_packaging: Optional[ChemicalPackaging] = None
     specs: Optional[dict] = None
     must_buy_concealed: Optional[bool] = None
     concealed_sku: Optional[str] = None
@@ -724,8 +751,12 @@ class QuotationLineItem(BaseModel):
     pcs_per_box: Optional[str] = None      # catalog metadata retained in the PCS/BOX column for every tile line
     box_sqft: Optional[float] = Field(default=None, ge=0)  # sqft covered by one box — effective per-sqft price x box_sqft derives unit_price (rate/box)
     price_basis: Optional[str] = None  # Explicit source price basis for tile lines.
-    offer_rate: Optional[float] = Field(default=None, ge=0)  # final selling price per SQ.FT; defaults to rate_sqft and drives totals
-    quantity_unit: Literal["Box", "Pieces", "Sq. Ft."] = "Box"
+    offer_rate: Optional[float] = Field(default=None, ge=0)  # selling rate in the source price unit
+    quantity_unit: Literal["Box", "Pieces", "Sq. Ft.", "Bag"] = "Box"
+    product_type: Literal["tiles_chemicals"] | None = None
+    package_weight_kg: Optional[float] = Field(default=None, gt=0, allow_inf_nan=False)
+    packaging_unit: Optional[str] = None
+    minimum_purchase_quantity: Optional[int] = Field(default=None, gt=0)
     # When a line is fulfilled from returned/declined material in BuildCon's
     # godown, retain immutable provenance on the quotation itself.  This is
     # deliberately a snapshot (not a join) so PDFs and historic quotations
@@ -746,6 +777,8 @@ class QuotationLineItem(BaseModel):
             return "Pieces"
         if normalized in {"box", "boxes"}:
             return "Box"
+        if normalized in {"bag", "bags"}:
+            return "Bag"
         if normalized in {"sqft", "sq ft", "sq. ft."}:
             return "Sq. Ft."
         return value
@@ -1189,8 +1222,11 @@ class PurchaseOrderItem(BaseModel):
     series: Optional[str] = None
     size: Optional[str] = None
     pieces_per_box: Optional[str] = None   # free text, printed as-is — mirrors ChalanLineItem.unit convention
-    quantity_unit: Literal["Box", "Pieces"] = "Box"
-    # Box-counter invariant: qty == boxes_ready + boxes_godown + boxes_dispatched + boxes_pending
+    quantity_unit: Literal["Box", "Pieces", "Sq. Ft.", "Bag"] = "Box"
+    package_weight_kg: Optional[float] = None
+    packaging_unit: Optional[str] = None
+    # Counters use this line's operational unit. The persisted names predate bags.
+    # qty == boxes_ready + boxes_godown + boxes_dispatched + boxes_pending
     # UI vocabulary (Tile Orders workflow redesign, 2026-08): boxes_ready is
     # shown to staff as "Released" (Brand/Supplier released this many boxes
     # to BuildCon), boxes_godown is BuildCon's own warehouse stock (moved

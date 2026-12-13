@@ -48,7 +48,10 @@ def _quantity(value: object) -> str:
 
 def _quantity_unit_label(value: object) -> str:
     """Use the customer-facing singular label for the chalan quantity unit."""
-    return "Piece" if str(value or "").strip().lower() in {"pcs", "pc", "piece", "pieces"} else "Box"
+    unit = str(value or "").strip().lower()
+    if unit in {"pcs", "pc", "piece", "pieces"}:
+        return "Piece"
+    return {"bag": "Bag", "sq. ft.": "Sq. Ft."}.get(unit, "Box")
 
 
 def _money(value: object) -> str:
@@ -322,7 +325,8 @@ def build_tile_chalan_pdf(chalan: dict, branding: dict | None = None) -> bytes:
 
     # Keep one clear quantity-type column for warehouse staff.  The previous
     # "Box" label was misleading whenever a line was dispatched as pieces.
-    header_row = ["Sr", "Tile Name", "Series", "Finish", "Size", "Box / Pieces", "Qty"]
+    unit_heading = "Unit" if any(item.get("quantity_unit") in {"Bag", "Sq. Ft."} for item in chalan.get("items", [])) else "Box / Pieces"
+    header_row = ["Sr", "Product Name", "Series", "Finish", "Size", unit_heading, "Qty"]
     table_data = [header_row]
     for i, item in enumerate(chalan.get("items", []), start=1):
         table_data.append([

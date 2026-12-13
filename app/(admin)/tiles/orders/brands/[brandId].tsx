@@ -5,6 +5,7 @@
 // see services/domain_outbox.py, PurchaseOrder.brand_id/brand_name is set
 // once per-brand at order-placement time). Ordered/Released/Remaining are
 // the only columns here; tapping a row opens the order for Release only.
+import { formatTileQuantities } from "@/src/utils/tileOrderQuantities";
 import { useLocalSearchParams, useRouter } from "expo-router";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { StyleSheet, View } from "react-native";
@@ -94,11 +95,11 @@ export default function BrandDashboardScreen() {
       render: (order) => <CellMono>{order.po_number}</CellMono>,
     },
     { key: "products", label: "PRODUCTS", width: 108, align: "right", render: (o) => <CellNumber value={o.total_products} /> },
-    { key: "ordered", label: "ORDERED", width: 104, align: "right", render: (o) => <CellNumber value={o.total_boxes} /> },
-    { key: "released", label: "RELEASED", width: 108, align: "right", render: (o) => <CellNumber value={o.boxes_released} /> },
+    { key: "ordered", label: "ORDERED", width: 104, align: "right", render: (o) => <CellNumber value={formatTileQuantities(o.quantities_by_unit, o.total_boxes)} /> },
+    { key: "released", label: "RELEASED", width: 108, align: "right", render: (o) => <CellNumber value={formatTileQuantities(o.released_by_unit, o.boxes_released)} /> },
     {
       key: "remaining", label: "REMAINING", width: 114, align: "right",
-      render: (o) => <CellNumber value={o.boxes_remaining} dim={o.boxes_remaining === 0} />,
+      render: (o) => <CellNumber value={formatTileQuantities(o.remaining_by_unit, o.boxes_remaining)} dim={o.boxes_remaining === 0} />,
     },
     {
       key: "waiting", label: "WAITING", width: 108, align: "center",
@@ -137,7 +138,7 @@ export default function BrandDashboardScreen() {
             const result = await tileOrdersApi.brandOrders(brandId!, { page: nextPage, page_size: 100 }, signal);
             return { ...result, rows: result.orders };
           }, signal, onProgress);
-          return [["Customer", "Order", "Products", "Ordered", "Released", "Remaining", "Waiting days", "Status"], ...rows.map(row => [row.customer_name, row.po_number, row.total_products, row.total_boxes, row.boxes_released, row.boxes_remaining, row.waiting_days, row.overall_status])];
+          return [["Customer", "Order", "Products", "Ordered", "Released", "Remaining", "Waiting days", "Status"], ...rows.map(row => [row.customer_name, row.po_number, row.total_products, formatTileQuantities(row.quantities_by_unit, row.total_boxes), formatTileQuantities(row.released_by_unit, row.boxes_released), formatTileQuantities(row.remaining_by_unit, row.boxes_remaining), row.waiting_days, row.overall_status])];
         }} />}
       />
 
@@ -153,7 +154,7 @@ export default function BrandDashboardScreen() {
       {kpi ? (
         <>
           <Section>
-            <Disclosure title="Release summary" summary={`${kpi.orders} orders · ${kpi.boxes_remaining} units remaining`}>
+            <Disclosure title="Release summary" summary={`${kpi.orders} orders · ${formatTileQuantities(kpi.remaining_by_unit, kpi.boxes_remaining)} remaining`}>
               <WorkflowRail active="release" testID="tile-brand-queue-workflow-rail" />
               <StatRow testID="tile-brand-queue-kpis">
                 <Stat label="Orders" value={kpi.orders} />
@@ -161,8 +162,8 @@ export default function BrandDashboardScreen() {
                 <Stat label="Released" value={kpi.ready} tone="brand" />
                 <Stat label="Partial" value={kpi.partially_dispatched} />
                 <Stat label="Completed" value={kpi.completed} />
-                <Stat label="Units remaining" value={kpi.boxes_remaining} />
-                <Stat label="Units released" value={kpi.boxes_released} />
+                <Stat label="Units remaining" value={formatTileQuantities(kpi.remaining_by_unit, kpi.boxes_remaining)} />
+                <Stat label="Units released" value={formatTileQuantities(kpi.released_by_unit, kpi.boxes_released)} />
                 <Stat label="Oldest waiting" value={`${kpi.oldest_pending_days}d`} tone={kpi.oldest_pending_days > 7 ? "warn" : "default"} />
               </StatRow>
             </Disclosure>

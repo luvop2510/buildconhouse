@@ -18,11 +18,11 @@ from pymongo.read_concern import ReadConcern
 from pymongo.write_concern import WriteConcern
 from catalog_policy import MANUAL_CATALOG_SOURCE, removed_brand_document
 from catalog_pipeline.self_service_files import new_product_issues
-from models import Brand, BrandCreate, Category, CategoryCreate, ConcealedPart, Product, ProductCreate, ProductPatch, ProductVariant, SizeVariantResolution, TilePackaging, TilePriceUnit, UserPublic
+from models import Brand, BrandCreate, Category, CategoryCreate, ChemicalPackaging, ConcealedPart, Product, ProductCreate, ProductPatch, ProductVariant, SizeVariantResolution, TILES_CHEMICALS, TilePackaging, TilePriceUnit, UserPublic
 from services import catalog_service, media_service
 from services import catalog_product_order as product_order
 from services.activity_log import log_event
-from services.catalogue_changes import new_product
+from services.catalogue_changes import get_or_create_category, new_product
 from services.catalogue_permissions import require_capabilities
 from services.pagination import MAX_PAGE_LIMIT, normalize_pagination
 
@@ -41,6 +41,14 @@ async def _require_product_write(user: UserPublic, floor_id: str, capability: st
 
 def _set_new_tile_unit(payload: dict, floor_id: str) -> None:
     unit = payload.pop("price_unit", None)
+    chemical = payload.pop("chemical_packaging", None)
+    if chemical is not None:
+        if floor_id != "ground-floor" or unit is not None:
+            raise HTTPException(422, "Tiles Chemicals use per-package pricing on the Ground Floor.")
+        package = ChemicalPackaging(**chemical)
+        payload["specs"] = package.catalog_specs()
+        payload["variant_label"] = package.variant_label()
+        return
     if unit is not None:
         if floor_id != "ground-floor":
             raise HTTPException(422, "Pricing Unit is available on the Ground Floor")
@@ -69,11 +77,11 @@ async def _validate_diagram_media_urls(product_id: str, updates: dict) -> None:
             raise HTTPException(status_code=422, detail=f"{field} must reference images uploaded for this product")
 
 
-async def _require_product_relations_on_floor(brand_id: str, category_id: str, floor_id: str) -> None:
+async def _require_product_relations_on_floor(brand_id: str, category_id: str, floor_id: str, *, chemical: bool = False) -> None:
     """Keep a product's denormalized catalog hierarchy within one floor."""
     brand, category = await asyncio.gather(
         db.brands.find_one({"id": brand_id, "floor_id": floor_id}, {"_id": 0, "id": 1, "name": 1, "slug": 1}),
-        db.categories.find_one({"id": category_id, "floor_id": floor_id}, {"_id": 0, "id": 1, "brand_id": 1}),
+        db.categories.find_one({"id": category_id, "floor_id": floor_id}, {"_id": 0, "id": 1, "brand_id": 1, "name": 1}),
     )
     if brand and removed_brand_document(brand):
         raise HTTPException(status_code=400, detail="This brand is no longer distributed")
@@ -84,6 +92,8 @@ async def _require_product_relations_on_floor(brand_id: str, category_id: str, f
         )
     if category.get("brand_id") and category["brand_id"] != brand_id:
         raise HTTPException(status_code=400, detail="This category belongs to a different brand.")
+    if chemical and str(category.get("name", "")).upper() != TILES_CHEMICALS:
+        raise HTTPException(422, "Choose the Tiles Chemicals category.")
 
 
 # ---------- Brands ----------
@@ -725,8 +735,10 @@ class CatalogCustomProductInput(BaseModel):
     name: str = Field(min_length=1, max_length=200)
     sku: str = Field(default="", max_length=100)
     price: float = Field(ge=0)
-    mrp: float = Field(ge=0)
+    mrp: Optional[float] = Field(ge=0)
     price_unit: Optional[TilePriceUnit] = None
+    chemical_packaging: Optional[ChemicalPackaging] = None
+    description: Optional[str] = Field(default=None, max_length=8000)
     brand_id: str = ""
     category_id: str = ""
     size: Optional[str] = Field(default=None, max_length=200)
@@ -759,11 +771,20 @@ async def _catalog_custom_body(body: CatalogCustomProductInput, user: UserPublic
     if floor_id not in {"ground-floor", "first-floor"}:
         raise HTTPException(403, "Custom catalog addition is available on the Ground and Sanitary floors")
     brand_id = body.brand_id or await _custom_reference(db.brands, Brand, floor_id)
-    category_id = body.category_id or await _custom_reference(db.categories, Category, floor_id)
+    if body.chemical_packaging is not None:
+        if floor_id != "ground-floor" or not body.brand_id:
+            raise HTTPException(422, "Select a Ground Floor brand for Tiles Chemicals.")
+        brand = await db.brands.find_one({"id": brand_id, "floor_id": floor_id}, {"_id": 0})
+        if not brand or removed_brand_document(brand):
+            raise HTTPException(422, "Select an available Ground Floor brand.")
+        category_id = body.category_id or (await get_or_create_category(db, floor_id, brand, TILES_CHEMICALS))["id"]
+    else:
+        category_id = body.category_id or await _custom_reference(db.categories, Category, floor_id)
     return ProductCreate(
         name=name, sku=body.sku.strip(), brand_id=brand_id, category_id=category_id,
         price=body.price, mrp=body.mrp, size=(body.size or "").strip() or None,
-        finish=(body.finish or "").strip() or None, price_unit=body.price_unit, is_custom=True, request_id=body.request_id,
+        finish=(body.finish or "").strip() or None, price_unit=body.price_unit, chemical_packaging=body.chemical_packaging,
+        description=body.description, is_custom=True, request_id=body.request_id,
     )
 
 
@@ -785,7 +806,7 @@ async def _create_custom_record(body: ProductCreate, user: UserPublic, *, keep_i
     """
     floor_id = floor_for_write(user)
     if keep_in_catalog or (body.brand_id and body.category_id):
-        await _require_product_relations_on_floor(body.brand_id, body.category_id, floor_id)
+        await _require_product_relations_on_floor(body.brand_id, body.category_id, floor_id, chemical=body.chemical_packaging is not None)
     else:
         for collection, relation_id in ((db.brands, body.brand_id), (db.categories, body.category_id)):
             if relation_id and not await collection.find_one({"id": relation_id, "floor_id": floor_id}, {"_id": 0, "id": 1}):
@@ -846,7 +867,7 @@ async def create_product(
 ):
     floor_id = floor_for_write(user)
     await _require_product_write(user, floor_id, "catalogue_products_add")
-    await _require_product_relations_on_floor(body.brand_id, body.category_id, floor_id)
+    await _require_product_relations_on_floor(body.brand_id, body.category_id, floor_id, chemical=body.chemical_packaging is not None)
     if await db.products.find_one({"sku": body.sku, "floor_id": floor_id, "brand_id": body.brand_id}):
         raise HTTPException(status_code=409, detail="SKU already exists")
     payload = body.model_dump(exclude={"sku", "brand_id", "category_id", "request_id", "keep_in_catalog"})
@@ -904,12 +925,13 @@ class NewTileVariant(BaseModel):
     model_config = {"allow_inf_nan": False, "str_strip_whitespace": True, "extra": "forbid"}
 
     sku: str = Field(default="", max_length=200)
-    size: str = Field(min_length=1, max_length=120)
-    finish: str = Field(min_length=1, max_length=120)
+    size: Optional[str] = Field(default=None, min_length=1, max_length=120)
+    finish: Optional[str] = Field(default=None, min_length=1, max_length=120)
     price: float = Field(ge=0)
     mrp: Optional[float] = Field(default=None, ge=0)
-    price_unit: TilePriceUnit
+    price_unit: Optional[TilePriceUnit] = None
     tile_packaging: TilePackaging = Field(default_factory=TilePackaging)
+    chemical_packaging: Optional[ChemicalPackaging] = None
     request_id: str = Field(min_length=8, max_length=128, pattern=r"^[A-Za-z0-9_-]+$")
 
 
@@ -922,12 +944,18 @@ async def create_tile_variant(product_id: str, body: NewTileVariant, user: UserP
     variant_id = uuid5(NAMESPACE_URL, f"forge-tile-variant:{user.id}:{product_id}:{body.request_id}")
     request_hash = hashlib.sha256(body.model_dump_json().encode()).hexdigest()
     sku = body.sku or f"VAR-{variant_id.hex.upper()}"
-    specs = {"price_unit": body.price_unit, **body.tile_packaging.model_dump(exclude_none=True)}
+    package = body.chemical_packaging
+    specs = package.catalog_specs() if package else {"price_unit": body.price_unit, **body.tile_packaging.model_dump(exclude_none=True)}
     async def add(session):
         parent_scope = {"id": product_id, "floor_id": floor_id, "active": True, "catalog_deleted_at": None}
         source = await db.products.find_one(parent_scope, {"_id": 0}, session=session)
         if not source:
             raise HTTPException(404, "Product not found")
+        source_specs = source.get("specs") or {}
+        if (source_specs.get("product_type") == "tiles_chemicals") != bool(package):
+            raise HTTPException(422, "The variant must use the same packaging type as its product.")
+        if not package and not (body.size and body.finish and body.price_unit):
+            raise HTTPException(422, "Enter a tile size, finish and pricing unit.")
         prior = await db.products.find_one({"id": str(variant_id), "floor_id": floor_id}, {"_id": 0}, session=session)
         if prior:
             if prior.get("custom_variant_request_hash") != request_hash or prior.get("catalog_deleted_at"):
@@ -945,7 +973,9 @@ async def create_tile_variant(product_id: str, body: NewTileVariant, user: UserP
         fields = {key: source[key] for key in ("name", "subcategory", "series", "collection") if key in source}
         fields.update(family_key=family_key, family_name=source.get("family_name") or source["name"],
                       size=body.size, finish=body.finish, price=body.price,
-                      mrp=body.price if body.mrp is None else body.mrp, specs=specs)
+                      mrp=body.price if not package and body.mrp is None else body.mrp, specs=specs)
+        if package:
+            fields.update(variant_label=package.variant_label(), description=source.get("description"))
         issues = new_product_issues({**fields, "category": category_id}, floor_id)
         if issues:
             raise HTTPException(422, " ".join(issues))
@@ -1051,16 +1081,31 @@ async def _apply_product_updates(product_id: str, body: ProductPatch, user: User
     updates = body.model_dump(exclude_unset=True)
     price_unit = updates.pop("price_unit", None)
     updates.pop("tile_packaging", None)
+    updates.pop("chemical_packaging", None)
+    if updates.pop("clear_mrp", False):
+        if "mrp" in updates:
+            raise HTTPException(422, "Choose whether to set or clear MRP.")
+        updates["mrp"] = None
     existing_specs = existing.get("specs") or {}
+    is_chemical = existing_specs.get("product_type") == "tiles_chemicals"
+    if body.chemical_packaging is not None and not is_chemical:
+        raise HTTPException(422, "Package weight is available for Tiles Chemicals.")
+    if is_chemical and (price_unit is not None or body.tile_packaging is not None):
+        raise HTTPException(422, "Tiles Chemicals use per-package pricing.")
     verify_price = (
         existing.get("floor_id") == "ground-floor"
         and existing.get("price_status") == "unspecified"
         and existing_specs.get("needs_pricing") is True
         and (price_unit is not None or "price" in updates or "mrp" in updates)
     )
-    if verify_price and (price_unit is None or not updates.get("price")):
+    if verify_price and ((price_unit is None and not is_chemical) or not updates.get("price")):
         raise HTTPException(422, "Enter the verified selling rate and its pricing unit together")
     new_specs, removed_specs = _tile_product_specs(existing, price_unit, body.tile_packaging, updates, existing.get("floor_id"))
+    if body.chemical_packaging is not None:
+        new_specs = {**existing_specs, **body.chemical_packaging.catalog_specs()}
+        updates["variant_label"] = body.chemical_packaging.variant_label()
+    if is_chemical and verify_price and new_specs is None:
+        new_specs = dict(existing_specs)
     if new_specs is not None:
         updates["specs"] = new_specs
     if price_unit is not None and existing.get("family_key"):
@@ -1074,7 +1119,7 @@ async def _apply_product_updates(product_id: str, body: ProductPatch, user: User
     if verify_price:
         updates["price_status"] = "known"
         updates["specs"]["needs_pricing"] = False
-        if not existing.get("mrp"):
+        if not is_chemical and not existing.get("mrp") and "mrp" not in updates:
             updates.setdefault("mrp", updates["price"])
     if not updates:
         return Product(**existing)
@@ -1144,7 +1189,7 @@ async def _apply_product_updates(product_id: str, body: ProductPatch, user: User
 
     if "brand_id" in updates or "category_id" in updates:
         await _require_product_relations_on_floor(
-            new_brand_id, new_category_id, existing.get("floor_id"),
+            new_brand_id, new_category_id, existing.get("floor_id"), chemical=is_chemical,
         )
 
     # Validate the complete candidate before either durable storage or the
@@ -1246,6 +1291,10 @@ async def export_catalog_xlsx(user: UserPublic = Depends(require_min_role("manag
     ws.merge_cells("A2:J2")
 
     headers = ["SKU", "Name", "Brand", "Category", "Series", "Finish", "MRP", "Trade Price", "Stock", "Warranty"]
+    has_chemicals = any((product.get("specs") or {}).get("product_type") == "tiles_chemicals" for product in products)
+    if has_chemicals:
+        headers += ["Price Unit", "Weight (kg)", "Packaging", "Offer Rate", "Minimum Quantity", "Classification", "Application Notes", "Description", "Product Image"]
+        await media_service.hydrate_media_batch(products)
     header_fill = PatternFill(start_color="F8FAFC", end_color="F8FAFC", fill_type="solid")
     for col, h in enumerate(headers, start=1):
         cell = ws.cell(row=4, column=col, value=spreadsheet_cell(h))
@@ -1263,8 +1312,17 @@ async def export_catalog_xlsx(user: UserPublic = Depends(require_min_role("manag
         ws.cell(row=i, column=8, value=spreadsheet_cell(p.get("price")))
         ws.cell(row=i, column=9, value=spreadsheet_cell(p.get("stock")))
         ws.cell(row=i, column=10, value=spreadsheet_cell(p.get("warranty")))
+        specs = p.get("specs") or {}
+        if has_chemicals and specs.get("product_type") == "tiles_chemicals":
+            values = [specs.get(key) for key in ("price_unit", "package_weight_kg", "packaging_unit",
+                      "offer_rate", "minimum_purchase_quantity", "chemical_classification", "usage_notes")]
+            values += [p.get("description"), p.get("hero_image_url") or (p.get("images") or [None])[0]]
+            for col, value in enumerate(values, start=11):
+                ws.cell(row=i, column=col, value=spreadsheet_cell(value))
 
     widths = [16, 40, 16, 18, 16, 16, 10, 12, 8, 16]
+    if has_chemicals:
+        widths += [12, 13, 15, 13, 19, 23, 55, 55, 45]
     for i, w in enumerate(widths, start=1):
         ws.column_dimensions[get_column_letter(i)].width = w
     ws.freeze_panes = "A5"

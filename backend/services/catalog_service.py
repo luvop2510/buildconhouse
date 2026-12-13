@@ -32,7 +32,7 @@ _SNAPSHOT_MAX_AGE_SECONDS = 300.0
 _MEDIA_PRIORITY = {"internal": 0, "manufacturer": 1, "supplier": 2}
 _SEARCH_FIELDS = (
     "name", "sku", "description", "series", "family_name", "subcategory",
-    "collection", "finish", "colour", "dimensions", "size", "tags", "catalog_search_text",
+    "collection", "finish", "colour", "dimensions", "size", "variant_label", "tags", "catalog_search_text",
 )
 # Ground Floor is exclusively the Tiles module (Qutone, Dimore, ...). Real
 # tile supplier pricelists routinely reuse one photograph across several
@@ -535,6 +535,8 @@ def _tile_price_kind(product: dict) -> str:
         return "sqft"
     if unit in {"box", "per box"}:
         return "box"
+    if unit == "bag":
+        return "bag"
     return ""
 
 

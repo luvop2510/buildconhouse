@@ -13,8 +13,9 @@ export type CatalogueProduct = CatalogueBrand & {
   category_id: string;
   finish?: string | null;
   size?: string | null;
-  mrp: number;
+  mrp: number | null;
   price: number;
+  specs?: Record<string, unknown> | null;
 };
 export type CatalogueOptions = {
   capabilities: string[];
@@ -30,10 +31,28 @@ export type CatalogueJobRow = {
   action?: string;
   delta?: Record<string, unknown>;
   previous_mrp?: number | null;
+  previous_price?: number | null;
+  name?: string | null;
+  new_variant?: boolean;
   errors?: string[];
   error?: string | null;
   outcome?: string;
 };
+export type WorkbookMapping = {
+  sheet: string;
+  row: number;
+  recognized: boolean;
+  columns: { label: string; field: string }[];
+};
+
+export type WorkbookMappingInput = {
+  preview_token: string;
+  columns: Record<string, string>;
+  price_unit?: "piece" | "box" | "sqft" | "bag";
+  sheet?: string;
+  header_row?: number;
+};
+
 export type CatalogueJob = {
   id: string;
   status: string;
@@ -46,6 +65,12 @@ export type CatalogueJob = {
   created_by?: string;
   failed_phase?: string;
   summary?: Record<string, number>;
+  preview_counts?: Record<string, number>;
+  preview_token?: string | null;
+  mappings?: WorkbookMapping[];
+  columns?: Record<string, string> | null;
+  price_unit?: WorkbookMappingInput["price_unit"] | null;
+  sheet?: string | null;
   result?: Record<string, number>;
   warnings?: string[];
   error?: string | null;
@@ -73,10 +98,19 @@ type ProductInput = {
   category_id: string;
   sku: string;
   name: string;
-  mrp: number;
+  mrp: number | null;
   price?: number;
   finish?: string;
   size?: string;
+  description?: string;
+  chemical_packaging?: {
+    package_weight_kg: number;
+    packaging_unit: string;
+    minimum_purchase_quantity: number | null;
+    offer_rate: number | null;
+    chemical_classification: string | null;
+    usage_notes: string | null;
+  };
   specs?: Record<string, string | number>;
 };
 
@@ -100,8 +134,9 @@ export function catalogueApi(floorId: string, activeFloorId: string, signal?: Ab
     createProduct: (input: ProductInput) => api.post<{ id: string }>(path("/products"), input, options),
     start: (input: CatalogueJobInput) => api.post<CatalogueJob>(path("/jobs"), input, options),
     putPart: (id: string, index: number, data_base64: string) => api.put(path(`${job(id)}/parts/${index}`), { data_base64 }, options),
-    command: (id: string, action: "preview" | "apply" | "resume" | "rollback") =>
-      api.post<CatalogueJob>(path(`${job(id)}/${action}`), {}, options),
+    map: (id: string, input: WorkbookMappingInput) => api.post<CatalogueJob>(path(`${job(id)}/mapping`), input, options),
+    command: (id: string, action: "preview" | "apply" | "resume" | "rollback", preview_token?: string | null) =>
+      api.post<CatalogueJob>(path(`${job(id)}/${action}`), preview_token ? { preview_token } : {}, options),
   };
 }
 

@@ -20,11 +20,11 @@ from pymongo.errors import DuplicateKeyError
 from starlette.concurrency import run_in_threadpool
 
 from auth import get_current_user
-from catalog_pipeline.resource_limits import MAX_SOURCE_BYTES
-from catalog_pipeline.self_service_files import PRODUCT_COLUMNS, SPEC_FIELDS, new_product_issues, write_template
+from catalog_pipeline.resource_limits import MAX_SOURCE_BYTES, MAX_WORKSHEET_COLUMNS
+from catalog_pipeline.self_service_files import ALIASES, PRODUCT_COLUMNS, SPEC_FIELDS, _header, new_product_issues, write_template
 from catalog_policy import removed_brand_document
 from db import db
-from models import UserPublic, now_iso
+from models import ChemicalPackaging, TILES_CHEMICALS, UserPublic, now_iso
 from services import catalog_service, catalogue_jobs as jobs, media_service
 from services.catalogue_changes import applicable_categories, effective_mrp, get_or_create_brand, get_or_create_category, new_product, scoped_brand
 from services.catalogue_permissions import OPERATION_PERMISSIONS, capabilities, require_capabilities
@@ -55,13 +55,15 @@ class NewProduct(BaseModel):
     model_config = ConfigDict(str_strip_whitespace=True, extra="forbid", allow_inf_nan=False)
     brand_id: str = Field(min_length=1, max_length=100)
     category_id: str = Field(min_length=1, max_length=100)
-    sku: str = Field(min_length=1, max_length=200)
+    sku: str = Field(default="", max_length=200)
     name: str = Field(min_length=1, max_length=200)
-    mrp: float = Field(ge=0)
+    mrp: float | None = Field(default=None, ge=0)
     price: float | None = Field(default=None, ge=0)
     finish: str | None = Field(default=None, max_length=240)
     size: str | None = Field(default=None, max_length=240)
+    description: str | None = Field(default=None, max_length=8000)
     specs: TileProductSpecs | None = None
+    chemical_packaging: ChemicalPackaging | None = None
 
 
 class JobCreate(BaseModel):
@@ -79,13 +81,27 @@ class JobCreate(BaseModel):
     printed_pages: tuple[int, int] | None = None
 
 
+class WorkbookMapping(BaseModel):
+    model_config = ConfigDict(str_strip_whitespace=True, extra="forbid")
+    preview_token: UUID
+    columns: dict[str, str] = Field(default_factory=dict, max_length=MAX_WORKSHEET_COLUMNS)
+    price_unit: Literal["piece", "box", "sqft", "bag"] | None = None
+    sheet: str | None = Field(default=None, min_length=1, max_length=100)
+    header_row: int | None = Field(default=None, ge=1, le=250)
+
+
+class ApplyPreview(BaseModel):
+    preview_token: UUID | None = None
+
+
 class Part(BaseModel):
     data_base64: str = Field(min_length=1, max_length=4 * ((jobs.PART_BYTES + 2) // 3))
 
 
 def _dto(job: dict) -> dict:
     excluded = {"_id", "claim", "lease_until", "fingerprint", "preview_id", "missing_from_source"}
-    return {"id": job["_id"], **{key: value for key, value in job.items() if key not in excluded}}
+    return {"id": job["_id"], "preview_token": job.get("preview_id"),
+            **{key: value for key, value in job.items() if key not in excluded}}
 
 
 async def _grants(floor, user):
@@ -159,15 +175,27 @@ async def add_product(floor_id: Floor, body: NewProduct, user: UserPublic = Depe
         raise HTTPException(422, "Choose a category in the selected brand or department.")
     if body.specs is not None and floor_id != "ground-floor":
         raise HTTPException(422, "Box and coverage fields are available on the Tiles floor.")
-    fields = body.model_dump(exclude={"brand_id", "category_id", "sku"}, exclude_none=True)
+    package = body.chemical_packaging
+    is_chemical = floor_id == "ground-floor" and category["name"].upper() == TILES_CHEMICALS
+    if is_chemical != bool(package) or package and (body.price is None or body.specs is not None):
+        raise HTTPException(422, "Enter the package details and base rate for Tiles Chemicals.")
+    fields = body.model_dump(exclude={"brand_id", "category_id", "sku", "chemical_packaging"}, exclude_none=True)
+    sku = body.sku
+    if package is not None:
+        fields.update(specs=package.catalog_specs(), variant_label=package.variant_label())
+        if not sku:
+            product_identity = f"{floor_id}:{brand['id']}:{body.name.casefold()}:{package.variant_label().casefold()}"
+            sku = f"VAR-{uuid5(NAMESPACE_URL, product_identity).hex.upper()}"
+    elif not sku or body.mrp is None:
+        raise HTTPException(422, "Enter an article number and MRP.")
     errors = new_product_issues({**fields, "category": category["name"]}, floor_id)
     if errors:
         raise HTTPException(422, " ".join(errors))
-    product = new_product(floor_id, brand["id"], category["id"], body.sku, fields)
+    product = new_product(floor_id, brand["id"], category["id"], sku, fields)
     try:
         await db.products.insert_one(dict(product))
     except DuplicateKeyError:
-        candidate = await db.products.find_one({"floor_id": floor_id, "brand_id": brand["id"], "sku": body.sku}, {"_id": 0})
+        candidate = await db.products.find_one({"floor_id": floor_id, "brand_id": brand["id"], "sku": sku}, {"_id": 0})
         if candidate and candidate.get("active") and all(candidate.get(key) == product[key] for key in [*fields, "category_id"]):
             product = candidate
         else:
@@ -188,7 +216,7 @@ async def browse_products(floor_id: Floor, q: str = Query("", max_length=120),
         subcategory=None, series=None, family_key=None, finish=None, colour=None,
         sort="source", limit=limit, skip=skip, floor_ids=[floor_id],
     )
-    fields = ("id", "listing_id", "sku", "name", "brand_id", "category_id", "finish", "size", "mrp", "price")
+    fields = ("id", "listing_id", "sku", "name", "brand_id", "category_id", "finish", "size", "mrp", "price", "specs")
     return {"total": result["total"], "next_skip": skip + limit if result["total"] > skip + limit else None,
             "items": [{field: item.get(field) for field in fields} for item in result["items"]]}
 
@@ -210,7 +238,9 @@ async def export(floor_id: Floor, operation: Operation, brand_id: str, user: Use
     include_photos = floor_id == "ground-floor" and operation != "prices"
     export_fields = {"sku", "name", "category_id", "mrp", "catalog_mrp_override",
                      "catalog_mrp_only_override", "catalog_entries.mrp", "price_status"}
-    if operation != "prices":
+    if operation == "prices":
+        export_fields.update({"price", "specs.price_unit"})
+    else:
         export_fields.update(PRODUCT_COLUMNS.keys() - SPEC_FIELDS)
         export_fields.update(f"specs.{key}" for key in SPEC_FIELDS)
     if include_photos:
@@ -280,7 +310,10 @@ async def upload_part(floor_id: Floor, job_id: str, index: int, body: Part, user
 
 
 async def _transition(job, status: str, **extra):
-    updated = await db.catalogue_imports.find_one_and_update({"_id": job["_id"], "status": job["status"]}, {
+    selector = {"_id": job["_id"], "status": job["status"]}
+    if job["status"] == "preview":
+        selector["preview_id"] = job["preview_id"]
+    updated = await db.catalogue_imports.find_one_and_update(selector, {
         "$set": {"status": status, "updated_at": now_iso(), **extra}, "$unset": {"error": "", "failed_phase": ""},
     }, return_document=ReturnDocument.AFTER)
     current = updated or await db.catalogue_imports.find_one({"_id": job["_id"]})
@@ -300,14 +333,39 @@ async def start_preview(floor_id: Floor, job_id: str, user: UserPublic = Depends
     return await _transition(job, "queued")
 
 
+@router.post("/jobs/{job_id}/mapping")
+async def workbook_mapping(floor_id: Floor, job_id: str, body: WorkbookMapping, user: UserPublic = Depends(get_current_user)):
+    job, _ = await _floor_scoped_catalogue_job(floor_id, user, job_id, own_only=True)
+    await require_capabilities(db, user.id, floor_id, *OPERATION_PERMISSIONS[job["operation"]])
+    if job["status"] != "preview" or str(body.preview_token) != job.get("preview_id"):
+        raise HTTPException(409, "Refresh the current preview before changing the mapping.")
+    if PurePath(job["filename"]).suffix.lower() not in {".xlsx", ".csv"}:
+        raise HTTPException(422, "Column mapping is available for Excel and CSV files.")
+    if body.sheet and body.sheet not in {item["sheet"] for item in job.get("mappings", [])}:
+        raise HTTPException(422, "Choose a worksheet from the preview.")
+    columns = {_header(key): value for key, value in body.columns.items()}
+    if any(not key or len(key) > 200 or value not in {*ALIASES.values(), ""} for key, value in columns.items()):
+        raise HTTPException(422, "Choose a supported catalogue field for each column.")
+    if body.header_row and not body.sheet and len(job.get("mappings", [])) > 1:
+        raise HTTPException(422, "Choose the worksheet for a manual header row.")
+    if await db.catalogue_import_parts.count_documents({"job_id": job_id}) != jobs.number_of_parts(job):
+        raise HTTPException(409, "The upload has expired. Upload the workbook again to change the mapping.")
+    return await _transition(job, "queued", columns=columns, price_unit=body.price_unit,
+                             sheet=body.sheet if PurePath(job["filename"]).suffix.lower() == ".xlsx" else None,
+                             header_row=body.header_row, mapping_reviewed=True)
+
+
 @router.post("/jobs/{job_id}/apply")
-async def apply(floor_id: Floor, job_id: str, user: UserPublic = Depends(get_current_user)):
+async def apply(floor_id: Floor, job_id: str, body: ApplyPreview | None = None, user: UserPublic = Depends(get_current_user)):
     job, _ = await _floor_scoped_catalogue_job(floor_id, user, job_id, own_only=True)
     await require_capabilities(db, user.id, floor_id, *OPERATION_PERMISSIONS[job["operation"]])
     if job["status"] in {"applying", "complete"}:
         return _dto(job)
     if job["status"] != "preview":
         raise HTTPException(409, "A completed preview is required before confirming an import.")
+    token = str(body.preview_token) if body and body.preview_token else None
+    if (token or job.get("mapping_reviewed")) and token != job.get("preview_id"):
+        raise HTTPException(409, "Review the updated mapping before confirming this import.")
     return await _transition(job, "applying", apply_confirmed_at=now_iso())
 
 
@@ -356,6 +414,7 @@ async def job_status(floor_id: Floor, job_id: str, offset: int = Query(0, ge=0),
         query = {"job_id": job_id, "preview_id": job["preview_id"]}
         dto["rows"] = await db.catalogue_import_rows.find(query,
             {"_id": 0, "row": 1, "sheet": 1, "sku": 1, "action": 1, "delta": 1, "previous_mrp": 1,
+             "name": 1, "new_variant": 1, "previous_price": 1, "price_change": 1,
              "errors": 1, "error": 1, "outcome": 1, "rollback": 1}).sort("index", 1).skip(offset).limit(limit).to_list(limit)
         dto["total_rows"] = sum(job["summary"].values())
     return dto

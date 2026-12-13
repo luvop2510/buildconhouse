@@ -2,7 +2,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from services.catalogue_changes import effective_mrp, new_product, preview_rows, resolve_reviewed_tile_identities
+from services.catalogue_changes import effective_mrp, new_product, preview_rows, resolve_reviewed_tile_identities, resolve_supplier_identities
 from services.catalog_service import _product_listing
 
 
@@ -148,3 +148,40 @@ async def test_granoland_sync_matches_legacy_variant_and_preserves_a_confirmed_r
     assert refreshed["product_id"] == verified["id"]
     assert not {"price_status", "price", "mrp"} & refreshed["delta"].keys()
     assert refreshed["delta"]["specs"] == {**fields["specs"], "needs_pricing": False, "price_unit": "piece", "staff_note": "confirmed"}
+
+
+@pytest.mark.asyncio
+async def test_supplier_family_blocks_archived_match_without_blocking_unrelated_rows():
+    saved = [
+        {"sku": "ARCHIVED", "name": "FIOR DI PESCO", "size": "1200X1800", "finish": "OPACO NATURAL",
+         "category_id": "tiles", "active": False, "catalog_deleted_at": "fixture"},
+    ]
+
+    async def find(selector, projection):
+        assert selector == {"floor_id": "ground-floor", "brand_id": "dimore"}
+        for product in saved:
+            yield product
+
+    def supplier(sku, name, size, finish):
+        identity = {"name": name, "size": size, "finish": finish}
+        return {**source(sku, {**identity, "category": "Tiles", "price": 100, "specs": {"price_unit": "sqft"}}),
+                "supplier_identity": identity, "derived_category": True}
+
+    scope = SimpleNamespace(products=SimpleNamespace(find=find))
+    brand = {"id": "dimore", "slug": "dimore"}
+    rows = [
+        supplier("OPACO", "FIOR DI PESCO", "1200 × 1800", "OPACO NATURAL"),
+        supplier("LUMI", "FIOR DI PESCO", "1200 × 1800", "LUMINOSO"),
+        supplier("OTHER", "Other", "1200 × 2400", "LUMINOSO"),
+    ]
+    await resolve_supplier_identities(scope, "ground-floor", brand, rows, "sync")
+    assert all("Restore archived catalogue article ARCHIVED" in row["errors"][0] for row in rows[:2])
+    assert not rows[2]["errors"]
+
+    saved[0].update(active=True, catalog_deleted_at=None)
+    for row in rows:
+        row["errors"].clear()
+    await resolve_supplier_identities(scope, "ground-floor", brand, rows, "sync")
+    assert [row["sku"] for row in rows] == ["ARCHIVED", "LUMI", "OTHER"]
+    assert rows[0]["family_category_id"] == rows[1]["family_category_id"] == "tiles"
+    assert rows[0]["fields"]["family_key"] == rows[1]["fields"]["family_key"] == "dimore:fior-di-pesco"

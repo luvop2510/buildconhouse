@@ -57,6 +57,11 @@ def classify_http_mutation(scope):
             return False, STAFF_AUTH
         return False, _keys("staff-auth", "customer-sessions")
 
+    if resource == "settings" and identity == "floor-reset" and method == "POST":
+        # The reset changes associations across several customer collections.
+        # Preparing a backup takes a read snapshot and changes no workflow data.
+        return len(subpath) == 1, None
+
     if resource == "team" or (resource == "settings" and identity in {"permission-matrix", "access-grants"}):
         return False, _keys("permission-policy", "staff-auth")
 

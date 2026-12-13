@@ -5,6 +5,7 @@ import { type CatalogueOptions, catalogueApi } from "@/src/api/catalogueManageme
 import { Text } from "@/src/components/AppText";
 import { Dropdown } from "@/src/components/ds";
 import { TilePricingUnitField } from "@/src/components/catalog/TilePricingUnitField";
+import { CHEMICAL_CATEGORY, ChemicalFields, editableChemical, parseChemical } from "@/src/components/catalog/ChemicalFields";
 import { Alert, Button, Card, TextField } from "@/src/components/ui";
 import { TILES_FLOOR_ID } from "@/src/constants/floors";
 import { spacing, type } from "@/src/theme/tokens";
@@ -46,6 +47,7 @@ export function CatalogueManualForms({ options, floorId, request, refresh, signa
 }) {
   const [action, setAction] = useState<"brand" | "category" | "product" | null>(null);
   const [fields, setFields] = useState<Record<string, string>>({});
+  const [packageDraft, setPackageDraft] = useState(editableChemical);
   const [brandId, setBrandId] = useState("");
   const [categoryId, setCategoryId] = useState("");
   const [busy, setBusy] = useState(false);
@@ -56,11 +58,13 @@ export function CatalogueManualForms({ options, floorId, request, refresh, signa
   const change = (next: typeof action) => {
     if (pending.current) return;
     setAction(next); setFields({}); setBrandId(""); setCategoryId(""); setError(""); setNotice("");
+    setPackageDraft(editableChemical());
   };
   const can = (capability: string) => options.capabilities.includes(capability);
   const categories = options.categories.filter(category => !category.brand_id || category.brand_id === brandId);
   const brand = options.brands.find(brand => brand.id === brandId);
   const category = categories.find(category => category.id === categoryId);
+  const chemical = floorId === TILES_FLOOR_ID && category?.name.toUpperCase() === CHEMICAL_CATEGORY;
   const title = { brand: "Add brand", category: "Add category", product: "Add single product" };
   if (!["catalogue_brands", "catalogue_categories", "catalogue_products_add"].some(can)) return null;
 
@@ -78,14 +82,21 @@ export function CatalogueManualForms({ options, floorId, request, refresh, signa
     const area = price(fields.sqft_per_box);
     const unit = fields.price_unit;
     const rate = price(fields.rate_per_sqft);
+    let chemicalPackaging;
     if (action === "product") {
-      if (!category || !sku || sku.length > 200 || mrp === undefined || fields.price?.trim() && offer === undefined) {
-        setError("Enter an article number, a category and valid prices."); return;
+      if (!category || sku.length > 200 || (!chemical && (!sku || mrp === undefined)) ||
+          (chemical && (offer === undefined || fields.mrp?.trim() && mrp === undefined)) ||
+          fields.price?.trim() && offer === undefined) {
+        setError(chemical ? "Enter a valid base rate and optional MRP." : "Enter an article number, a category and valid prices."); return;
       }
-      if (tile && (!fields.size?.trim() || !unit)) { setError("Enter a tile size and choose a price unit."); return; }
+      if (chemical) {
+        try { chemicalPackaging = parseChemical(packageDraft); }
+        catch (e) { setError(e instanceof Error ? e.message : "Check the package details."); return; }
+      }
+      if (tile && !chemical && (!fields.size?.trim() || !unit)) { setError("Enter a tile size and choose a price unit."); return; }
       const hasPieces = Boolean(fields.pcs_per_box?.trim());
       const hasCoverage = Boolean(fields.sqft_per_box?.trim());
-      if (tile && (
+      if (tile && !chemical && (
         (unit === "box" || hasPieces || unit === "sqft" && hasCoverage) && (!pieces || !Number.isInteger(pieces)) ||
         (hasCoverage || unit === "sqft" && hasPieces) && !area ||
         fields.rate_per_sqft?.trim() && rate === undefined
@@ -99,12 +110,14 @@ export function CatalogueManualForms({ options, floorId, request, refresh, signa
       if (action === "brand") await request.createBrand(name);
       if (action === "category") await request.createCategory(brandId, name);
       if (action === "product") await request.createProduct({
-        brand_id: brandId, category_id: categoryId, sku, name, mrp: mrp!, price: offer,
-        finish: fields.finish?.trim() || undefined, size: fields.size?.trim() || undefined,
-        specs: tile ? {
-          price_unit: unit, ...(pieces ? { pcs_per_box: pieces } : {}), ...(area ? { sqft_per_box: area } : {}),
-          ...(rate === undefined ? {} : { rate_per_sqft: rate }),
-        } : undefined,
+        brand_id: brandId, category_id: categoryId, sku, name, mrp: mrp ?? null, price: offer,
+        ...(chemical ? { chemical_packaging: chemicalPackaging, description: fields.description?.trim() || undefined } : {
+          finish: fields.finish?.trim() || undefined, size: fields.size?.trim() || undefined,
+          specs: tile ? {
+            price_unit: unit, ...(pieces ? { pcs_per_box: pieces } : {}), ...(area ? { sqft_per_box: area } : {}),
+            ...(rate === undefined ? {} : { rate_per_sqft: rate }),
+          } : undefined,
+        }),
       });
       if (signal.aborted) return;
       setFields({}); setAction(null);
@@ -133,12 +146,18 @@ export function CatalogueManualForms({ options, floorId, request, refresh, signa
       {action === "product" ? <>
         <Dropdown label={category?.name || "Choose a category"} testID="catalogue-manual-category"
           items={categories.map(category => ({ label: category.name, disabled: busy || !brandId, onPress: () => setCategoryId(category.id) }))} />
-        {floorId === TILES_FLOOR_ID ? <TilePricingUnitField value={fields.price_unit || ""}
+        {floorId === TILES_FLOOR_ID && !chemical ? <TilePricingUnitField value={fields.price_unit || ""}
           testID="catalogue-tile-price-unit" disabled={busy} onChange={unit => set("price_unit", unit)} /> : null}
-        {[...PRODUCT_FIELDS, ...(floorId === TILES_FLOOR_ID ? TILE_FIELDS : [])].map(field =>
-          <TextField key={field.key} label={field.key === "size" && floorId === TILES_FLOOR_ID ? "Size" : field.label} value={fields[field.key] || ""} editable={!busy}
+        {[...PRODUCT_FIELDS, ...(floorId === TILES_FLOOR_ID && !chemical ? TILE_FIELDS : [])]
+          .filter(field => !chemical || !["size", "finish"].includes(field.key)).map(field =>
+          <TextField key={field.key} label={chemical ? ({ sku: "Article number (optional)", price: "Base rate per package (₹)", mrp: "MRP (optional)" } as Record<string, string>)[field.key] ?? field.label
+            : field.key === "size" && floorId === TILES_FLOOR_ID ? "Size" : field.label} value={fields[field.key] || ""} editable={!busy}
             autoCapitalize={field.key === "sku" ? "none" : undefined} maxLength={200}
             keyboardType={"numeric" in field && field.numeric ? "decimal-pad" : "default"} onChangeText={value => set(field.key, value)} />)}
+        {chemical ? <>
+          <TextField label="Description" value={fields.description || ""} onChangeText={value => set("description", value)} multiline />
+          <ChemicalFields value={packageDraft} onChange={setPackageDraft} />
+        </> : null}
       </> : <TextField label={action === "brand" ? "Brand name" : "Category name"} value={fields.name || ""} maxLength={100} editable={!busy}
         onChangeText={value => set("name", value)} />}
       {error ? <Alert tone="error" title={error} /> : null}

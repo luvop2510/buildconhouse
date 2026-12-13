@@ -17,6 +17,7 @@ from models import Followup, Quotation
 from models_walkins import WalkIn
 from models_tile_orders import TileCustomerOrder
 from services import kitchen_access
+from services.floor_data_reset import VISIBLE_CUSTOMER
 from services.canonical_customers import canonical_customer_ids, linked_customer_scope, normalized_phone
 from services.today_dashboard import access_for
 from services.lead_scope import POST_ORDER_CATEGORIES, POST_ORDER_RULES
@@ -247,6 +248,8 @@ class CustomerSearchService:
     async def rows(self, kind, floor, actor, extra, cap=MAX_ROWS, *, summary_only=False):
         collection = SOURCES[kind][0]
         query = {"floor_id": floor, "is_deleted": {"$ne": True}, "deleted_at": {"$in": [None, ""]}, **extra}
+        if kind == "customer":
+            query.update(VISIBLE_CUSTOMER)
         if kind == "followup":
             query = {"$and": [query, {"category": {"$nin": sorted(POST_ORDER_CATEGORIES)},
                 "rule_type": {"$nin": sorted(POST_ORDER_RULES)}, "purchase_id": {"$in": [None, ""]}}]}

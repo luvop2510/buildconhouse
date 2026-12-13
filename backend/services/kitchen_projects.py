@@ -20,6 +20,7 @@ from models_kitchen import (AdvancePayload, AttachmentDate, CadFields, Configure
                             LeadCustomer, LeadFields, LostPayload, MetadataPayload, PolicyFields, STAGES, VisitFields, AssignmentPayload,
                             CrmDetailsPayload, InterestPayload, INTEREST_STATUSES)
 from services import kitchen_access as access
+from services.floor_data_reset import VISIBLE_CUSTOMER
 from services import kitchen_workflow as workflow
 from services.canonical_customers import (
     LIVE_CUSTOMER, linked_customer_ids, normalized_name, normalized_phone, reuse_customer_for_floor,
@@ -673,7 +674,7 @@ class KitchenProjectService:
         except DuplicateKeyError:
             existing = await self.db.customers.find_one({"id": customer_id, "floor_id": access.KITCHEN_FLOOR,
                 "kitchen_delete_token": {"$exists": False}, "kitchen_creation_project_id": project_id,
-                "kitchen_creation_fingerprint": creation_fingerprint}, projection)
+                "kitchen_creation_fingerprint": creation_fingerprint, **VISIBLE_CUSTOMER}, projection)
             if not existing:
                 raise HTTPException(409, "This creation key has different customer details or the contact is unavailable; keep the original submission or select the existing customer")
             contact = existing
@@ -699,7 +700,7 @@ class KitchenProjectService:
             return
         suffix = r"[^0-9]*".join(phone) + r"[^0-9]*$"
         matches = self.db.customers.find({
-            **LIVE_CUSTOMER, "floor_id": access.KITCHEN_FLOOR,
+            **LIVE_CUSTOMER, **VISIBLE_CUSTOMER, "floor_id": access.KITCHEN_FLOOR,
             "kitchen_creation_project_id": {"$ne": project_id},
             "$or": [{field: {"$regex": suffix}} for field in ("phone", "alternate_phone")],
         }, {"name": 1, "phone": 1, "alternate_phone": 1}).max_time_ms(READ_MAX_TIME_MS)
@@ -772,8 +773,8 @@ class KitchenProjectService:
             )
             customer = {key: value for key, value in linked.items() if key in CUSTOMER_PROJECTION}
         else:
-            customer = await self.db.customers.find_one({"id": body.customer_id, "floor_id": access.KITCHEN_FLOOR},
-                                                        CUSTOMER_PROJECTION)
+            customer = await self.db.customers.find_one({"id": body.customer_id, "floor_id": access.KITCHEN_FLOOR,
+                **VISIBLE_CUSTOMER}, CUSTOMER_PROJECTION)
         if not customer:
             raise HTTPException(404, "Kitchen customer not found; select an existing customer")
         missing_address = not str(customer.get("address") or "").strip()
@@ -1192,7 +1193,7 @@ class KitchenProjectService:
 
     async def customers(self, user, *, search="", page=1, limit=50):
         await access.require_capability(self.db, user, "create", stage="lead")
-        query = {"floor_id": access.KITCHEN_FLOOR, "kitchen_delete_token": {"$exists": False}}
+        query = {"floor_id": access.KITCHEN_FLOOR, "kitchen_delete_token": {"$exists": False}, **VISIBLE_CUSTOMER}
         if search.strip():
             term = {"$regex": re.escape(search.strip()), "$options": "i"}
             query["$or"] = [{field: term} for field in ("name", "phone", "address")]

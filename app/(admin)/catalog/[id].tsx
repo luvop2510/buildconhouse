@@ -1,4 +1,5 @@
 import { tilePriceUnit, tileSourcePriceUnit } from "@/src/components/tiles/tileQuantityUnit";
+import { isTileChemical } from "@/src/components/catalog/ChemicalFields";
 import { tileProductName } from "@/src/components/tiles/tileProductName";
 // Product Detail — premium, mobile-first, Amazon-caliber.
 // -----------------------------------------------------------------------------
@@ -437,7 +438,9 @@ function ProductDetailWorkspace({ floorId }: { floorId: string }) {
     );
   }
 
-  const savedPct = !p.price_unknown && p.mrp > p.price ? Math.round((1 - p.price / p.mrp) * 100) : 0;
+  const chemical = isTileChemical(p.specs);
+  const packageName = p.specs?.packaging_unit || "Bag";
+  const savedPct = !chemical && !p.price_unknown && p.mrp > p.price ? Math.round((1 - p.price / p.mrp) * 100) : 0;
   const comingSoon = p.specs?.availability === "Coming Soon";
   const inStock = !comingSoon && p.stock > 0;
   const availabilityTone = inStock ? colors.success : colors.onSurfaceMuted;
@@ -587,14 +590,18 @@ function ProductDetailWorkspace({ floorId }: { floorId: string }) {
 
       {/* Price */}
       <View style={{ flexDirection: "row", alignItems: "baseline", gap: 12 }}>
-        {p.price_unknown ? <Text style={type.bodyMuted}>Price unavailable</Text> : <PriceTag price={p.price} mrp={p.mrp} size="xl" />}
-        {p.floor_id === "ground-floor" && tilePriceUnit(tileSourcePriceUnit(p.specs)) ? <Text style={{ overflow: "hidden", borderWidth: 1, borderColor: colors.border, borderRadius: 4, paddingHorizontal: 6, paddingVertical: 2, fontSize: 12, color: colors.onSurfaceSecondary }}>{tilePriceUnit(tileSourcePriceUnit(p.specs))}</Text> : null}
+        {p.price_unknown ? <Text style={type.bodyMuted}>Price unavailable</Text> : <PriceTag price={p.price} mrp={chemical ? undefined : p.mrp} size="xl" />}
+        {p.floor_id === "ground-floor" && tilePriceUnit(tileSourcePriceUnit(p.specs)) ? <Text style={{ overflow: "hidden", borderWidth: 1, borderColor: colors.border, borderRadius: 4, paddingHorizontal: 6, paddingVertical: 2, fontSize: 12, color: colors.onSurfaceSecondary }}>{chemical ? `per ${String(packageName).toLowerCase()}` : tilePriceUnit(tileSourcePriceUnit(p.specs))}</Text> : null}
         {savedPct > 0 ? (
           <View style={styles.savePill}>
             <Text style={styles.savePillText}>SAVE {savedPct}%</Text>
           </View>
         ) : null}
       </View>
+      {chemical && (p.mrp != null || p.specs?.offer_rate != null) ? <Text style={type.caption}>
+        {[p.mrp != null && `MRP ₹${p.mrp.toLocaleString("en-IN")}`,
+          p.specs?.offer_rate != null && `Offer ₹${Number(p.specs.offer_rate).toLocaleString("en-IN")}/${packageName}`].filter(Boolean).join(" · ")}
+      </Text> : null}
 
       {/* Availability */}
       <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
@@ -608,7 +615,7 @@ function ProductDetailWorkspace({ floorId }: { floorId: string }) {
       {siblings.length > 0 ? (
         <View style={{ gap: spacing.sm }}>
           <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "baseline" }}>
-            <Text style={type.overline}>{isTile ? "Size & finish" : "Finish"}</Text>
+            <Text style={type.overline}>{chemical ? "Package" : isTile ? "Size & finish" : "Finish"}</Text>
             <Text style={type.caption}>{siblings.length + 1} variants</Text>
           </View>
           <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
@@ -761,9 +768,16 @@ function ProductDetailWorkspace({ floorId }: { floorId: string }) {
               ["Size", p.floor_id === "ground-floor" ? p.size : null],
               ["Dimensions", p.dimensions],
               ["Warranty", p.warranty],
+              ...(chemical ? [
+                ["Packaging", p.specs?.package_weight_kg ? `${p.specs.package_weight_kg} kg · ${packageName}` : packageName],
+                ["Chemical classification", p.specs?.chemical_classification],
+                ["Minimum purchase quantity", p.specs?.minimum_purchase_quantity],
+                ["Application notes", p.specs?.usage_notes],
+              ] : []),
               ...((p.specs && Object.keys(p.specs).length)
                 ? Object.entries(p.specs)
-                    .filter(([key]) => key !== "grohe_ceramics_image_sha1" && key !== "default_included_parts")
+                    .filter(([key, value]) => value != null && key !== "grohe_ceramics_image_sha1" && key !== "default_included_parts"
+                      && (!chemical || !["product_type", "package_weight_kg", "packaging_unit", "minimum_purchase_quantity", "chemical_classification", "usage_notes", "offer_rate", "price_unit"].includes(key)))
                     .map(([key, value]) => [
                       key === "grohe_seat_cover_sku" ? "Compatible seat cover" :
                         key === "must_buy_accessory_skus" ? "Required accessories" : key,
@@ -952,6 +966,9 @@ function ProductDetailWorkspace({ floorId }: { floorId: string }) {
 }
 
 function sameTileCombination(a: Product, b: Product) {
+  if (isTileChemical(a.specs) || isTileChemical(b.specs)) {
+    return a.specs?.package_weight_kg === b.specs?.package_weight_kg && a.specs?.packaging_unit === b.specs?.packaging_unit;
+  }
   return a.finish === b.finish && (a.size || a.dimensions) === (b.size || b.dimensions);
 }
 

@@ -27,7 +27,7 @@ def main(directory: Path) -> None:
                 "mime": image.mime, "width": image.width, "height": image.height, "quality": image.quality,
             }
         with result_path.open("w") as output:
-            json.dump({"rows": result.rows, "images": images, "warnings": result.warnings}, output)
+            json.dump({"rows": result.rows, "images": images, "warnings": result.warnings, "mappings": result.mappings}, output)
     except (ValueError, OSError, MemoryError) as exc:
         message = str(exc) if isinstance(exc, ValueError) else "The file exceeds the processing budget or could not be read."
         result_path.write_text(json.dumps({"error": message}))

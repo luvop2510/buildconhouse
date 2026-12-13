@@ -15,7 +15,7 @@ pdf_generator so there is exactly one implementation of those in the codebase.
 from __future__ import annotations
 from services.product_display import tile_product_name
 from services.phone_format import format_department_phone
-from services.pricing import saved_tile_unit_price, tile_quotation_rates
+from services.pricing import is_bag_quote_item, quote_packaging_name, saved_tile_unit_price, tile_quotation_rates
 from services.referrer_identity import pdf_reference_label
 from services.tile_transportation import transportation_details
 
@@ -176,14 +176,15 @@ def _quantity_unit(value: object) -> str:
     normalized = str(value or "Box").strip().lower()
     if normalized == "sq. ft.":
         return "Sq. Ft."
+    if normalized in {"bag", "bags"}:
+        return "Bag"
     return "Pieces" if normalized in {"piece", "pieces", "pc", "pcs"} else "Box"
 
 
 def _quantity_label(quantity: float, unit: str) -> str:
     if unit == "Sq. Ft.":
         return f"{quantity:g} SQ. FT."
-    singular = "PIECE" if unit == "Pieces" else "BOX"
-    plural = "PIECES" if unit == "Pieces" else "BOXES"
+    singular, plural = {"Bag": ("BAG", "BAGS"), "Package": ("PACKAGE", "PACKAGES"), "Pieces": ("PIECE", "PIECES"), "Box": ("BOX", "BOXES")}[unit]
     return f"{quantity:g} {singular if quantity == 1 else plural}"
 
 
@@ -344,10 +345,11 @@ def _brand_terms_signature_block(styles: dict, branding: dict, *, density: str =
     return flow
 
 
-def _price_summary_table(total_quantity: str, subtotal: float, transportation_fee: float | None, total_quote: float, styles: dict) -> Table:
+def _price_summary_table(total_quantity: str, subtotal: float, transportation_fee: float | None, total_quote: float, styles: dict, *,
+                         quantity_label: str = "TOTAL QUANTITY") -> Table:
     """Cover summary. PO Final retains its Transportation row here."""
     rows = [
-        [Paragraph("TOTAL QUANTITY", styles["sumLabel"]), Paragraph(total_quantity, styles["sumValue"])],
+        [Paragraph(quantity_label, styles["sumLabel"]), Paragraph(total_quantity, styles["sumValue"])],
         [Paragraph(f"SUBTOTAL ({_currency_symbol()})", styles["sumLabel"]), _SingleLineParagraph(_rupee(subtotal), styles["sumValue"])],
     ]
     if transportation_fee is not None:
@@ -486,6 +488,7 @@ def build_tiles_selection_pdf(quotation: dict, customer: dict, branding: dict | 
 # Keep the original photo frame and fit the additional rate on portrait A4.
 _QUO_COLS = [width * mm for width in (7, 32, 14, 27, 15, 12, 15, 22, 14, 10, 26)]
 _PO_FINAL_COLS = [width * mm for width in (7, 32, 18, 34, 16, 15, 19, 14, 11, 28)]
+_CHEMICAL_COLS = [width * mm for width in (10, 32, 56, 14, 20, 23, 14, 25)]
 QUOTATION_PRODUCT_IMAGE_WIDTH_MM = 28.0
 QUOTATION_PRODUCT_IMAGE_HEIGHT_MM = QUOTATION_PRODUCT_IMAGE_WIDTH_MM / (16 / 10)
 
@@ -512,13 +515,24 @@ def build_tiles_quotation_pdf(quotation: dict, customer: dict, branding: dict | 
     )
     items = quotation.get("items") or []
 
-    quantity_totals = {unit: 0.0 for unit in ("Box", "Pieces", "Sq. Ft.")}
+    chemical_items = [item for item in items if is_bag_quote_item(item)]
+    has_tiles = len(chemical_items) < len(items)
+    quantity_totals = {unit: 0.0 for unit in ("Box", "Pieces", "Sq. Ft.", "Bag", "Package")}
+    packaging_names = {quote_packaging_name(item).lower() for item in chemical_items}
+    has_other_packaging = bool(packaging_names - {"bag", "bags"})
     for item in items:
-        quantity_totals[_quantity_unit(item.get("quantity_unit"))] += float(item.get("qty") or 0)
+        unit = _quantity_unit(item.get("quantity_unit"))
+        if is_bag_quote_item(item):
+            unit = "Bag" if quote_packaging_name(item).lower() in {"bag", "bags"} else "Package"
+        quantity_totals[unit] += float(item.get("qty") or 0)
     total_quantity = " · ".join(
         _quantity_label(value, unit)
         for unit, value in quantity_totals.items() if value
     )
+    weight = sum(float(item.get("qty") or 0) * float(item.get("package_weight_kg") or 0) for item in chemical_items)
+    quantity_label = "TOTAL BAGS" if chemical_items and not has_tiles and not has_other_packaging else "TOTAL QUANTITY"
+    if weight:
+        total_quantity += f" · {weight:g} KG"
     unit_prices = [saved_tile_unit_price(item, per_piece=_quantity_unit(item.get("quantity_unit")) == "Pieces") for item in items]
     gross_amounts = [
         float(item.get("qty") or 0) * (rate or 0)
@@ -556,7 +570,7 @@ def build_tiles_quotation_pdf(quotation: dict, customer: dict, branding: dict | 
             Spacer(1, 4 * mm),
             Paragraph("PRICE &amp; PAYMENT SUMMARY", styles["sectionTitle"]),
             Spacer(1, 2 * mm),
-            _price_summary_table(total_quantity, item_subtotal, transportation_fee, total_quote, styles),
+            _price_summary_table(total_quantity, item_subtotal, transportation_fee, total_quote, styles, quantity_label=quantity_label),
             Spacer(1, 3 * mm),
             _po_final_payment_table(quotation, styles["cell"], PAGE_W_MM),
         ]
@@ -575,7 +589,7 @@ def build_tiles_quotation_pdf(quotation: dict, customer: dict, branding: dict | 
             Spacer(1, 2.5 * mm),
             Paragraph("PRICE SUMMARY", styles["sectionTitle"]),
             Spacer(1, 1 * mm),
-            _price_summary_table(total_quantity, item_subtotal, None, total_quote, styles),
+            _price_summary_table(total_quantity, item_subtotal, None, total_quote, styles, quantity_label=quantity_label),
             Spacer(1, 2.5 * mm),
         ]
         story.extend(_brand_terms_signature_block(styles, b, density="compact", has_transport_terms=bool(transport_status or transport_note)))
@@ -596,8 +610,30 @@ def build_tiles_quotation_pdf(quotation: dict, customer: dict, branding: dict | 
     if product_quotation:
         head.insert(7, Paragraph("RATE / BOX", styles["colHead"]))
     rows: list[list[object]] = [head]
+    chemical_rows: list[list[object]] = [[
+        _SingleLineParagraph(label, styles["colHead"]) if label == "QUANTITY" else Paragraph(label, styles["colHead"])
+        for label in ("SR. NO.", "PRODUCT IMAGE", "PRODUCT NAME", "KG", "RATE", "OFFER RATE",
+                      "QUANTITY" if has_other_packaging else "BAGS", f"TOTAL ({_currency_symbol()})")
+    ]]
     for index, (item, unit_price, line_total) in enumerate(zip(items, unit_prices, line_totals, strict=True), 1):
         qty = float(item.get("qty") or 0)
+        if is_bag_quote_item(item):
+            offer = item.get("offer_rate")
+            base = item.get("catalog_price")
+            packaging = quote_packaging_name(item)
+            package_quantity = f"{qty:g}" + (f"<br/>{_escape(packaging)}" if has_other_packaging else "")
+            chemical_rows.append([
+                Paragraph(str(index), serial_style),
+                _item_img(item, image_bytes=image_bytes, width_mm=QUOTATION_PRODUCT_IMAGE_WIDTH_MM,
+                          height_mm=QUOTATION_PRODUCT_IMAGE_HEIGHT_MM),
+                _product_detail(item, styles),
+                Paragraph(_fmt_rate_sqft(item.get("package_weight_kg")), styles["cell"]),
+                _SingleLineParagraph(_money(base) if base is not None else "—", styles["cell"]),
+                _SingleLineParagraph(_money(offer if offer is not None else unit_price), styles["cellOffer"]),
+                Paragraph(package_quantity, styles["cellBold"]),
+                _SingleLineParagraph(_money(line_total), styles["cell"]),
+            ])
+            continue
         quantity_unit = _quantity_unit(item.get("quantity_unit"))
         per_sqft = quantity_unit != "Pieces" and item.get("price_basis") != "box"
         offer_rate = item.get("offer_rate")
@@ -647,55 +683,64 @@ def build_tiles_quotation_pdf(quotation: dict, customer: dict, branding: dict | 
         ("LEFTPADDING", (0, 0), (-1, -1), 2), ("RIGHTPADDING", (0, 0), (-1, -1), 2),
         ("TOPPADDING", (0, 0), (-1, -1), 4), ("BOTTOMPADDING", (0, 0), (-1, -1), 4),
     ]
-    style_cmds = [*grid_style, ("BACKGROUND", (0, 0), (-1, 0), HEADER_GREY)]
-    if not product_quotation:
-        for r in range(2, len(rows), 2):
-            style_cmds.append(("BACKGROUND", (0, r), (0, r), ZEBRA))
-    row_heights = [12 * mm] + [32 * mm] * len(items)
-    if product_quotation:
-        summary_start = len(rows)
-        if transport_status or transport_amount is not None or transport_note:
-            label = "TRANSPORTATION"
-            if transport_status:
-                label += f"<br/>{_escape(transport_status)}"
-            detail = Paragraph(label, styles["sumLabel"])
-            if transport_note:
-                detail = [detail, Paragraph(_escape(transport_note), styles["cell"])]
-            amount = _SingleLineParagraph(_money(transport_amount), styles["sumValue"]) if transport_amount is not None else ""
-            rows.append([detail, *([""] * (len(head) - 2)), amount])
-            row_heights.append(8 * mm)
-        summary = []
-        summary.append(("SUBTOTAL", item_subtotal))
-        if discount_total:
-            summary.append(("DISCOUNT", discount_total))
-        summary.append(("TOTAL QUOTE", total_quote))
-        for label, value in summary:
-            rows.append([
-                Paragraph(label, styles["sumLabel"]), *([""] * (len(head) - 2)),
-                _SingleLineParagraph(_money(value), styles["sumValue"]),
+    def product_table(table_rows: list[list[object]], table_columns: list, *, include_summary: bool) -> Table:
+        style_cmds = [*grid_style, ("BACKGROUND", (0, 0), (-1, 0), HEADER_GREY)]
+        row_heights = [12 * mm] + [32 * mm] * (len(table_rows) - 1)
+        if not product_quotation:
+            for row_index in range(2, len(table_rows), 2):
+                style_cmds.append(("BACKGROUND", (0, row_index), (0, row_index), ZEBRA))
+        if include_summary:
+            count = len(table_columns)
+            summary_start = len(table_rows)
+            if transport_status or transport_amount is not None or transport_note:
+                label = "TRANSPORTATION"
+                if transport_status:
+                    label += f"<br/>{_escape(transport_status)}"
+                detail = Paragraph(label, styles["sumLabel"])
+                if transport_note:
+                    detail = [detail, Paragraph(_escape(transport_note), styles["cell"])]
+                amount = _SingleLineParagraph(_money(transport_amount), styles["sumValue"]) if transport_amount is not None else ""
+                table_rows.append([detail, *([""] * (count - 2)), amount])
+                row_heights.append(8 * mm)
+            summary = []
+            if chemical_items and has_tiles:
+                tiles_subtotal = sum(gross for item, gross in zip(items, gross_amounts, strict=True) if not is_bag_quote_item(item))
+                chemicals_subtotal = sum(gross for item, gross in zip(items, gross_amounts, strict=True) if is_bag_quote_item(item))
+                summary.extend([("TILES SUBTOTAL", tiles_subtotal), ("CHEMICALS SUBTOTAL", chemicals_subtotal)])
+            summary.append(("SUBTOTAL", item_subtotal))
+            if discount_total:
+                summary.append(("DISCOUNT", discount_total))
+            summary.append(("TOTAL QUOTE", total_quote))
+            for label, value in summary:
+                table_rows.append([
+                    Paragraph(label, styles["sumLabel"]), *([""] * (count - 2)),
+                    _SingleLineParagraph(_money(value), styles["sumValue"]),
+                ])
+                row_heights.append(8 * mm)
+            style_cmds.extend([
+                ("NOSPLIT", (0, max(1, summary_start - 1)), (-1, -1)),
+                ("BACKGROUND", (0, summary_start), (-1, -1), HEADER_GREY),
             ])
-            row_heights.append(8 * mm)
-        # Keep the final product and the totals on the same page.
-        style_cmds.extend([
-            ("NOSPLIT", (0, max(1, summary_start - 1)), (-1, -1)),
-            ("BACKGROUND", (0, summary_start), (-1, -1), HEADER_GREY),
-        ])
-        for row_index in range(summary_start, len(rows)):
-            style_cmds.append(("SPAN", (0, row_index), (-2, row_index)))
-    table = Table(
-        rows,
-        colWidths=columns,
-        minRowHeights=row_heights,
-        repeatRows=1,
-    )
-    table.setStyle(TableStyle(style_cmds))
-    story.append(table)
+            for row_index in range(summary_start, len(table_rows)):
+                style_cmds.append(("SPAN", (0, row_index), (-2, row_index)))
+        table = Table(table_rows, colWidths=table_columns, minRowHeights=row_heights, repeatRows=1)
+        table.setStyle(TableStyle(style_cmds))
+        return table
+
+    if has_tiles or not chemical_items:
+        if chemical_items:
+            story.extend([Paragraph("TILES", styles["sectionTitle"]), Spacer(1, 2 * mm)])
+        story.append(product_table(rows, columns, include_summary=product_quotation and not chemical_items))
+    if chemical_items:
+        story.extend([Spacer(1, 3 * mm), Paragraph("TILES CHEMICALS", styles["sectionTitle"]), Spacer(1, 2 * mm)])
+        story.append(product_table(chemical_rows, _CHEMICAL_COLS, include_summary=product_quotation))
 
     if not product_quotation:
-        total_row = ["" for _ in head]
+        total_columns = _CHEMICAL_COLS if chemical_items else columns
+        total_row = ["" for _ in total_columns]
         total_row[3] = Paragraph("<b>TOTAL</b>", styles["cell"])
         total_row[-1] = _SingleLineParagraph(f"<b>{_money(item_subtotal)}</b>", styles["cell"])
-        total_table = Table([total_row], colWidths=columns, rowHeights=[8 * mm])
+        total_table = Table([total_row], colWidths=total_columns, rowHeights=[8 * mm])
         total_table.setStyle(TableStyle([*grid_style, ("BACKGROUND", (0, 0), (-1, -1), HEADER_GREY)]))
         story.append(total_table)
 

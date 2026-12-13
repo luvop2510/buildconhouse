@@ -26,7 +26,8 @@ async def price_review(doc: dict, products_collection, *, session=None) -> dict:
     tiles = doc.get("doc_type") in {"tiles_selection", "tiles_quotation"}
     for position, line in enumerate(doc.get("items", [])):
         product = by_id.get(line.get("product_id"))
-        if not product or line.get("godown_stock_id"):
+        # Chemical offers and base rates are agreed per-package snapshots.
+        if not product or line.get("godown_stock_id") or line.get("price_basis") == "bag":
             continue
         quantity_unit = line.get("quantity_unit", "Box")
         basis = line.get("price_basis") or ("piece" if str(quantity_unit).lower() in {"piece", "pieces", "pc", "pcs"} else "sqft")

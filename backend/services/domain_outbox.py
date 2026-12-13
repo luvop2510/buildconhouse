@@ -308,6 +308,7 @@ async def _handle_order_placed(event: dict, session: Any) -> dict:
     customer_order_key = f"{key}:customer_order"
     tile_total_products = 0
     tile_total_boxes = 0.0
+    tile_quantities_by_unit: dict[str, float] = {}
     tile_total_value = 0.0
     # Tracks whether `customer_order` was rehydrated from an already-committed
     # document (a retry of this event) versus freshly constructed here. On a
@@ -388,6 +389,7 @@ async def _handle_order_placed(event: dict, session: Any) -> dict:
                 # Tile Orders logistics (Task 5) — harmless no-op defaults
                 # on non-tile orders, real data on tiles orders.
                 series=raw.get("series"), size=raw.get("size"), pieces_per_box=raw.get("pcs_per_box"), quantity_unit=raw.get("quantity_unit") or "Box",
+                package_weight_kg=raw.get("package_weight_kg"), packaging_unit=raw.get("packaging_unit"),
                 boxes_ready=0, boxes_dispatched=0, boxes_pending=qty,
                 current_location="Pending", overall_status="Pending",
             ))
@@ -409,6 +411,8 @@ async def _handle_order_placed(event: dict, session: Any) -> dict:
         if is_tiles and customer_order is not None:
             tile_total_products += len(po_items)
             tile_total_boxes += sum(item.qty for item in po_items)
+            for item in po_items:
+                tile_quantities_by_unit[item.quantity_unit] = tile_quantities_by_unit.get(item.quantity_unit, 0) + item.qty
             tile_total_value += po["grand_total"]
             customer_order.brands.append(TileCustomerOrderBrand(
                 brand_id=group["brand_id"], brand_name=group["brand_name"],
@@ -454,6 +458,7 @@ async def _handle_order_placed(event: dict, session: Any) -> dict:
             # real totals on a retry.
             customer_order.total_products = tile_total_products
             customer_order.total_boxes = tile_total_boxes
+            customer_order.quantities_by_unit = tile_quantities_by_unit
             customer_order.total_value = round(tile_total_value + float(quotation.get("transportation_fee") or 0), 2)
             customer_order.overall_status = rollup_status([b.status for b in customer_order.brands])
             customer_order.completion_percentage = 0.0

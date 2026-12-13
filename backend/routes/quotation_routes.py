@@ -189,7 +189,9 @@ def _normalize_tiles_quotation_update(items: list[dict], saved_items: list[dict]
     normalized = [QuotationLineItem(**_with_saved_tile_unit_price(item)) for item in items]
     for item in normalized:
         saved = saved_by_id.get(item.id)
-        coverage_drives_price = not keep_box_coverage or (item.quantity_unit == "Box" and item.price_basis != "box")
+        coverage_drives_price = item.quantity_unit != "Bag" and (
+            not keep_box_coverage or (item.quantity_unit == "Box" and item.price_basis != "box")
+        )
         if (saved is None or any(getattr(item, key) != getattr(saved, key) for key in pricing_fields)
                 or (coverage_drives_price and item.box_sqft != saved.box_sqft)):
             normalize_tile_line_item(item, keep_box_coverage=keep_box_coverage)
@@ -450,9 +452,38 @@ async def _quotation_catalog_products(items: list[QuotationLineItem], user: User
             query["floor_id"] = floor_id
         products = await db.products.find(floor_query(user, query),
             {"_id": 0, "id": 1, "category_id": 1, "floor_id": 1, "specs": 1, "price": 1, "mrp": 1,
-             "price_status": 1, "catalog_version": 1, "active": 1, "catalog_archived_variants.sku": 1}).to_list(len(batch))
+             "price_status": 1, "price_unknown": 1, "catalog_version": 1, "active": 1, "catalog_archived_variants.sku": 1}).to_list(len(batch))
         products_by_id.update((product["id"], product) for product in products)
     return [products_by_id.get(item.product_id) for item in items]
+
+
+def _apply_chemical_line_snapshot(item: QuotationLineItem, product: dict, doc_type: str, previous: dict | None = None) -> None:
+    # Existing quotation terms come from the saved line even if the supplier's
+    # package or commercial conditions have since changed in the catalogue.
+    specs = (previous if previous is not None else product.get("specs")) or {}
+    if specs.get("product_type") != "tiles_chemicals":
+        if item.quantity_unit == "Bag" or item.price_basis == "bag" or item.product_type == "tiles_chemicals":
+            raise HTTPException(422, "Bag pricing is only available for Tiles Chemicals.")
+        return
+    if doc_type != "tiles_quotation":
+        raise HTTPException(422, "Add Tiles Chemicals directly to a Tiles quotation.")
+    if previous is None and (specs.get("price_unit") != "bag" or product.get("price") is None
+                             or product.get("price_unknown") or product.get("price_status") in {"unspecified", "unknown"}):
+        raise HTTPException(409, f"Verify the per-bag supplier rate for {item.name} before quoting.")
+    if not item.qty.is_integer():
+        raise HTTPException(422, f"Enter a whole number of bags for {item.name}.")
+    item.product_type = "tiles_chemicals"
+    item.quantity_unit = "Bag"
+    item.price_basis = "bag"
+    item.size = item.dimension = item.finish = None
+    item.package_weight_kg = specs.get("package_weight_kg")
+    item.packaging_unit = specs.get("packaging_unit") or "Bag"
+    item.minimum_purchase_quantity = specs.get("minimum_purchase_quantity")
+    if item.offer_rate is None:
+        rate = specs.get("offer_rate")
+        item.offer_rate = rate if rate is not None else (
+            previous.get("unit_price") if previous is not None else product.get("price")
+        )
 
 
 def _require_new_tile_line(item: QuotationLineItem, product: dict) -> None:
@@ -595,6 +626,7 @@ async def create_quotation(
             p = await _manual_stock_line(it, user)
         if not p:
             raise HTTPException(status_code=400, detail="One or more quotation products are unavailable on this floor.")
+        _apply_chemical_line_snapshot(it, p, body.doc_type)
         if body.doc_type in TILES_DOC_TYPES:
             _require_new_tile_line(it, p)
         elif p.get("floor_id") == TILES_FLOOR_ID:
@@ -1118,10 +1150,12 @@ async def update_quotation(
                 p = await _manual_stock_line(it, user, floor_id=doc.get("floor_id"))
             if not p:
                 raise HTTPException(status_code=400, detail="One or more quotation products are unavailable on this quotation's floor.")
+            old = previous_by_id.get(it.id)
+            same_line = bool(old and it.id not in retained_ground_line_ids and old.get("product_id") == it.product_id
+                             and old.get("sku") == it.sku)
+            _apply_chemical_line_snapshot(it, p, doc.get("doc_type", "standard"), old if same_line else None)
             if is_ground_tiles_doc or p.get("floor_id") == TILES_FLOOR_ID:
-                old = previous_by_id.get(it.id)
-                if (it.id in retained_ground_line_ids or not old or old.get("product_id") != it.product_id
-                        or old.get("sku") != it.sku):
+                if not same_line:
                     if is_ground_tiles_doc:
                         _require_new_tile_line(it, p)
                     else:

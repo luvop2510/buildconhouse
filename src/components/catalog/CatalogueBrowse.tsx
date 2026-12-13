@@ -70,8 +70,14 @@ export function CatalogueBrowse({ options, request, revision }: {
         {data.items.map(product => <View key={product.listing_id || product.id} style={{ gap: spacing.xs }}>
           <Text style={type.bodyStrong}>{product.name}</Text>
           <Text style={type.caption}>{[product.sku, product.finish, product.size].filter(Boolean).join(" · ")}</Text>
-          {typeof product.mrp === "number" && typeof product.price === "number" ? <Text style={type.caption}>
-            MRP {product.mrp.toLocaleString("en-IN")} · Offer {product.price.toLocaleString("en-IN")}
+          {typeof product.price === "number" ? <Text style={type.caption}>
+            {[
+              typeof product.mrp === "number" && `MRP ₹${product.mrp.toLocaleString("en-IN")}`,
+              product.specs?.product_type === "tiles_chemicals"
+                ? `${product.specs.package_weight_kg} kg · Rate ₹${product.price.toLocaleString("en-IN")}/${product.specs.packaging_unit || "Bag"}`
+                : `Offer ₹${product.price.toLocaleString("en-IN")}`,
+              typeof product.specs?.offer_rate === "number" && `Offer ₹${product.specs.offer_rate.toLocaleString("en-IN")}`,
+            ].filter(Boolean).join(" · ")}
           </Text> : null}
         </View>)}
         <View style={{ flexDirection: "row", flexWrap: "wrap", gap: spacing.sm }}>

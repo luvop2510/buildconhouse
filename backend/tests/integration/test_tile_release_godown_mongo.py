@@ -226,6 +226,45 @@ def test_same_key_concurrent_release_and_move_commit_once(tile_replica, monkeypa
     asyncio.run(run())
 
 
+def test_bags_keep_their_unit_from_release_through_chalan(tile_replica, monkeypatch):
+    async def run():
+        client, database, app, _, _ = await _bind(monkeypatch, tile_replica)
+        try:
+            await database.purchase_orders.insert_one(_po(items=[
+                _item("chemical", 50, quantity_unit="Bag", name="Synthetic adhesive", size=None, finish=None),
+                _item("tile", 4),
+            ]))
+            year = datetime.now(timezone.utc).year
+            await database.counters.insert_many([
+                {"_id": f"dispatch:DSP-{year}-", "seq": 0},
+                {"_id": "chalan:CH-", "seq": 0},
+            ])
+            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://local-qa") as http:
+                base = "/api/tile-orders/purchase-orders/qa-po"
+                body = {"items": [{"po_item_id": "chemical", "qty": 50}]}
+                for path in ("ready", "items/move-to-godown"):
+                    response = await http.post(f"{base}/{path}", json=body)
+                    assert response.status_code == 200, response.text
+                inventory = await http.get("/api/tile-orders/inventory")
+                row, = inventory.json()["rows"]
+                assert (row["quantity"], row["quantity_unit"]) == (50, "Bag")
+                brand = await http.get("/api/tile-orders/brands/qa-brand/orders")
+                assert brand.json()["orders"][0]["quantities_by_unit"] == {"Box": 4, "Bag": 50}
+                dispatched = await http.post(f"{base}/dispatch-from-godown", json=body)
+                assert dispatched.status_code == 200, dispatched.text
+                chalan = dispatched.json()["chalan"]
+                line, = chalan["items"]
+                assert (line["quantity"], line["quantity_unit"]) == (50, "Bag")
+                pdf = await http.get(f"/api/tile-orders/chalans/{chalan['id']}/pdf")
+                assert pdf.status_code == 200 and pdf.content.startswith(b"%PDF-")
+                assert (await http.get("/api/tile-orders/inventory")).json()["rows"] == []
+                assert await database.material_movements.count_documents({"quantity_unit": "Bag"}) == 3
+        finally:
+            await client.drop_database(database.name)
+            client.close()
+    asyncio.run(run())
+
+
 @pytest.mark.parametrize("action", ["release", "move"])
 def test_audit_failure_rolls_back_quantities_batches_and_receipt(tile_replica, monkeypatch, action):
     async def run():

@@ -21,6 +21,7 @@ from models import (
 )
 from services.customer_completion import completed_customer_ids, confirmed_customer_ids
 from services.activity_log import log_event
+from services.floor_data_reset import VISIBLE_CUSTOMER
 from services.invite_service import generate_temp_password, get_invite_service, temp_password_expiry_iso
 
 router = APIRouter(tags=["customers"])
@@ -63,7 +64,7 @@ async def list_customers(
     search: str | None = None,
     user: UserPublic = Depends(get_current_user),
 ):
-    query = floor_query(user, {"deleted_at": {"$exists": False}})
+    query = floor_query(user, {"deleted_at": {"$exists": False}, **VISIBLE_CUSTOMER})
     if tile_lookup:
         query = {"$and": [query, {"exclude_from_tile_customer_lookup": {"$ne": True}}]}
     if search and search.strip():
@@ -227,7 +228,7 @@ async def list_ground_floor_import_sources(
     builder's "reuse bathroom details" chooser."""
     require_floor_access(TILES_FLOOR_ID, user)
     customers = await db.customers.find(
-        {"floor_id": TILES_FLOOR_ID}, {"_id": 0, "password_hash": 0},
+        {"floor_id": TILES_FLOOR_ID, **VISIBLE_CUSTOMER}, {"_id": 0, "password_hash": 0},
     ).sort("updated_at", -1).limit(limit).to_list(limit)
     results = []
     for customer in customers:
@@ -394,15 +395,7 @@ class FloorCustomerResetPayload(BaseModel):
 @router.post("/customers/floor-reset")
 async def reset_sanitary_customers(body: FloorCustomerResetPayload, user: UserPublic = Depends(_customer_deletion_owner)):
     _customer_deletion_owner(user)
-    from auth import floor_scope_ids
-    floors = floor_scope_ids(user)
-    if len(floors) != 1 or floors[0] not in {"first-floor", "ground-floor"}:
-        raise HTTPException(403, "Select the Ground or Sanitary floor to reset its customer data.")
-    from services.sanitary_customer_floor_reset import reset_customer_floor
-    result = await reset_customer_floor(db, db.client, user.id, body.request_id, floor_id=floors[0])
-    for customer_id in result.pop("_customer_ids", []):
-        invalidate_principal_cache("customer", customer_id)
-    return result
+    raise HTTPException(410, "Open Settings → Data Management → Reset Floor Data to review and back up this floor.")
 
 
 @router.get("/customers/{customer_id}/deletion-preview")

@@ -66,6 +66,7 @@ def _tile_price_kind_expression():
             {"case": matches(rf"^(?:{optional_per}(?:pieces?|pcs?|tile)|)$"), "then": "piece"},
             {"case": matches(rf"^(?:{optional_per}(?:sqft|sq{separator}ft)|per{separator}square{separator}foot)$"), "then": "sqft"},
             {"case": matches(rf"^{optional_per}box$"), "then": "box"},
+            {"case": matches(rf"^{optional_per}bag$"), "then": "bag"},
         ], "default": ""}},
     }}, ""]}
 

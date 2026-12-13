@@ -1,3 +1,4 @@
+import { tileOperationalUnit } from "@/src/utils/tileOrderQuantities";
 import { formatDepartmentPhone } from "@/src/utils/phone";
 import { TILES_FLOOR_ID } from "@/src/constants/floors";
 // frontend/src/components/tiles/DispatchRecordSheet.tsx
@@ -87,7 +88,7 @@ export function ChalanPreviewSheet({ chalanId, onClose }: { chalanId: string; on
                     <Text numberOfLines={1} style={type.caption}>{tileIdentityMeta([line.series, line.finish])}</Text>
                   </View>
                   <Text numberOfLines={1} style={[styles.smallCol, type.bodySm]}>{line.size || "—"}</Text>
-                  <Text style={[styles.numCol, styles.mono]}>{line.quantity} {line.quantity_unit === "Pieces" ? "Piece" : "Box"}</Text>
+                  <Text style={[styles.numCol, styles.mono]}>{line.quantity} {tileOperationalUnit(line.quantity_unit, false)}</Text>
                 </View>
               ))}
             </View>
@@ -215,7 +216,7 @@ export function DispatchRecordSheet({
                       <Text numberOfLines={1} style={type.bodyStrong}>{line.tile_name}</Text>
                       <Text numberOfLines={1} style={type.caption}>{tileIdentityMeta([line.series, line.finish, line.size])}</Text>
                     </View>
-                    <Text style={[styles.numCol, styles.mono]}>{line.quantity} {line.quantity_unit === "Pieces" ? "Piece" : "Box"}</Text>
+                    <Text style={[styles.numCol, styles.mono]}>{line.quantity} {tileOperationalUnit(line.quantity_unit, false)}</Text>
                   </View>
                 ))}
               </View>

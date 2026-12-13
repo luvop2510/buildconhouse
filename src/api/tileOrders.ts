@@ -8,11 +8,12 @@
 // Brands, Customers and Material Movement — NOT Purchase Orders/Company.
 // The Brand page's only action is Release Material. The Customer page
 // decides Move to Godown vs. Dispatch (from Released or from Godown) and
-// is the only place a Chalan/PDF is ever generated. Boxes are the one
-// operational unit everywhere — the underlying `qty`/`boxes_*` field names
-// are unchanged for backend compatibility, this file just labels them.
+// is the only place a Chalan/PDF is ever generated. The quantity unit belongs to each line. Existing `qty`/`boxes_*` names
+// are retained for backend compatibility.
 import { api } from "@/src/api/client";
 import { TILES_FLOOR_ID } from "@/src/constants/floors";
+import type { TileQuantityUnit } from "@/src/components/tiles/tileQuantityUnit";
+import type { TileQuantities } from "@/src/utils/tileOrderQuantities";
 
 export type TileOverallStatus = "Pending" | "Ready" | "Partially Dispatched" | "Dispatched" | "Delivered";
 export type TileLocation = "Pending" | "Ready" | "Dispatched" | "Godown" | "Delivered";
@@ -25,7 +26,7 @@ export type CustomerOrderBrand = { brand_id: string | null; brand_name: string; 
 export type CustomerOrderCard = {
   id: string; number: string; customer_name: string; customer_phone: string | null;
   order_date: string; waiting_days: number; ageing_band: AgeingBand;
-  brands: CustomerOrderBrand[]; total_products: number; total_boxes: number; total_value: number;
+  brands: CustomerOrderBrand[]; total_products: number; total_boxes: number; quantities_by_unit?: TileQuantities | null; total_value: number;
   overall_status: TileOverallStatus; completion_percentage: number;
 };
 
@@ -33,7 +34,7 @@ export type CustomerOrderItem = {
   product_id?: string | null; image?: string | null;
   po_item_id: string; tile_name: string; series: string | null; finish: string | null; size: string | null;
   sku: string | null;
-  boxes_ordered: number; boxes_ready: number; boxes_godown: number; boxes_dispatched: number; boxes_pending: number; quantity_unit: "Box" | "Pieces";
+  boxes_ordered: number; boxes_ready: number; boxes_godown: number; boxes_dispatched: number; boxes_pending: number; quantity_unit: TileQuantityUnit;
   current_location: TileLocation; overall_status: TileOverallStatus;
 };
 
@@ -45,7 +46,7 @@ export type CustomerOrderBrandGroup = {
 export type CustomerOrderDetail = {
   summary: {
     id: string; number: string; customer_name: string; order_date: string; brand_count: number;
-    total_products: number; total_boxes: number; completion_percentage: number;
+    total_products: number; total_boxes: number; quantities_by_unit?: TileQuantities | null; completion_percentage: number;
     waiting_days: number; ageing_band: AgeingBand; overall_status: TileOverallStatus;
   };
   // Backend response key stays "suppliers" for wire-compat, but every group
@@ -59,18 +60,20 @@ export type BrandLandingCard = { brand_id: string | null; brand_name: string; ac
 export type BrandOrderRow = {
   po_id: string; po_number: string; customer_id: string; customer_name: string; order_date: string;
   arrival_date: string; waiting_days: number; ageing_band: AgeingBand; total_products: number; total_boxes: number;
+  quantities_by_unit?: TileQuantities; released_by_unit?: TileQuantities; remaining_by_unit?: TileQuantities;
   boxes_released: number; boxes_remaining: number; overall_status: TileOverallStatus; completion_percentage: number;
 };
 
 export type BrandOrdersKpi = {
   orders: number; pending: number; ready: number; partially_dispatched: number; completed: number;
+  released_by_unit?: TileQuantities; remaining_by_unit?: TileQuantities;
   boxes_remaining: number; boxes_released: number; boxes_dispatched: number; oldest_pending_days: number;
 };
 
 export type PurchaseOrderItemDetail = {
   product_id?: string | null; image?: string | null;
   id: string; name: string; series: string | null; finish: string | null; size: string | null; sku: string | null;
-  qty: number; boxes_ready: number; boxes_godown: number; boxes_dispatched: number; boxes_pending: number; quantity_unit: "Box" | "Pieces";
+  qty: number; boxes_ready: number; boxes_godown: number; boxes_dispatched: number; boxes_pending: number; quantity_unit: TileQuantityUnit;
   current_location: TileLocation; overall_status: TileOverallStatus;
 };
 
@@ -90,7 +93,7 @@ export type MaterialMovementRow = {
   purchase_order_id: string; po_item_id: string | null; customer_order_id: string | null;
   customer_id: string | null; customer_name: string;
   brand_id: string | null; brand_name: string; tile_name: string; series: string | null; finish: string | null;
-  size: string | null; sku: string | null; boxes: number; quantity_unit: "Box" | "Pieces"; source: string | null; destination: string | null;
+  size: string | null; sku: string | null; boxes: number; quantity_unit: TileQuantityUnit; source: string | null; destination: string | null;
   dispatch_id: string | null; dispatch_number: string | null; chalan_id: string | null; chalan_number: string | null;
   performed_by_name: string;
 };
@@ -99,7 +102,7 @@ export type DispatchListRow = {
   dispatch_id: string; dispatch_number: string; dispatch_date: string;
   customer_id: string | null; customer_name: string; customer_order_id: string | null;
   brand_id: string | null; brand_name: string;
-  tile_name: string; tile_size: string | null; sku: string | null; boxes: number; quantity_unit: "Box" | "Pieces";
+  tile_name: string; tile_size: string | null; sku: string | null; boxes: number; quantity_unit: TileQuantityUnit;
   source: "Released" | "Godown";
   chalan_id: string; chalan_number: string;
   vehicle_number: string | null; driver_name: string | null;
@@ -113,13 +116,13 @@ export type TileOrdersDashboard = {
 };
 export type CompletedTileOrder = {
   id: string; customer_id: string | null; customer: string; order_number: string; delivery_date: string; completion_date: string;
-  brands: string[]; brand_refs: { id: string | null; name: string }[]; products: { product: string; sku: string | null; size: string | null; quantity: number; boxes: number; pieces: number | null; quantity_unit: "Box" | "Pieces" }[];
+  brands: string[]; brand_refs: { id: string | null; name: string }[]; products: { product: string; sku: string | null; size: string | null; quantity: number; boxes: number; pieces: number | null; quantity_unit: TileQuantityUnit }[];
   final_amount: number; delivery_status: "Dispatched" | "Delivered"; delivery_notes: string | null;
   timeline: Record<string, any>[]; chalan_references: { id: string; number: string }[]; dispatch_references: { id: string; number: string }[];
 };
 export type GodownInventoryRow = {
   id: string; customer: string; name: string; brand: string; product: string | null; size: string | null; arrival_date: string;
-  quantity: number; quantity_unit: "Box" | "Pieces";
+  quantity: number; quantity_unit: TileQuantityUnit;
   product_id: string | null; purchase_order_id: string; po_item_id: string;
   series: string | null; finish: string | null;
 };
@@ -135,7 +138,7 @@ export type DispatchDestinationOverride = {
 
 export type ChalanItem = {
   po_item_id: string; tile_name: string; series: string | null; finish: string | null;
-  size: string | null; sku: string | null; boxes: number; pieces_per_box: string | null; quantity_unit: "Box" | "Pieces"; quantity: number;
+  size: string | null; sku: string | null; boxes: number; pieces_per_box: string | null; quantity_unit: TileQuantityUnit; quantity: number;
 };
 
 export type ChalanDetail = {

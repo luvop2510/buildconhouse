@@ -1,3 +1,4 @@
+import { tileOperationalUnit } from "@/src/utils/tileOrderQuantities";
 import { TILES_FLOOR_ID } from "@/src/constants/floors";
 // frontend/src/components/tiles/TileMovementSheets.tsx
 // Bottom-sheet forms for every Tile Orders movement action, split by page
@@ -71,8 +72,8 @@ function validateQuantities(qtyByItem: Record<string, string>, rows: QuantityRow
   return { entries, errors, formError: entries.length === 0 && Object.keys(errors).length === 0 ? "Enter at least one quantity." : null };
 }
 
-function qtyUnit(unit: "Box" | "Pieces" | undefined) {
-  return unit === "Pieces" ? "pieces" : "boxes";
+function qtyUnit(unit: string | undefined) {
+  return tileOperationalUnit(unit);
 }
 
 // ---------------------------------------------------------------- Brand page

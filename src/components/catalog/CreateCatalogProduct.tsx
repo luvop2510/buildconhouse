@@ -5,6 +5,7 @@ import * as ImagePicker from "expo-image-picker";
 import { api } from "@/src/api/client";
 import { Text } from "@/src/components/AppText";
 import { ProductImage } from "@/src/components/ProductImage";
+import { CHEMICAL_CATEGORY, ChemicalFields, editableChemical, parseChemical } from "@/src/components/catalog/ChemicalFields";
 import { TilePricingUnitField, type TilePricingUnit } from "@/src/components/catalog/TilePricingUnitField";
 import { Button, Chip, Sheet, TextField } from "@/src/components/ui";
 import { TILES_FLOOR_ID } from "@/src/constants/floors";
@@ -22,6 +23,9 @@ export function CreateCatalogProduct({ visible, floorId, brands, categories, onC
   const [sku, setSku] = useState("");
   const [price, setPrice] = useState("");
   const [mrp, setMrp] = useState("");
+  const [chemical, setChemical] = useState(false);
+  const [packageDraft, setPackageDraft] = useState(editableChemical);
+  const [description, setDescription] = useState("");
   const [priceUnit, setPriceUnit] = useState<TilePricingUnit>("piece");
   const [size, setSize] = useState("");
   const [finish, setFinish] = useState("");
@@ -39,6 +43,7 @@ export function CreateCatalogProduct({ visible, floorId, brands, categories, onC
     if (visible) {
       setName(""); setSku(""); setPrice(""); setMrp(""); setBrand(""); setCategory(""); setError("");
       setSize(""); setFinish(""); setPhoto(null); setPriceUnit("piece");
+      setChemical(false); setPackageDraft(editableChemical()); setDescription("");
       intent.current = null;
     }
   }, [visible, floorId]);
@@ -62,13 +67,23 @@ export function CreateCatalogProduct({ visible, floorId, brands, categories, onC
   const create = async () => {
     const current = generation.current;
     if (pending.current === current) return;
-    const amount = Number(price), retail = mrp.trim() ? Number(mrp) : amount;
-    if (!name.trim() || !price.trim() || !Number.isFinite(amount) || !Number.isFinite(retail) || amount < 0 || retail < 0) {
+    const amount = Number(price), retail = mrp.trim() ? Number(mrp) : chemical ? null : amount;
+    if (!name.trim() || !price.trim() || !Number.isFinite(amount) || amount < 0 ||
+        retail !== null && (!Number.isFinite(retail) || retail < 0)) {
       setError("Enter a product name and valid non-negative prices."); return;
     }
+    let chemicalPackaging;
+    try {
+      if (chemical) {
+        if (!brand) throw new Error("Choose a brand for Tiles Chemicals.");
+        chemicalPackaging = parseChemical(packageDraft);
+      }
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Check the package details."); return;
+    }
     const body = { name: name.trim(), sku: sku.trim(), price: amount, mrp: retail, brand_id: brand, category_id: category,
-      ...(floorId === TILES_FLOOR_ID ? { price_unit: priceUnit } : {}),
-      size: size.trim() || null, finish: finish.trim() || null };
+      ...(chemical ? { chemical_packaging: chemicalPackaging, description: description.trim() || null }
+        : { ...(floorId === TILES_FLOOR_ID ? { price_unit: priceUnit } : {}), size: size.trim() || null, finish: finish.trim() || null }) };
     const fingerprint = JSON.stringify([floorId, body, photo?.uri]);
     if (intent.current?.fingerprint !== fingerprint) intent.current = { fingerprint, key: randomUUID() };
     const product = { ...body, request_id: intent.current.key };
@@ -101,15 +116,26 @@ export function CreateCatalogProduct({ visible, floorId, brands, categories, onC
     <View style={{ padding: spacing.lg, gap: spacing.md }}>
       <TextField label="Product name" value={name} onChangeText={setName} testID="custom-catalog-name" />
       <TextField label="SKU (optional)" value={sku} onChangeText={setSku} />
-      {floorId === TILES_FLOOR_ID ? <TilePricingUnitField value={priceUnit} onChange={setPriceUnit} disabled={busy} testID="custom-catalog-pricing-unit" /> : null}
-      <TextField label="Selling price" value={price} onChangeText={setPrice} keyboardType="decimal-pad" testID="custom-catalog-price" />
+      {floorId === TILES_FLOOR_ID ? <View style={{ flexDirection: "row", gap: spacing.sm }}>
+        <Chip label="Tiles" active={!chemical} onPress={() => { setChemical(false); setCategory(""); }} />
+        <Chip label="Tiles Chemicals" active={chemical} onPress={() => { setChemical(true); setCategory(""); }} />
+      </View> : null}
+      {floorId === TILES_FLOOR_ID && !chemical ? <TilePricingUnitField value={priceUnit} onChange={setPriceUnit} disabled={busy} testID="custom-catalog-pricing-unit" /> : null}
+      <TextField label={chemical ? "Base rate per package (₹)" : "Selling price"} value={price} onChangeText={setPrice} keyboardType="decimal-pad" testID="custom-catalog-price" />
       <TextField label="MRP (optional)" value={mrp} onChangeText={setMrp} keyboardType="decimal-pad" />
-      <TextField label="Size (optional)" value={size} onChangeText={setSize} />
-      <TextField label="Finish (optional)" value={finish} onChangeText={setFinish} />
+      {chemical ? <>
+        <TextField label="Description" value={description} onChangeText={setDescription} multiline />
+        <ChemicalFields value={packageDraft} onChange={setPackageDraft} />
+      </> : <>
+        <TextField label="Size (optional)" value={size} onChangeText={setSize} />
+        <TextField label="Finish (optional)" value={finish} onChangeText={setFinish} />
+      </>}
       <Text style={type.label}>Brand</Text>
-      <ScrollView horizontal contentContainerStyle={{ gap: spacing.sm }}><Chip label="Custom" active={!brand} onPress={() => selectBrand("")} />{brands.map(item => <Chip key={item.id} label={item.name} active={brand === item.id} onPress={() => selectBrand(item.id)} />)}</ScrollView>
-      <Text style={type.label}>Category</Text>
-      <ScrollView horizontal contentContainerStyle={{ gap: spacing.sm }}><Chip label="Custom" active={!category} onPress={() => setCategory("")} />{categories.filter(item => !item.brand_id || item.brand_id === brand).map(item => <Chip key={item.id} label={item.name} active={category === item.id} onPress={() => setCategory(item.id)} />)}</ScrollView>
+      <ScrollView horizontal contentContainerStyle={{ gap: spacing.sm }}>{!chemical ? <Chip label="Custom" active={!brand} onPress={() => selectBrand("")} /> : null}{brands.map(item => <Chip key={item.id} label={item.name} active={brand === item.id} onPress={() => selectBrand(item.id)} />)}</ScrollView>
+      {!chemical ? <>
+        <Text style={type.label}>Category</Text>
+        <ScrollView horizontal contentContainerStyle={{ gap: spacing.sm }}><Chip label="Custom" active={!category} onPress={() => setCategory("")} />{categories.filter(item => item.name.toUpperCase() !== CHEMICAL_CATEGORY && (!item.brand_id || item.brand_id === brand)).map(item => <Chip key={item.id} label={item.name} active={category === item.id} onPress={() => setCategory(item.id)} />)}</ScrollView>
+      </> : null}
       {photo ? <ProductImage source={photo.uri} style={{ width: "100%", height: 140 }} contentFit="contain" fallbackLabel={name} /> : null}
       <Button label={photo ? "Change product photo" : "Add product photo"} variant="secondary" disabled={busy} onPress={() => { void pickPhoto(); }} />
       {photo ? <Button label="Remove photo" variant="secondary" disabled={busy} onPress={() => setPhoto(null)} /> : null}

@@ -139,7 +139,10 @@ type TileRow = {
   totalBox: string;
   pcsBox: string;
   quantityUnit: TileQuantityUnit;
-  priceBasis?: "box" | "sqft" | "piece";
+  priceBasis?: "box" | "sqft" | "piece" | "bag";
+  packageWeightKg?: number | null;
+  packagingUnit?: string | null;
+  minimumBags?: number | null;
   total: string;
   totalEdited: boolean;
   savedUnitRate?: number;
@@ -289,6 +292,7 @@ function quantityUnitLabel(unit: TileQuantityUnit): string {
 function restoredQuantityUnit(value: unknown): TileQuantityUnit {
   const unit = String(value || "").trim().toLowerCase();
   if (["piece", "pieces", "pc", "pcs"].includes(unit)) return "Pieces";
+  if (["bag", "bags"].includes(unit)) return "Bag";
   return unit === "sq. ft." ? "Sq. Ft." : "Box";
 }
 
@@ -508,11 +512,15 @@ function useTilesDoc(docType: TilesDocType, initialProductId?: string | null, in
           imageCandidates: it.image_candidates,
           mrp: it.mrp ?? null,
           catalogRate: it.catalog_price ?? (restoredQuantityUnit(it.quantity_unit) === "Pieces" ? it.rate_box ?? it.unit_price : null),
+          packageWeightKg: it.package_weight_kg ?? null,
+          packagingUnit: it.packaging_unit ?? null,
+          minimumBags: it.minimum_purchase_quantity ?? null,
           area: it.room || "",
           size: it.size || "",
           rateSqft: it.rate_sqft != null ? String(it.rate_sqft) : "",
           boxSqft: it.box_sqft != null ? String(it.box_sqft) : "",
           offerRate: it.offer_rate != null ? String(it.offer_rate) : (
+            restoredQuantityUnit(it.quantity_unit) === "Bag" && it.unit_price != null ? String(it.unit_price) :
             it.rate_sqft != null && (docType === "tiles_selection" || (it.price_basis !== "piece" && it.price_basis !== "box" && restoredQuantityUnit(it.quantity_unit) !== "Pieces"))
               ? String(it.rate_sqft) : ""
           ),
@@ -677,6 +685,15 @@ function useTilesDoc(docType: TilesDocType, initialProductId?: string | null, in
       return false;
     }
     const specs = product.specs || {};
+    const chemical = specs.product_type === "tiles_chemicals";
+    if (chemical && docType === "tiles_selection") {
+      toast.error("Add Tiles Chemicals directly to a Tiles quotation.");
+      return false;
+    }
+    if (chemical && (specs.price_unit !== "bag" || product.price == null)) {
+      toast.error(`Verify the per-bag supplier rate for ${product.name} in the catalogue before quoting.`);
+      return false;
+    }
     const specText = (...keys: string[]): string => {
       for (const k of keys) {
         const v = (specs as any)[k];
@@ -691,7 +708,7 @@ function useTilesDoc(docType: TilesDocType, initialProductId?: string | null, in
       .map(Number)
       .find(value => Number.isFinite(value) && value > 0);
     const quantityUnit = tileQuantityUnit(sourceUnit, coverage);
-    const priceBasis = sourceLabel === "per piece" ? "piece" : sourceLabel === "per box" ? "box" : "sqft";
+    const priceBasis = quantityUnit === "Bag" ? "bag" : sourceLabel === "per piece" ? "piece" : sourceLabel === "per box" ? "box" : "sqft";
     // Reusing a prior quote can carry over a rate with the same basis. Box
     // coverage and packaging come from the selected catalog variant.
     const prior = history?.price_basis === priceBasis ? history : undefined;
@@ -711,17 +728,20 @@ function useTilesDoc(docType: TilesDocType, initialProductId?: string | null, in
         imageCandidates,
         mrp: product.mrp ?? null,
         catalogRate: product.price ?? product.mrp ?? null,
-        size: product.size || product.dimensions || prior?.size || row.size,
+        size: chemical ? "" : product.size || product.dimensions || prior?.size || (row.quantityUnit === "Bag" ? "" : row.size),
+        packageWeightKg: chemical ? specs.package_weight_kg ?? null : null,
+        packagingUnit: chemical ? specs.packaging_unit || "Bag" : null,
+        minimumBags: chemical ? specs.minimum_purchase_quantity ?? null : null,
         rateSqft,
         boxSqft,
         inferredCoverage: undefined,
         savedUnitRate: undefined,
         savedLineTotal: undefined,
         savedDiscountPct: undefined,
-        rateBox: priceBasis === "sqft" ? derivedRateBox : String(sourceRate),
-        offerRate: priceBasis === "sqft" ? rateSqft : String(sourceRate),
+        rateBox: chemical ? "" : priceBasis === "sqft" ? derivedRateBox : String(sourceRate),
+        offerRate: chemical ? String(specs.offer_rate ?? sourceRate) : priceBasis === "sqft" ? rateSqft : String(sourceRate),
         offerRateIsFallback: true,
-        pcsBox: docType === "tiles_quotation"
+        pcsBox: chemical ? "" : docType === "tiles_quotation"
           ? specText("pcs_per_box", "pcs_box", "box_pieces")
           : quantityUnit === "Pieces" ? "" : specText("pcs_per_box", "pcs_box", "pcs"),
         // Quantities from a previous variant cannot be reused across units.
@@ -729,8 +749,8 @@ function useTilesDoc(docType: TilesDocType, initialProductId?: string | null, in
         quantityUnit,
         priceBasis,
         totalEdited: false,
-        availableSizes: validTileSizes(product.available_sizes),
-        finish: product.finish || "",
+        availableSizes: chemical ? [] : validTileSizes(product.available_sizes),
+        finish: chemical ? "" : product.finish || "",
         finishVariants: undefined,
       };
       return next;
@@ -739,7 +759,7 @@ function useTilesDoc(docType: TilesDocType, initialProductId?: string | null, in
     markDirty(true);
     // The full product response may already include the metadata; querying
     // this canonical endpoint also covers catalog pages that omit it.
-    void loadRowSizes(key, product.id);
+    if (!chemical) void loadRowSizes(key, product.id);
     return true;
   }, [markDirty, customerId, loadRowSizes, docType]);
 
@@ -806,7 +826,9 @@ function useTilesDoc(docType: TilesDocType, initialProductId?: string | null, in
         const unitPrice = rateBox;
         const priceBasis = row.priceBasis || (row.quantityUnit === "Pieces" ? "piece" : "sqft");
         let offerRate = row.offerRate.trim() ? num(row.offerRate) : null;
-        if (row.quantityUnit === "Sq. Ft." && row.totalEdited && manualTotal > 0) {
+        if (row.quantityUnit === "Bag") {
+          offerRate = unitPrice;
+        } else if (row.quantityUnit === "Sq. Ft." && row.totalEdited && manualTotal > 0) {
           offerRate = unitPrice;
         } else if (offerRate == null && (docType === "tiles_selection" || priceBasis === "sqft")) {
           offerRate = row.rateSqft.trim() ? num(row.rateSqft) : docType === "tiles_selection" ? unitPrice : null;
@@ -815,7 +837,7 @@ function useTilesDoc(docType: TilesDocType, initialProductId?: string | null, in
           product_id: row.productId, sku: row.sku, name: row.name.trim(),
           image: row.image, category_id: row.categoryId,
           room: row.area.trim() || null,
-          qty, unit_price: unitPrice, rate_box: row.quantityUnit === "Sq. Ft." ? null : rateBox,
+          qty, unit_price: unitPrice, rate_box: row.quantityUnit === "Sq. Ft." || row.quantityUnit === "Bag" ? null : rateBox,
           mrp: row.mrp,
           size: row.size.trim() || null,
           rate_sqft: row.rateSqft.trim() ? num(row.rateSqft) : null,
@@ -824,6 +846,10 @@ function useTilesDoc(docType: TilesDocType, initialProductId?: string | null, in
           pcs_per_box: row.pcsBox.trim() || null,
           quantity_unit: row.quantityUnit,
           price_basis: priceBasis,
+          ...(row.quantityUnit === "Bag" ? {
+            product_type: "tiles_chemicals", package_weight_kg: row.packageWeightKg ?? null,
+            packaging_unit: row.packagingUnit ?? null, minimum_purchase_quantity: row.minimumBags ?? null,
+          } : {}),
           finish: row.finish?.trim() || null,
           ...(docType === "tiles_quotation" ? { discount_pct: row.savedDiscountPct ?? null } : {}),
           sort_order: index,
@@ -891,6 +917,14 @@ function useTilesDoc(docType: TilesDocType, initialProductId?: string | null, in
         // Do not silently convert a cleared/zero quantity into one box. This
         // preserves the user's input and makes Box/Piece quantities explicit.
         if (!silent) toast.show("Enter a quantity greater than zero for every product.");
+        return null;
+      }
+      const invalidChemical = rows.find((row) => row.productId && row.quantityUnit === "Bag" && (
+        !Number.isInteger(Number(row.totalBox)) || (row.offerRate.trim() &&
+        (!Number.isFinite(Number(row.offerRate.replace(/,/g, ""))) || Number(row.offerRate.replace(/,/g, "")) < 0))
+      ));
+      if (invalidChemical) {
+        if (!silent) toast.show("Enter a whole number of bags and a valid offer rate.");
         return null;
       }
       if (customerIdRef.current && customerIdRef.current !== customerId) return null;
@@ -1907,15 +1941,71 @@ function TermsAndSignatureBlock({ hasTransportTerms = false }: { hasTransportTer
   );
 }
 
-function PriceSummary({ totals }: { totals: { boxes: number; subtotal: number; grandTotal: number } }) {
+function isBagPackaging(row: TileRow) {
+  return !row.packagingUnit || /^bags?$/i.test(row.packagingUnit);
+}
+
+function quoteTypeSummary(rows: TileRow[]) {
+  let tilesSubtotal = 0;
+  let chemicalsSubtotal = 0;
+  let boxes = 0;
+  let bags = 0;
+  let packages = 0;
+  let hasBagPackaging = false;
+  let weight = 0;
+  let hasTiles = false;
+  let hasChemicals = false;
+  for (const row of rows) {
+    if (!row.productId) continue;
+    const qty = num(row.totalBox);
+    const gross = row.totalEdited ? resolvedLineTotal(row) : qty * tileUnitRate(row);
+    if (row.quantityUnit === "Bag") {
+      hasChemicals = true;
+      if (isBagPackaging(row)) {
+        hasBagPackaging = true;
+        bags += qty;
+      } else {
+        packages += qty;
+      }
+      weight += qty * (row.packageWeightKg || 0);
+      chemicalsSubtotal += gross;
+    } else {
+      hasTiles = true;
+      if (row.quantityUnit === "Box") boxes += qty;
+      tilesSubtotal += gross;
+    }
+  }
+  return { tilesSubtotal, chemicalsSubtotal, boxes, bags, packages, hasBagPackaging, weight, hasTiles, hasChemicals };
+}
+
+function ChemicalMinimumNotice({ row }: { row: TileRow }) {
+  if (!row.minimumBags || num(row.totalBox) >= row.minimumBags) return null;
+  return <Text style={[type.caption, { color: colors.error }]} accessibilityLiveRegion="polite">
+    Supplier minimum: {row.minimumBags} {isBagPackaging(row) ? "bags" : "packages"}
+  </Text>;
+}
+
+function PriceSummary({ totals }: { totals: ReturnType<typeof quoteTypeSummary> & { subtotal: number; grandTotal: number } }) {
   return (
     <View style={{ marginTop: 14 }}>
       <Text style={sectionStyles.title}>PRICE SUMMARY</Text>
       <View style={priceStyles.table}>
-        <View style={priceStyles.row}>
-          <Text style={priceStyles.label}>TOTAL QUANTITY</Text>
+        {!totals.hasChemicals || totals.hasTiles ? <View style={priceStyles.row}>
+          <Text style={priceStyles.label}>{totals.hasChemicals ? "TOTAL BOXES" : "TOTAL QUANTITY"}</Text>
           <Text style={priceStyles.value}>{totals.boxes ? `${Math.round(totals.boxes * 100) / 100}` : ""}</Text>
-        </View>
+        </View> : null}
+        {totals.hasBagPackaging ? <View style={priceStyles.row}>
+          <Text style={priceStyles.label}>TOTAL BAGS</Text>
+          <Text style={priceStyles.value}>{totals.bags}</Text>
+        </View> : null}
+        {totals.packages ? <View style={priceStyles.row}>
+          <Text style={priceStyles.label}>OTHER PACKAGES</Text>
+          <Text style={priceStyles.value}>{totals.packages}</Text>
+        </View> : null}
+        {totals.weight ? <View style={priceStyles.row}>
+          <Text style={priceStyles.label}>CHEMICAL WEIGHT</Text>
+          <Text style={priceStyles.value}>{Math.round(totals.weight * 100) / 100} kg</Text>
+        </View> : null}
         <View style={priceStyles.row}>
           <Text style={priceStyles.label}>SUBTOTAL (Rs.)</Text>
           <Text style={priceStyles.value}>{money(totals.subtotal)}</Text>
@@ -2166,10 +2256,9 @@ function QuotationPaper(doc: ReturnType<typeof useTilesDoc>) {
   const flex = (index: number): ViewStyle => ({
     width: `${(QUO_COLS[index] / QUO_COL_TOTAL) * 100}%` as `${number}%`, flexGrow: 0, flexShrink: 0,
   });
-  const totals = {
-    boxes: doc.rows.reduce((sum, row) => sum + (row.productId && row.quantityUnit === "Box" ? num(row.totalBox) : 0), 0),
-    ...doc.previewTotals,
-  };
+  const totals = { ...quoteTypeSummary(doc.rows), ...doc.previewTotals };
+  const tiles = doc.rows.map((row, index) => ({ row, index })).filter(({ row }) => row.quantityUnit !== "Bag");
+  const chemicalRows = doc.rows.map((row, index) => ({ row, index })).filter(({ row }) => row.quantityUnit === "Bag");
   const itemCount = doc.rows.filter((r) => r.productId).length;
 
   const headLabels = [
@@ -2193,7 +2282,8 @@ function QuotationPaper(doc: ReturnType<typeof useTilesDoc>) {
       <View style={paperStyles.paper}>
       <SectionHeader title="PRODUCT DETAILS" subtitle={itemCount ? `Items 1–${itemCount}` : "No items yet"} />
       <View style={paperStyles.ruleThick} />
-      <View style={quoStyles.table}>
+      {totals.hasTiles && totals.hasChemicals ? <Text style={[sectionStyles.title, { marginTop: spacing.md }]}>TILES</Text> : null}
+      {(!totals.hasChemicals || totals.hasTiles) ? <View style={quoStyles.table}>
         <View style={[quoStyles.tr, { backgroundColor: HEAD_GREY, minHeight: 34 }]}>
           {headLabels.map((h, i) => (
             <View key={h} style={[quoStyles.td, flex(i), i === headLabels.length - 1 && { borderRightWidth: 0 }]}>
@@ -2201,7 +2291,7 @@ function QuotationPaper(doc: ReturnType<typeof useTilesDoc>) {
             </View>
           ))}
         </View>
-        {doc.rows.map((row, index) => (
+        {tiles.filter(({ row }) => !totals.hasChemicals || row.productId).map(({ row, index }) => (
           <View key={row.key} style={[
             quoStyles.tr,
             { minHeight: 96 },
@@ -2262,10 +2352,27 @@ function QuotationPaper(doc: ReturnType<typeof useTilesDoc>) {
             />
           </View>
         ))}
+      </View> : null}
+      {totals.hasChemicals ? (
+        <>
+          <Text style={[sectionStyles.title, { marginTop: spacing.md }]}>TILES CHEMICALS</Text>
+          <ChemicalQuotationRows rows={chemicalRows} doc={doc} openPicker={setPickerRow} />
+          {tiles.filter(({ row }) => !row.productId).map(({ row, index }) => (
+            <View key={row.key} style={{ paddingVertical: spacing.md }}>
+              <ProductCell row={row} onOpenPicker={() => setPickerRow(row.key)} onChangeName={() => {}} testID={`tiles-product-${index}`} />
+            </View>
+          ))}
+        </>
+      ) : null}
+      <View style={[quoStyles.table, !totals.hasChemicals && { marginTop: 0, borderTopWidth: 0 }]}>
         <View style={[quoStyles.tr, { padding: spacing.md }]} testID="tiles-transportation-row">
           <TransportationFields doc={doc} />
         </View>
         {[
+          ...(totals.hasTiles && totals.hasChemicals ? [
+            { label: "TILES SUBTOTAL", value: totals.tilesSubtotal },
+            { label: "CHEMICALS SUBTOTAL", value: totals.chemicalsSubtotal },
+          ] : []),
           { label: "SUBTOTAL", value: totals.subtotal },
           ...(totals.discount ? [{ label: "DISCOUNT", value: -totals.discount }] : []),
           { label: "TOTAL QUOTE", value: totals.grandTotal },
@@ -2283,7 +2390,60 @@ function QuotationPaper(doc: ReturnType<typeof useTilesDoc>) {
         onClose={() => setPickerRow(null)}
         onPick={(product, history) => pickerRow !== null && doc.applyProduct(pickerRow, product, history)}
         customerId={doc.customerId}
+        allowChemicals
       />
+    </View>
+  );
+}
+
+const CHEMICAL_COLUMNS = [
+  ["SR. NO.", "5%"], ["PRODUCT IMAGE", "16%"], ["PRODUCT NAME", "29%"], ["KG", "7%"],
+  ["RATE", "10%"], ["OFFER RATE", "11%"], ["BAGS", "9%"], ["TOTAL (₹)", "13%"],
+] as const;
+
+function ChemicalQuotationRows({ rows, doc, openPicker }: {
+  rows: { row: TileRow; index: number }[];
+  doc: ReturnType<typeof useTilesDoc>;
+  openPicker: (key: string) => void;
+}) {
+  const hasOtherPackaging = rows.some(({ row }) => !isBagPackaging(row));
+  return (
+    <View style={quoStyles.table}>
+      <View style={[quoStyles.tr, { backgroundColor: HEAD_GREY, minHeight: 34 }]}>
+        {CHEMICAL_COLUMNS.map(([label, width], column) => (
+          <View key={label} style={[quoStyles.td, { width }, column === 7 && { borderRightWidth: 0 }]}>
+            <Text style={quoStyles.th}>{label === "BAGS" && hasOtherPackaging ? "QUANTITY" : label}</Text>
+          </View>
+        ))}
+      </View>
+      {rows.map(({ row, index }, position) => {
+        const cells = [
+          <Text style={quoStyles.cellText}>{index + 1}</Text>,
+          <TileImageCell uri={rowPhotoSources(row)} sku={row.sku} />,
+          <View style={{ alignSelf: "stretch", flex: 1 }}>
+            <ProductCell row={row} bold onOpenPicker={() => openPicker(row.key)}
+              onChangeName={(name) => doc.updateRow(row.key, { name })} testID={`tiles-product-${index}`} />
+            <ChemicalMinimumNotice row={row} />
+          </View>,
+          <Text style={quoStyles.cellText}>{row.packageWeightKg ?? "—"}</Text>,
+          <Text style={quoStyles.cellText}>{row.catalogRate == null ? "—" : money(row.catalogRate)}</Text>,
+          <CellInput keyboardType="decimal-pad" value={row.offerRate} onChangeText={(offerRate) => doc.updateRow(row.key, { offerRate })} bold testID={`tiles-offer-rate-${index}`} />,
+          <View style={{ alignSelf: "stretch" }}>
+            <CellInput keyboardType="decimal-pad" value={row.totalBox} onChangeText={(totalBox) => doc.updateRow(row.key, { totalBox })} bold testID={`tiles-total-box-${index}`} />
+            {hasOtherPackaging ? <Text style={type.caption}>{row.packagingUnit || "Bag"}</Text> : null}
+          </View>,
+          <Text style={quoStyles.rateBox} testID={`tiles-total-${index}`}>{money(resolvedLineTotal(row))}</Text>,
+        ];
+        return (
+          <View key={row.key} style={[quoStyles.tr, { minHeight: 96 }, position % 2 === 1 && { backgroundColor: ZEBRA }, position === rows.length - 1 && quoStyles.lastRow]}>
+            {cells.map((cell, column) => <View key={CHEMICAL_COLUMNS[column][0]} style={[
+              quoStyles.td, { width: CHEMICAL_COLUMNS[column][1] }, column === 7 && { borderRightWidth: 0 },
+            ]}>{cell}</View>)}
+            <RowSideControls isLast={index === doc.rows.length - 1} canAdd={doc.rows.length < MAX_ROWS}
+              onAdd={doc.addRow} onRemove={() => doc.removeRow(row.key)} showRemove={doc.rows.length > 1} />
+          </View>
+        );
+      })}
     </View>
   );
 }
@@ -2372,7 +2532,7 @@ function TransportationFields({ doc, compact = false }: { doc: ReturnType<typeof
 // paper views call — one document model, one autosave path, one set of
 // backend calls.
 // ---------------------------------------------------------------------------
-type MobileFieldKey = "area" | "size" | "finish" | "rateSqft" | "pieceRate" | "offerRate" | "rateBox" | "totalBox" | "quantityUnit" | "total";
+type MobileFieldKey = "area" | "size" | "finish" | "rateSqft" | "pieceRate" | "offerRate" | "rateBox" | "totalBox" | "quantityUnit" | "total" | "weight" | "baseRate";
 type MobileFieldDef = { key: MobileFieldKey; label: string; numeric?: boolean; suffix?: string };
 
 // Mirrors SEL_COLS / QUO_COLS above — Selection intentionally carries only
@@ -2435,7 +2595,13 @@ function MobileRowCard({
 }: {
   doc: ReturnType<typeof useTilesDoc>; row: TileRow; index: number; docType: TilesDocType; onOpenPicker: () => void; fieldColumns: number; isPhone: boolean;
 }) {
-  const fields = MOBILE_FIELDS[docType];
+  const chemical = row.quantityUnit === "Bag";
+  const fields: MobileFieldDef[] = chemical
+    ? [{ key: "weight", label: "KG" }, { key: "baseRate", label: "Rate" },
+      { key: "offerRate", label: "Offer Rate", numeric: true },
+      { key: "totalBox", label: isBagPackaging(row) ? "Bags" : "Quantity", numeric: true },
+      { key: "total", label: "Total (₹)" }]
+    : MOBILE_FIELDS[docType];
   const compact = fieldColumns > 1;
   return (
     <View style={mobileStyles.rowCard} testID={`mobile-row-${index}`}>
@@ -2496,6 +2662,14 @@ function MobileRowCard({
               </View>
             ) : f.key === "finish" ? (
               <View style={{ gap: spacing.sm }}><TileFinishField row={row} onSelect={(id) => doc.selectRowFinish(row.key, id)} testID={`mobile-tiles-finish-${index}`} mobile /></View>
+            ) : chemical && (f.key === "weight" || f.key === "baseRate" || f.key === "total") ? (
+              <>
+                <Text style={type.label}>{f.label}</Text>
+                <Text style={type.body} testID={`mobile-${f.key}-${index}`}>{f.key === "weight"
+                  ? row.packageWeightKg ?? "—" : f.key === "baseRate"
+                    ? row.catalogRate == null ? "—" : money(row.catalogRate)
+                    : money(resolvedLineTotal(row))}</Text>
+              </>
             ) : f.key === "pieceRate" ? (
               <><Text style={type.label}>Rate / Piece</Text><Text style={type.body} testID={`mobile-piece-rate-${index}`}>{money(row.catalogRate || 0)}</Text></>
             ) : f.key === "rateBox" ? (
@@ -2512,17 +2686,21 @@ function MobileRowCard({
               </>
             ) : (
               <TextField
-                label={f.key === "totalBox" ? "Quantity" : f.label}
+                label={f.label}
                 value={f.key === "total" ? lineTotalInputValue(row) : f.key === "rateSqft" && (row.quantityUnit === "Pieces" || row.priceBasis === "box") ? row.rateBox : (row as any)[f.key]}
                 onChangeText={(t: string) => doc.updateRow(row.key, f.key === "rateSqft" && (row.quantityUnit === "Pieces" || row.priceBasis === "box") ? { rateBox: t, offerRate: t } : { [f.key]: t } as Partial<TileRow>)}
                 keyboardType={f.numeric ? "decimal-pad" : "default"}
                 testID={`mobile-${f.key}-${index}`}
-                helper={f.key === "rateSqft" && (row.quantityUnit === "Pieces" || row.priceBasis === "box") ? `per ${row.quantityUnit === "Pieces" ? "piece" : "box"}` : f.suffix}
+                helper={chemical && f.key === "totalBox" && !isBagPackaging(row)
+                  ? row.packagingUnit || undefined
+                  : f.key === "rateSqft" && (row.quantityUnit === "Pieces" || row.priceBasis === "box")
+                    ? `per ${row.quantityUnit === "Pieces" ? "piece" : "box"}` : f.suffix}
               />
             )}
           </View>
         ))}
       </View>
+      {chemical ? <ChemicalMinimumNotice row={row} /> : null}
     </View>
   );
 }
@@ -2548,13 +2726,11 @@ function MobileTilesEditor({
   // mounted on phone. Kept deliberately tiny (a for-loop over `doc.rows`) so
   // a future refactor that hoists this into useTilesDoc() has almost nothing
   // to move.
-  const totals = useMemo(() => {
-    const boxes = doc.rows.reduce((sum, row) => sum + (row.productId && row.quantityUnit === "Box" ? num(row.totalBox) : 0), 0);
-    return {
-      boxes,
-      ...doc.previewTotals,
-    };
-  }, [doc.rows, doc.previewTotals]);
+  const totals = useMemo(() => ({ ...quoteTypeSummary(doc.rows), ...doc.previewTotals }), [doc.rows, doc.previewTotals]);
+  const indexedRows = doc.rows.map((row, index) => ({ row, index }));
+  const renderRow = ({ row, index }: { row: TileRow; index: number }) => (
+    <MobileRowCard key={row.key} doc={doc} row={row} index={index} docType={docType} fieldColumns={fieldColumns} isPhone={isPhone} onOpenPicker={() => setPickerRow(row.key)} />
+  );
 
   // Keep the workflow CTA in the sticky mobile action bar even when a saved
   // quotation has reached the order step. This prevents the action from
@@ -2629,9 +2805,13 @@ function MobileTilesEditor({
 
             <View style={{ gap: spacing.sm }}>
               <Text style={mobileStyles.sectionTitle}>PRODUCTS{itemCount ? ` (${itemCount})` : ""}</Text>
-              {doc.rows.map((row, index) => (
-                <MobileRowCard key={row.key} doc={doc} row={row} index={index} docType={docType} fieldColumns={fieldColumns} isPhone={isPhone} onOpenPicker={() => setPickerRow(row.key)} />
-              ))}
+              {totals.hasTiles && totals.hasChemicals ? <Text style={type.label}>Tiles</Text> : null}
+              {indexedRows.filter(({ row }) => row.quantityUnit !== "Bag" && (!totals.hasChemicals || row.productId)).map(renderRow)}
+              {totals.hasChemicals ? <Text style={type.label}>Tiles Chemicals</Text> : null}
+              {indexedRows.filter(({ row }) => row.quantityUnit === "Bag").map(renderRow)}
+              {totals.hasChemicals ? indexedRows.filter(({ row }) => !row.productId).map(({ row, index }) => (
+                <Button key={row.key} label="Select product" icon="search" variant="secondary" onPress={() => setPickerRow(row.key)} testID={`mobile-select-product-${index}`} />
+              )) : null}
               <Button
                 label="Add product" icon="plus" variant="secondary" fullWidth
                 onPress={doc.addRow} disabled={doc.rows.length >= MAX_ROWS}
@@ -2642,7 +2822,14 @@ function MobileTilesEditor({
             {!isSelection ? (
               <Card padding={spacing.md} style={{ gap: 2 }}>
                 <TransportationFields doc={doc} compact />
-                <SummaryLine label="Total boxes" value={totals.boxes ? String(Math.round(totals.boxes * 100) / 100) : "—"} />
+                {!totals.hasChemicals || totals.hasTiles ? <SummaryLine label="Total boxes" value={totals.boxes ? String(Math.round(totals.boxes * 100) / 100) : "—"} /> : null}
+                {totals.hasBagPackaging ? <SummaryLine label="Total bags" value={String(totals.bags)} /> : null}
+                {totals.packages ? <SummaryLine label="Other packages" value={String(totals.packages)} /> : null}
+                {totals.weight ? <SummaryLine label="Total weight" value={`${Math.round(totals.weight * 100) / 100} kg`} /> : null}
+                {totals.hasTiles && totals.hasChemicals ? <>
+                  <SummaryLine label="Tiles subtotal" value={money(totals.tilesSubtotal)} />
+                  <SummaryLine label="Chemicals subtotal" value={money(totals.chemicalsSubtotal)} />
+                </> : null}
                 <SummaryLine label="Subtotal" value={money(totals.subtotal)} />
                 {totals.discount ? <SummaryLine label="Discount" value={`−${money(totals.discount)}`} /> : null}
                 <SummaryLine label="Total quote" value={money(totals.grandTotal)} bold />
@@ -2691,6 +2878,7 @@ function MobileTilesEditor({
         onClose={() => setPickerRow(null)}
         onPick={(product, history) => pickerRow !== null && doc.applyProduct(pickerRow, product, history)}
         customerId={doc.customerId}
+        allowChemicals={!isSelection}
       />
     </SafeAreaView>
   );

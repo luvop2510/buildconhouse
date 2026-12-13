@@ -12,11 +12,13 @@ from __future__ import annotations
 import json
 from datetime import datetime, timezone
 from io import BytesIO
+from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import StreamingResponse
+from pydantic import BaseModel, Field
 
-from auth import floor_query, get_current_user, require_min_role
+from auth import floor_for_write, floor_query, get_current_user, require_min_role
 from db import db
 from models import CompanySettings, PDFSettings, UserPublic, now_iso
 
@@ -91,3 +93,32 @@ async def catalog_backup(user: UserPublic = Depends(require_min_role("admin"))):
         buf, media_type="application/json",
         headers={"Content-Disposition": f'attachment; filename="forge-catalog-backup-{stamp}.json"'},
     )
+
+
+
+class FloorResetConfirmation(BaseModel):
+    backup_id: UUID
+    confirmation: str = Field(max_length=80)
+
+
+@router.post("/floor-reset/{floor_id}/backup")
+async def prepare_floor_data_reset(floor_id: str, user: UserPublic = Depends(get_current_user)):
+    from media_storage.factory import get_media_storage, private_bucket
+    from services.floor_data_reset import prepare, require_owner
+
+    await require_owner(db, user, floor_id)
+    return await prepare(db, get_media_storage(), private_bucket(), user, floor_for_write(user))
+
+
+@router.post("/floor-reset/{floor_id}")
+async def reset_floor_data(floor_id: str, body: FloorResetConfirmation,
+                           user: UserPublic = Depends(get_current_user)):
+    from media_storage.factory import get_media_storage
+    from services.analytics import cache
+    from services.floor_data_reset import execute, require_owner
+
+    await require_owner(db, user, floor_id)
+    result = await execute(db, get_media_storage(), user, floor_for_write(user), str(body.backup_id), body.confirmation)
+    for collection in ("customers", "quotations", "walkins", "followups", "kitchen_projects", "furniture_quotations"):
+        await cache.bump(collection)
+    return result

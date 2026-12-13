@@ -9,6 +9,7 @@
 // takes the full content width, the quantity inputs share one column so they
 // align down the screen, and the batch total plus "Release Selected" live in
 // a sticky bar that is always reachable without scrolling back.
+import { formatTileQuantities, tileOperationalUnit, tileQuantities } from "@/src/utils/tileOrderQuantities";
 import { useLocalSearchParams, useRouter } from "expo-router";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { randomUUID } from "expo-crypto";
@@ -38,7 +39,7 @@ import { ExcelExportButton } from "@/src/components/ExcelExportButton";
 type ReleaseItem = PurchaseOrderDetail["items"][number];
 
 function qtyUnit(item: ReleaseItem): string {
-  return item.quantity_unit === "Pieces" ? "pieces" : "boxes";
+  return tileOperationalUnit(item.quantity_unit);
 }
 
 const webCursor = Platform.OS === "web" ? ({ cursor: "pointer" } as any) : null;
@@ -306,15 +307,13 @@ export default function BrandOrderDetailScreen() {
     const qty = Number(releaseQty[item.id] || 0);
     return selected[item.id] && qty > 0 && qty <= item.boxes_pending ? [{ po_item_id: item.id, qty }] : [];
   });
-  const selectedBoxes = selectedItems.reduce((total, item) => total + item.qty, 0);
-  const totals = order.items.reduce(
-    (acc, item) => ({
-      ordered: acc.ordered + item.qty,
-      released: acc.released + item.boxes_ready,
-      remaining: acc.remaining + item.boxes_pending,
-    }),
-    { ordered: 0, released: 0, remaining: 0 },
-  );
+  const selectedById = new Map(selectedItems.map(item => [item.po_item_id, item.qty]));
+  const totals = {
+    selected: formatTileQuantities(tileQuantities(order.items.filter(item => selectedById.has(item.id)), item => selectedById.get(item.id) || 0)),
+    ordered: formatTileQuantities(tileQuantities(order.items, item => item.qty)),
+    released: formatTileQuantities(tileQuantities(order.items, item => item.boxes_ready)),
+    remaining: formatTileQuantities(tileQuantities(order.items, item => item.boxes_pending)),
+  };
 
   const selectAllPending = () => {
     const nextSelected: Record<string, boolean> = {};
@@ -364,7 +363,7 @@ export default function BrandOrderDetailScreen() {
         <ActionBar testID="tile-release-action-bar">
           <Text style={styles.footerMeta}>
             {anyPending
-              ? `${selectedItems.length} line${selectedItems.length === 1 ? "" : "s"} selected · ${selectedBoxes} units to release`
+              ? `${selectedItems.length} line${selectedItems.length === 1 ? "" : "s"} selected · ${totals.selected} to release`
               : "All material has been released for this brand order."}
           </Text>
           {anyPending ? (
@@ -405,13 +404,13 @@ export default function BrandOrderDetailScreen() {
       {loading ? <OperationStatus label="Updating release quantities…" /> : null}
       {loadError ? <Alert tone="error" title={loadError} /> : null}
       <Section>
-        <Disclosure title="Release summary" summary={`${order.items.length} products · ${totals.remaining} units remaining`}>
+        <Disclosure title="Release summary" summary={`${order.items.length} products · ${totals.remaining} remaining`}>
         <WorkflowRail active={anyPending ? "release" : "released"} testID="tile-brand-workflow-rail" />
         <StatRow testID="tile-release-totals">
           <Stat label="Product lines" value={order.items.length} />
           <Stat label="Units ordered" value={totals.ordered} />
           <Stat label="Units released" value={totals.released} tone="brand" />
-          <Stat label="Units remaining" value={totals.remaining} tone={totals.remaining > 0 ? "warn" : "default"} />
+          <Stat label="Units remaining" value={totals.remaining} tone={anyPending ? "warn" : "default"} />
         </StatRow>
         </Disclosure>
       </Section>

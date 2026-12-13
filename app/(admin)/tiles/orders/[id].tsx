@@ -10,6 +10,7 @@
 // This is the screen an operator sits on all day, so it leads with the order
 // summary, then the workflow position, then one section per brand whose every
 // product line is immediately actionable.
+import { formatTileQuantities, tileOperationalUnit } from "@/src/utils/tileOrderQuantities";
 import { useLocalSearchParams, useRouter } from "expo-router";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ScrollView, StyleSheet, View } from "react-native";
@@ -50,7 +51,7 @@ function ItemActions({
     { key: "dispatch-godown", label: "Dispatch from Godown", kind: "dispatch-godown", enabled: item.boxes_godown > 0 },
   ];
   const hint = item.boxes_ready <= 0 && item.boxes_godown <= 0
-    ? (item.boxes_pending > 0 ? `Awaiting brand release · ${item.boxes_pending} ${item.quantity_unit === "Pieces" ? "pieces" : "boxes"} still owed` : "Fully dispatched")
+    ? (item.boxes_pending > 0 ? `Awaiting brand release · ${item.boxes_pending} ${tileOperationalUnit(item.quantity_unit)} still owed` : "Fully dispatched")
     : null;
 
   return (
@@ -170,15 +171,15 @@ export default function CustomerOrderDetailScreen() {
         />
       ),
     },
-    { key: "ordered", label: "ORDERED", width: 120, align: "right", render: (i) => <CellNumber value={`${i.boxes_ordered} ${i.quantity_unit === "Pieces" ? "pieces" : "boxes"}`} /> },
-    { key: "released", label: "RELEASED", width: 124, align: "right", render: (i) => <CellNumber value={`${i.boxes_ready} ${i.quantity_unit === "Pieces" ? "pieces" : "boxes"}`} /> },
-    { key: "godown", label: "GODOWN", width: 120, align: "right", render: (i) => <CellNumber value={`${i.boxes_godown} ${i.quantity_unit === "Pieces" ? "pieces" : "boxes"}`} /> },
-    { key: "dispatched", label: "DISPATCHED", width: 136, align: "right", render: (i) => <CellNumber value={`${i.boxes_dispatched} ${i.quantity_unit === "Pieces" ? "pieces" : "boxes"}`} /> },
+    { key: "ordered", label: "ORDERED", width: 120, align: "right", render: (i) => <CellNumber value={`${i.boxes_ordered} ${tileOperationalUnit(i.quantity_unit)}`} /> },
+    { key: "released", label: "RELEASED", width: 124, align: "right", render: (i) => <CellNumber value={`${i.boxes_ready} ${tileOperationalUnit(i.quantity_unit)}`} /> },
+    { key: "godown", label: "GODOWN", width: 120, align: "right", render: (i) => <CellNumber value={`${i.boxes_godown} ${tileOperationalUnit(i.quantity_unit)}`} /> },
+    { key: "dispatched", label: "DISPATCHED", width: 136, align: "right", render: (i) => <CellNumber value={`${i.boxes_dispatched} ${tileOperationalUnit(i.quantity_unit)}`} /> },
     {
       key: "delivered", label: "DELIVERED", width: 118, align: "right",
-      render: (i) => <CellNumber value={i.current_location === "Delivered" ? `${i.boxes_dispatched} ${i.quantity_unit === "Pieces" ? "pieces" : "boxes"}` : "—"} dim={i.current_location !== "Delivered"} />,
+      render: (i) => <CellNumber value={i.current_location === "Delivered" ? `${i.boxes_dispatched} ${tileOperationalUnit(i.quantity_unit)}` : "—"} dim={i.current_location !== "Delivered"} />,
     },
-    { key: "remaining", label: "REMAINING", width: 130, align: "right", render: (i) => <CellNumber value={`${i.boxes_pending} ${i.quantity_unit === "Pieces" ? "pieces" : "boxes"}`} dim={i.boxes_pending === 0} /> },
+    { key: "remaining", label: "REMAINING", width: 130, align: "right", render: (i) => <CellNumber value={`${i.boxes_pending} ${tileOperationalUnit(i.quantity_unit)}`} dim={i.boxes_pending === 0} /> },
     {
       // Keep the movement menu visible while reading the fulfilment counters.
       key: "actions", label: "ACTIONS", width: 260, sticky: true, mobile: "action",
@@ -234,7 +235,7 @@ export default function CustomerOrderDetailScreen() {
         {loading ? <OperationStatus label="Updating order quantities…" testID="tile-order-updating" /> : null}
         {loadError ? <View role="alert" style={styles.refreshError}><Text style={type.caption}>{loadError}</Text><Button label="Retry refresh" onPress={() => void load()} /></View> : null}
         <Section testID="tile-order-summary">
-          <Disclosure title="Order summary" summary={`${summary.total_products} products · ${summary.total_boxes} units · ${summary.completion_percentage}% complete`}>
+          <Disclosure title="Order summary" summary={`${summary.total_products} products · ${formatTileQuantities(summary.quantities_by_unit, summary.total_boxes)} · ${summary.completion_percentage}% complete`}>
           <Card>
             <View style={styles.summaryBadges}>
               <StatusPill status={summary.overall_status} />
@@ -242,7 +243,7 @@ export default function CustomerOrderDetailScreen() {
             </View>
             <View style={[styles.summaryStats, isPhone ? styles.summaryStatsPhone : null]}>
               <Stat label="Products" value={summary.total_products} />
-              <Stat label="Units ordered" value={summary.total_boxes} />
+              <Stat label="Units ordered" value={formatTileQuantities(summary.quantities_by_unit, summary.total_boxes)} />
               <Stat label="Complete" value={`${summary.completion_percentage}%`} tone="brand" />
               <Stat label="Brands" value={summary.brand_count} />
               <Stat label="Waiting" value={`${summary.waiting_days}d`} tone={summary.ageing_band === "green" ? "default" : "warn"} />
