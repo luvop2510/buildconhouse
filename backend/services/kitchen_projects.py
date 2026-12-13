@@ -1193,7 +1193,7 @@ class KitchenProjectService:
 
     async def customers(self, user, *, search="", page=1, limit=50):
         await access.require_capability(self.db, user, "create", stage="lead")
-        query = {"floor_id": access.KITCHEN_FLOOR, "kitchen_delete_token": {"$exists": False}, **VISIBLE_CUSTOMER}
+        query = {"floor_id": access.KITCHEN_FLOOR, "kitchen_delete_token": {"$exists": False}, **LIVE_CUSTOMER, **VISIBLE_CUSTOMER}
         if search.strip():
             term = {"$regex": re.escape(search.strip()), "$options": "i"}
             query["$or"] = [{field: term} for field in ("name", "phone", "address")]
