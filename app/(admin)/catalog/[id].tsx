@@ -771,7 +771,6 @@ function ProductDetailWorkspace({ floorId }: { floorId: string }) {
               ...(chemical ? [
                 ["Packaging", p.specs?.package_weight_kg ? `${p.specs.package_weight_kg} kg · ${packageName}` : packageName],
                 ["Chemical classification", p.specs?.chemical_classification],
-                ["Minimum purchase quantity", p.specs?.minimum_purchase_quantity],
                 ["Application notes", p.specs?.usage_notes],
               ] : []),
               ...((p.specs && Object.keys(p.specs).length)

@@ -73,6 +73,19 @@ test('critical Ground quotation keeps editing, the next action and exports reach
   await customer.click();
   await expect(address).toHaveValue(saved.address_snapshot);
 
+  const controls = page.getByTestId('workspace-controls-toggle');
+  const editor = page.getByTestId('tiles-mobile-editor-scroll');
+  const expandedHeight = (await editor.boundingBox())!.height;
+  await controls.click();
+  await expect(controls).toHaveAccessibleName('Show controls');
+  await expect(number).toBeHidden();
+  await expect(dock).toBeHidden();
+  await expect.poll(async () => (await editor.boundingBox())!.height).toBeGreaterThan(expandedHeight + 65);
+  await expect(address).toHaveValue(saved.address_snapshot);
+  await controls.click();
+  await expect(number).toHaveText(saved.number);
+  await expect(primary).toBeVisible();
+
   const productName = page.getByTestId('mobile-name-0');
   await expect(productName).toHaveValue(longName);
   expect(await productName.evaluate(node => node.scrollHeight <= node.clientHeight + 1)).toBe(true);

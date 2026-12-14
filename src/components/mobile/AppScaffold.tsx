@@ -3,6 +3,7 @@ import { Platform, StyleProp, View, ViewStyle } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 
 import { color, layout } from "@/src/design/tokens";
+import { useWorkspaceControlsCollapsed } from "./WorkspaceControls";
 
 /**
  * The phone application frame. It is the only owner of persistent safe-area
@@ -24,13 +25,16 @@ export function AppScaffold({
   testID?: string;
   phoneSafeArea?: boolean;
 }) {
+  const controlsCollapsed = useWorkspaceControlsCollapsed();
   return (
     <SafeAreaView
       testID={testID}
       edges={phoneSafeArea ? ["top", "left", "right"] : ["right", "bottom"]}
       style={[{ flex: 1, minWidth: 0, minHeight: 0, overflow: "hidden", backgroundColor: color.canvas }, style]}
     >
-      <View role="main" accessibilityLabel="Workspace content" style={{ flex: 1, minWidth: 0, minHeight: 0 }}>{children}</View>
+      <View role="main" accessibilityLabel="Workspace content"
+        {...(Platform.OS === "web" && controlsCollapsed ? { dataSet: { workspaceControlsCollapsed: "true" } } : {})}
+        style={{ flex: 1, minWidth: 0, minHeight: 0 }}>{children}</View>
       {bottomNavigation ? <SafeAreaView
         edges={["bottom"]}
         pointerEvents={bottomNavigationHidden ? "none" : "auto"}

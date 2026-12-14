@@ -7,6 +7,7 @@ import { tileProductName } from "./tileProductName";
 import { useAuth } from "@/src/state/auth";
 import { useActionAccess } from "@/src/hooks/use-permissions";
 import { useInputActive } from "@/src/hooks/use-input-active";
+import { useWorkspaceControlsCollapsed } from "@/src/components/mobile/WorkspaceControls";
 import { canManageDestructiveData } from "@/src/constants/roles";
 import { documentReferenceText } from "@/src/utils/referrer";
 import { ReferrerField, type ReferrerValue } from "@/src/components/customer/ReferrerField";
@@ -2751,6 +2752,8 @@ function MobileTilesEditor({
   const splitCustomerFields = !isPhone && fieldWidth >= 560;
   const insets = useSafeAreaInsets();
   const inputActive = useInputActive();
+  const controlsCollapsed = useWorkspaceControlsCollapsed();
+  const hideDock = inputActive || controlsCollapsed;
   const [pickerRow, setPickerRow] = useState<string | null>(null);
   const isSelection = docType === "tiles_selection";
   const title = isSelection ? "Tiles Selection" : "Tiles Quotation";
@@ -2793,7 +2796,7 @@ function MobileTilesEditor({
 
   return (
     <SafeAreaView style={{ flex: 1, minHeight: 0, overflow: "hidden", backgroundColor: colors.surfaceSecondary }} edges={isPhone ? ["left", "right"] : ["top", "left", "right"]}>
-      <View style={mobileStyles.header}>
+      <View style={[mobileStyles.header, controlsCollapsed && { display: "none" }]}>
         <Pressable accessibilityRole="button" accessibilityLabel="Back" onPress={() => router.replace("/(admin)/tiles" as any)} style={shellStyles.backBtn} testID="tiles-back">
           <Feather name="chevron-left" size={20} color={colors.onSurface} />
         </Pressable>
@@ -2899,11 +2902,11 @@ function MobileTilesEditor({
       <View
         testID="tiles-mobile-workflow-dock"
         {...(Platform.OS === "web" ? { dataSet: { keyboardActionBar: "true" } } : {})}
-        pointerEvents={inputActive ? "none" : "auto"}
-        accessibilityElementsHidden={inputActive}
-        importantForAccessibility={inputActive ? "no-hide-descendants" : "auto"}
-        aria-hidden={inputActive}
-        style={[mobileStyles.bottomBar, { paddingBottom: Math.max(spacing.sm, insets.bottom) }, inputActive && mobileStyles.bottomBarHidden]}
+        pointerEvents={hideDock ? "none" : "auto"}
+        accessibilityElementsHidden={hideDock}
+        importantForAccessibility={hideDock ? "no-hide-descendants" : "auto"}
+        aria-hidden={hideDock}
+        style={[mobileStyles.bottomBar, { paddingBottom: Math.max(spacing.sm, insets.bottom) }, hideDock && mobileStyles.bottomBarHidden]}
       >
         <View style={mobileStyles.grow}>
           <Text style={type.caption}>{isSelection ? "Selected products" : "Quotation total"}</Text>

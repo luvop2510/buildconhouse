@@ -37,6 +37,7 @@ export default function Root({ children }: PropsWithChildren) {
               html { --forge-safe-bottom: env(safe-area-inset-bottom, 0px); }
               html[data-keyboard-open] { --forge-safe-bottom: 0px; }
               html[data-keyboard-open] [data-keyboard-action-bar="true"] { display: none !important; }
+              [data-workspace-controls-collapsed="true"] [data-keyboard-action-bar="true"] { display: none !important; }
               @media (any-pointer: coarse) {
                 html { --forge-input-font-floor: 16px; }
               }

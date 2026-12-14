@@ -142,6 +142,7 @@ function renderModule(path, platform) {
       : name.endsWith('appTextFamily') ? { appTextFamily: () => 'System' }
       : name.endsWith('/phone') ? { formatDepartmentPhone, formatPhone }
       : name.endsWith('use-input-active') ? { reportInputFocus() {} }
+      : name.endsWith('WorkspaceControls') ? { useWorkspaceControlsCollapsed: () => false }
       : { color: {}, layout: {} },
   });
   return result.exports;

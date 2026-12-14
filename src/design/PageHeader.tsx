@@ -2,6 +2,7 @@ import Feather from '@expo/vector-icons/Feather';
 import React from 'react';
 import { Pressable, View } from "react-native";
 import { Text } from "@/src/components/AppText";
+import { useWorkspaceControlsCollapsed } from "@/src/components/mobile/WorkspaceControls";
 import { useBp } from './responsive';
 import { color, font, layout, radius, space } from './tokens';
 
@@ -11,7 +12,9 @@ export function PageHeader({ title, subtitle, actions, back, overline, testID, d
   back?: () => void; overline?: string; testID?: string; dense?: boolean; embedded?: boolean;
 }) {
   const { isPhone, isDesktop, gutter } = useBp();
+  const controlsCollapsed = useWorkspaceControlsCollapsed();
   return <View testID={testID} style={{ paddingHorizontal: embedded ? 0 : gutter,
+    display: controlsCollapsed && !embedded ? "none" : "flex",
     paddingTop: dense || !isDesktop ? space.x3 : space.x6,
     paddingBottom: dense || !isDesktop ? space.x3 : space.x5,
     borderBottomWidth: embedded ? 0 : layout.hairline,

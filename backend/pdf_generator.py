@@ -97,27 +97,24 @@ BRAND_PARTNERS = (
 )
 
 
-def brand_partners_table(_base_cell_style: ParagraphStyle, col_width_mm: float | None = None, grid_color=None, row_height_mm: float = 15) -> Table:
+def brand_partners_table(_base_cell_style: ParagraphStyle, col_width_mm: float | None = None, grid_color=None, row_height_mm: float = 23) -> Table:
     """Place only the supplied partner artwork in the two-row cover strip."""
     # The legacy width argument describes one of six former cells; retain
     # the supplied total width while keeping every partner logo.
     columns = max(map(len, BRAND_PARTNERS))
     cell_width = ((col_width_mm * 6 / columns) if col_width_mm else _pw(267 / columns)) * mm
     rows = []
-    row_heights = []
     for names in BRAND_PARTNERS:
         row = []
-        row_height = max(row_height_mm, 34 if "verantes_living" in names else row_height_mm)
-        row_heights.append(row_height * mm)
         for name in names:
             path = BRAND_LOGO_DIR / f"{name}.png"
             reader = ImageReader(str(path))
             source_width, source_height = reader.getSize()
-            logo_height = (30 if name == "verantes_living" else min(11, row_height - 2)) * mm
+            logo_height = min(row_height_mm - 3, 20 if name == "verantes_living" else 12) * mm
             scale = min((cell_width - 4 * mm) / source_width, logo_height / source_height)
             row.append(Image(str(path), width=source_width * scale, height=source_height * scale))
         rows.append(row)
-    table = Table(rows, colWidths=[cell_width] * columns, rowHeights=row_heights)
+    table = Table(rows, colWidths=[cell_width] * columns, rowHeights=[row_height_mm * mm] * len(rows))
     table.setStyle(TableStyle([
         ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
         ("ALIGN", (0, 0), (-1, -1), "CENTER"),
@@ -125,6 +122,21 @@ def brand_partners_table(_base_cell_style: ParagraphStyle, col_width_mm: float |
         ("TOPPADDING", (0, 0), (-1, -1), 0), ("BOTTOMPADDING", (0, 0), (-1, -1), 0),
     ]))
     return table
+
+
+def spaced_cover(sections: list[list[Flowable]], width: float, height: float, *, max_gap: float = 18 * mm) -> list[Flowable]:
+    """Share spare vertical space across cover sections after wrapping their contents."""
+    content_height = sum(
+        flowable.wrap(width, height)[1] + flowable.getSpaceBefore() + flowable.getSpaceAfter()
+        for section in sections for flowable in section
+    )
+    gap = min(max_gap, max(0, (height - content_height - 2 * mm) / max(1, len(sections) - 1)))
+    story: list[Flowable] = []
+    for index, section in enumerate(sections):
+        if index and gap:
+            story.append(Spacer(1, gap))
+        story.extend(section)
+    return story
 
 # --- Dynamic pagination geometry (item/product table, pages 2+) -----------
 # Page size + margins are unchanged (preserving the exact print template).
@@ -923,7 +935,7 @@ def build_quotation_pdf(quotation: dict, customer: dict, branding: dict | None =
         "label": ParagraphStyle("label", parent=base["Normal"], fontName="Helvetica-Bold", fontSize=9.5, leading=11.5, textColor=INK),
         "body": ParagraphStyle("body", parent=base["Normal"], fontName="Helvetica", fontSize=11.5, leading=14, textColor=INK),
         "small": ParagraphStyle("small", parent=base["Normal"], fontName="Helvetica", fontSize=7.5, leading=9, textColor=INK),
-        "terms": ParagraphStyle("terms", parent=base["Normal"], fontName="Helvetica", fontSize=7.0, leading=8.1, textColor=INK),
+        "terms": ParagraphStyle("terms", parent=base["Normal"], fontName="Helvetica", fontSize=8.3, leading=11, spaceAfter=3, textColor=INK),
         "tiny": ParagraphStyle("tiny", parent=base["Normal"], fontName="Helvetica", fontSize=7.5, leading=9, textColor=INK, alignment=1),
         "itemDescription": ParagraphStyle("itemDescription", parent=base["Normal"], fontName="Helvetica", fontSize=MIN_DETAIL_FONT_SIZE_PT, leading=8.5, textColor=INK, alignment=1, wordWrap="CJK"),
         "itemSku": ParagraphStyle("itemSku", parent=base["Normal"], fontName="Helvetica", fontSize=MIN_DETAIL_FONT_SIZE_PT, leading=8.2, textColor=INK, alignment=1, wordWrap="CJK"),
@@ -957,7 +969,6 @@ def build_quotation_pdf(quotation: dict, customer: dict, branding: dict | None =
     has_discount = float(quotation.get("discount_total") or 0) > 0.005 or any(
         float(item.get("discount_pct") or 0) > 0 for item in quotation.get("items", [])
     )
-    story: list[Flowable] = []
     created = datetime.strptime(pdf_document_date(quotation), "%d-%m-%Y").strftime("%d %b %Y")
     grouped = {room: [item for _, item in entries]
                for room, entries in ordered_room_items(items, quotation.get("rooms")).items()}
@@ -973,8 +984,11 @@ def build_quotation_pdf(quotation: dict, customer: dict, branding: dict | None =
     # summary and roomy contractual block are the visual system.  Product
     # images belong on the itemised pages, where up to 17 real selections can
     # be read without turning the cover into a cramped catalogue.
-    story.append(_brand_header("PRODUCT QUOTATION<br/><font name='Helvetica' size='8'>Tiles &amp; Sanitaryware Solutions</font>", styles))
-    story.extend([Spacer(1, 3 * mm), HRFlowable(width="100%", thickness=1.25, color=BLUE), Spacer(1, 2.5 * mm)])
+    masthead = [
+        _brand_header("PRODUCT QUOTATION<br/><font name='Helvetica' size='8'>Tiles &amp; Sanitaryware Solutions</font>", styles),
+        Spacer(1, 3 * mm),
+        HRFlowable(width="100%", thickness=1.25, color=BLUE),
+    ]
     reference = pdf_reference_label(quotation)
     address = quotation.get("address_snapshot") or customer.get("address") or ""
     if wide_customer_meta:
@@ -984,8 +998,11 @@ def build_quotation_pdf(quotation: dict, customer: dict, branding: dict | None =
         labels = ["REFERENCE", "ATTENDED BY", "PREPARED BY", "ADDRESS"]
         details = [reference, quotation.get("attended_by") or "",
                    quotation.get("prepared_by") or b.get("footer_company_name") or "Buildcon House", address]
+    contact_label = "CONTACT NUMBER" if sanitary_quotation else "CONTACT NO."
+    date_label = "QUOTATION DATE" if sanitary_quotation else "SELECTION / QUOTATION DATE"
+    number_label = "QUOTATION NUMBER" if sanitary_quotation else "QUOTATION NO."
     meta = [
-        [Paragraph("CUSTOMER NAME", styles["label"]), Paragraph("CONTACT NO.", styles["label"]), Paragraph("SELECTION / QUOTATION DATE", styles["label"]), Paragraph("QUOTATION NO.", styles["label"])],
+        [Paragraph(label, styles["label"]) for label in ("CUSTOMER NAME", contact_label, date_label, number_label)],
         [Paragraph(_escape(customer.get("name") or quotation.get("customer_name")), styles["body"]), Paragraph(_escape(format_department_phone(quotation.get("phone_snapshot") or customer.get("phone"), floor_id)), styles["body"]), Paragraph(created, styles["body"]), Paragraph(_escape(quotation.get("number")), styles["body"])],
         [Paragraph(label, styles["label"]) if label else "" for label in labels],
         [Paragraph(_escape(value), styles["body"]) if value else "" for value in details],
@@ -1003,12 +1020,12 @@ def build_quotation_pdf(quotation: dict, customer: dict, branding: dict | None =
             meta_style.extend([("SPAN", (0, row), (1, row)), ("SPAN", (2, row), (3, row))])
         meta_style.extend([("VALIGN", (0, 3), (-1, 3), "TOP"),
                            ("TOPPADDING", (0, 3), (-1, 3), 4), ("BOTTOMPADDING", (0, 3), (-1, 3), 4)])
+    if sanitary_quotation:
+        meta_style.extend([("TOPPADDING", (0, 0), (-1, -1), 4), ("BOTTOMPADDING", (0, 0), (-1, -1), 4)])
     meta_table = Table(meta, colWidths=[_pw(66.75) * mm] * 4,
                        minRowHeights=[7 * mm, 8 * mm, 7 * mm, 8 * mm], splitInRow=int(wide_customer_meta))
     meta_table.setStyle(TableStyle(meta_style))
-    story.extend([meta_table, Spacer(1, 2 * mm)])
-    story.append(Paragraph("Dear Sir/Madam, thank you for your interest in our products. We are pleased to offer our most competitive rates for premium tiles and sanitaryware, prepared as per your selection.", styles["body"]))
-    story.extend([Spacer(1, 3 * mm), Paragraph("PRICE SUMMARY", styles["section"]), Spacer(1, 1.5 * mm)])
+    introduction = Paragraph("Dear Sir/Madam, thank you for your interest in our products. We are pleased to offer our most competitive rates for premium tiles and sanitaryware, prepared as per your selection.", styles["body"])
 
     # ---- Dynamic Quotation Summary: exactly one row per room, no filler ----
     n_rooms = len(room_order)
@@ -1053,8 +1070,6 @@ def build_quotation_pdf(quotation: dict, customer: dict, branding: dict | None =
             summary_style_cmds.append(("BACKGROUND", (0, r), (0, r), ZEBRA))
     summary = Table(summary_rows, colWidths=summary_col_widths, rowHeights=summary_row_heights, repeatRows=1)
     summary.setStyle(TableStyle(summary_style_cmds))
-    story.extend([summary, Spacer(1, 2 * mm), Paragraph("OUR BRAND PARTNERS", styles["section"]), Spacer(1, 0.8 * mm)])
-    story.extend([brand_partners_table(styles["cell"]), Spacer(1, 1.2 * mm)])
 
     terms = [
         "1. Prices quoted are based on the current NET prices at the time of selection.",
@@ -1072,37 +1087,35 @@ def build_quotation_pdf(quotation: dict, customer: dict, branding: dict | None =
     ]
     if b.get("terms_text"):
         terms.append(f"Additional terms: {_escape(b['terms_text'])}")
-    # Use the full landscape width for contractual copy. The earlier narrow
-    # left panel forced terms into cramped lines while the adjacent customer
-    # care panel left a conspicuous amount of unused space.
-    terms_rows = []
-    for index in range(0, len(terms), 2):
-        terms_rows.append([
-            Paragraph(terms[index], styles["terms"]),
-            Paragraph(terms[index + 1], styles["terms"]) if index + 1 < len(terms) else "",
-        ])
-    terms_table = Table(terms_rows, colWidths=[_pw(133.5) * mm, _pw(133.5) * mm])
+    terms_paragraphs = [Paragraph(term, styles["terms"]) for term in terms[:12]]
+    terms_table = Table([[terms_paragraphs[:6], terms_paragraphs[6:]]], colWidths=[_pw(133.5) * mm] * 2)
     terms_table.setStyle(TableStyle([
         ("VALIGN", (0, 0), (-1, -1), "TOP"),
         ("LEFTPADDING", (0, 0), (-1, -1), 2), ("RIGHTPADDING", (0, 0), (-1, -1), 5),
-        # Keep the contractual block together on page one even when an
-        # address/reference adds metadata rows. The previous 12 mm of table
-        # padding forced only the signature into an otherwise blank page two.
-        ("TOPPADDING", (0, 0), (-1, -1), 0.4), ("BOTTOMPADDING", (0, 0), (-1, -1), 0.4),
+        ("TOPPADDING", (0, 0), (-1, -1), 0), ("BOTTOMPADDING", (0, 0), (-1, -1), 0),
     ]))
     enquiries = Paragraph(
         f"For general enquiries: M: {_escape(format_department_phone(b.get('footer_phone') or '+91 99099 06652', floor_id))}  |  Email: {_escape(b.get('footer_email') or 'buildconhouse10@gmail.com')}",
         styles["small"],
     )
-    signature = Table([[Paragraph("I/We have reviewed and agree to the terms and conditions mentioned in this quotation.", styles["small"]), Paragraph("CUSTOMER SIGNATURE &amp; DATE", styles["signature"])]], colWidths=[_pw(160) * mm, _pw(107) * mm], rowHeights=[8 * mm])
+    signature = Table([[Paragraph("I/We have reviewed and agree to the terms and conditions mentioned in this quotation.", styles["small"]), Paragraph("CUSTOMER SIGNATURE &amp; DATE", styles["signature"])]], colWidths=[_pw(160) * mm, _pw(107) * mm], minRowHeights=[12 * mm])
     signature.setStyle(TableStyle([("BOX", (0, 0), (-1, -1), 0.45, GRID), ("VALIGN", (0, 0), (-1, -1), "MIDDLE"), ("LEFTPADDING", (0, 0), (-1, -1), 4), ("RIGHTPADDING", (0, 0), (-1, -1), 4), ("TOPPADDING", (0, 0), (-1, -1), 1.5), ("BOTTOMPADDING", (0, 0), (-1, -1), 1.5)]))
-    story.extend([
-        Paragraph("TERMS &amp; CONDITIONS", styles["section"]), Spacer(1, 0.8 * mm), terms_table,
-        Spacer(1, 1.5 * mm), enquiries, Spacer(1, 1.5 * mm), signature,
-    ])
+    terms_section = [Paragraph("TERMS &amp; CONDITIONS", styles["section"]), Spacer(1, 3 * mm), terms_table]
+    if b.get("terms_text"):
+        terms_section.extend([Spacer(1, 2 * mm), Paragraph(terms[-1], styles["terms"])])
+    contact_section = [enquiries, Spacer(1, 4 * mm), signature]
     if b.get("signature_name"):
         sig_line = _escape(b["signature_name"]) + (f", {_escape(b['signature_title'])}" if b.get("signature_title") else "")
-        story.append(Paragraph(f"For {_escape(b.get('footer_company_name') or 'Buildcon House')} — {sig_line}", ParagraphStyle("sigLine", parent=styles["small"], alignment=2, spaceBefore=2)))
+        contact_section.append(Paragraph(f"For {_escape(b.get('footer_company_name') or 'Buildcon House')} — {sig_line}", ParagraphStyle("sigLine", parent=styles["small"], alignment=2, spaceBefore=4)))
+    story = spaced_cover([
+        masthead,
+        [meta_table],
+        [introduction],
+        [Paragraph("PRICE SUMMARY", styles["section"]), Spacer(1, 2 * mm), summary],
+        [Paragraph("OUR BRAND PARTNERS", styles["section"]), Spacer(1, 2 * mm), brand_partners_table(styles["cell"])],
+        terms_section,
+        contact_section,
+    ], doc.width, (cover_height_mm - TOP_MARGIN_MM - BOTTOM_MARGIN_MM) * mm)
 
     # --- PAGES 2+: dynamic item rows per area page -----------------------------
     # Every room renders only its real item rows, paginated at

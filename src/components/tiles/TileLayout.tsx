@@ -21,6 +21,7 @@ import { SafeAreaView } from "react-native-safe-area-context";
 
 import { useBreakpoint } from "@/src/hooks/use-breakpoint";
 import { useInputActive } from "@/src/hooks/use-input-active";
+import { useWorkspaceControlsCollapsed } from "@/src/components/mobile/WorkspaceControls";
 import { colors, radius, spacing, type } from "@/src/theme/tokens";
 
 const webCursor = Platform.OS === "web" ? ({ cursor: "pointer" } as any) : null;
@@ -268,7 +269,8 @@ export function ActionBar({ children, testID }: { children: ReactNode; testID?: 
   const gutter = usePageGutter();
   const { isPhone } = useBreakpoint();
   const inputActive = useInputActive();
-  if (isPhone && inputActive) return null;
+  const controlsCollapsed = useWorkspaceControlsCollapsed();
+  if (controlsCollapsed || (isPhone && inputActive)) return null;
   return (
     <View style={[styles.actionBar, { paddingHorizontal: gutter }]} testID={testID}>
       <View style={[styles.actionBarInner, isPhone ? styles.actionBarInnerPhone : null]}>{children}</View>

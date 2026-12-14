@@ -13,6 +13,7 @@ import { ActivityIndicator, KeyboardAvoidingView, LayoutChangeEvent, Platform, P
 import { Text } from "@/src/components/AppText";
 
 import { colors } from "@/src/theme/tokens";
+import { useWorkspaceControlsCollapsed } from "@/src/components/mobile/WorkspaceControls";
 import { quotationBuilderLayout, useBp } from "@/src/design/responsive";
 import { storage } from "@/src/utils/storage";
 
@@ -36,6 +37,7 @@ import { BuilderTopbar } from "./BuilderTopbar";
 export function BuilderShell({ onBack }: { onBack: () => void }) {
   const b = useBuilder();
   const { isPhone: viewportPhone } = useBp();
+  const controlsCollapsed = useWorkspaceControlsCollapsed();
   const [w, setW] = useState(0);
   const [railCollapsed, setRailCollapsed] = useState(false);
   const [quotationCollapsed, setQuotationCollapsed] = useState(false);
@@ -85,7 +87,7 @@ export function BuilderShell({ onBack }: { onBack: () => void }) {
       style={{ flex: 1, backgroundColor: colors.surface }}
       onLayout={onLayout}
     >
-      {!isPhone ? <BuilderTopbar onBack={onBack} isPhone={false} isDesktop={threePane} /> : null}
+      {!isPhone && !controlsCollapsed ? <BuilderTopbar onBack={onBack} isPhone={false} isDesktop={threePane} /> : null}
 
       {b.referenceError ? (
         <View style={styles.referenceError} testID="builder-reference-error">

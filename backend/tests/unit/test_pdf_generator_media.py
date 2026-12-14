@@ -767,6 +767,19 @@ def test_customer_metadata_prints_at_readable_size_and_wraps_without_overlap(bui
     assert "CUSTOMER SIGNATURE" in (page.extract_text() or "")
 
 
+def test_sanitary_cover_uses_quotation_date_and_spaced_customer_details():
+    doc = {"floor_id": "first-floor", "number": "Q-0123", "created_at": "2026-12-14T10:00:00Z",
+           "phone_snapshot": "9000000000", "reference_source": "Example Architect",
+           "address_snapshot": "Example Studio, Main Road, Rajkot", "attended_by": "Staff One", "prepared_by": "Staff Two"}
+    cover = PdfReader(BytesIO(pdf_generator.build_quotation_pdf(doc, {"name": "Example Customer"}))).pages[0]
+    text = " ".join(cover.extract_text().split())
+    for value in ("CUSTOMER NAME", "CONTACT NUMBER", "QUOTATION DATE", "14 Dec 2026", "QUOTATION NUMBER",
+                  "Q-0123", "REFERENCE", "Example Architect", "ADDRESS", doc["address_snapshot"]):
+        assert value in text
+    assert "SELECTION" not in text
+    assert "ATTENDED BY" not in text and "PREPARED BY" not in text
+
+
 @pytest.mark.parametrize("builder", [pdf_generator.build_quotation_pdf, pdf_tiles.build_tiles_selection_pdf, pdf_tiles.build_tiles_quotation_pdf])
 @pytest.mark.parametrize("kind,prefix", [("architect", "ARC"), ("interior_designer", "INT")])
 def test_customer_pdf_reference_contains_only_typed_name(builder, kind, prefix):

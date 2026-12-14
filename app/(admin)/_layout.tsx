@@ -32,6 +32,7 @@ import { staffLandingPath } from "@/src/access-profiles";
 import { CATALOGUE_MANAGEMENT_ROUTE, hasRouteDestination, isCustomerEditorRoute, isPersonalAccountRoute, moduleForRoute, resolveFloorRouteSegments } from "@/src/team-delegation";
 import { useFloorAccess } from "@/src/hooks/use-floor-access";
 import { AppScaffold } from "@/src/components/mobile/AppScaffold";
+import { WorkspaceControlsCollapsed, WorkspaceControlsToggle } from "@/src/components/mobile/WorkspaceControls";
 import { useInputActive } from "@/src/hooks/use-input-active";
 import { WorkspacePageBoundary } from "@/src/components/PageErrorBoundary";
 import { storage } from "@/src/utils/storage";
@@ -322,7 +323,7 @@ function useVisibleNav() {
 }
 
 // ── Desktop sidebar ─────────────────────────────────────────────────────────
-function Sidebar({ collapsed, onToggle }: { collapsed: boolean; onToggle: () => void }) {
+function Sidebar({ collapsed, onToggle, workspaceControl }: { collapsed: boolean; onToggle: () => void; workspaceControl?: React.ReactNode }) {
   const router = useRouter();
   const segments = useResolvedFloorSegments();
   const { staff, logout } = useAuth();
@@ -349,6 +350,7 @@ function Sidebar({ collapsed, onToggle }: { collapsed: boolean; onToggle: () => 
           <Feather name={collapsed ? "chevrons-right" : "chevrons-left"} size={14} color={color.inkMid} />
           {!collapsed ? <Text style={styles.sidebarToggleLabel}>Collapse</Text> : null}
         </Pressable>
+        {workspaceControl}
       </View>
       <View style={{ paddingHorizontal: space.x3, paddingBottom: space.x3, alignItems: collapsed ? "center" : "stretch" }}><FloorSwitcher compact={collapsed} /></View>
       <View style={{ paddingHorizontal: space.x3, paddingBottom: space.x3, alignItems: collapsed ? "center" : "stretch" }}>
@@ -602,7 +604,7 @@ function CustomAccessRouteGate({ children }: { children: React.ReactNode }) {
 const pageScreenLayout = ({ children }: { children: React.ReactNode }) => <StartupScreen><WorkspacePageBoundary>{children}</WorkspacePageBoundary></StartupScreen>;
 
 export default function AdminLayout() {
-  const { isPhone, isTabletPortrait } = useBp();
+  const { isPhone, isTablet, isTabletPortrait } = useBp();
   const inputActive = useInputActive();
   const hidePhoneHeader = inputActive && Platform.OS !== "web";
   const builderSegments = useResolvedFloorSegments();
@@ -610,6 +612,10 @@ export default function AdminLayout() {
   const focusedQuotation = builderSegments.includes("quotations") && builderSegments.includes("new");
   const groundQuotation = builderSegments.includes("tiles") && builderSegments.includes("quotation");
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+  const [hideControls, setHideControls] = useState(false);
+  const controlsCollapsed = (isPhone || isTablet) && hideControls;
+  const toggleControls = () => setHideControls(value => !value);
+  const showFloorSwitcher = isPhone && !focusedQuotation && !salesWorkspace && !controlsCollapsed;
 
   useEffect(() => {
     void storage.getItem<boolean>("forge.admin.sidebar.collapsed.v1", false).then((value) => {
@@ -630,13 +636,15 @@ export default function AdminLayout() {
   // including its selected photo, before the user could save it.
   return (
     <PaletteProvider>
+      <WorkspaceControlsCollapsed.Provider value={controlsCollapsed}>
       <View style={{ flex: 1, flexDirection: "row", backgroundColor: color.canvas }}>
         {!isPhone ? <View key="sidebar" role="navigation" accessibilityLabel="Primary" style={{
           width: sidebarCollapsed ? layout.rail : isTabletPortrait ? layout.sidebarTablet : layout.sidebar,
           borderRightWidth: layout.hairline, borderRightColor: color.line,
           ...(Platform.OS === "web" ? ({ transition: "width 200ms cubic-bezier(0.2, 0, 0, 1)" } as any) : {}),
         }}>
-          <Sidebar collapsed={sidebarCollapsed} onToggle={toggleSidebar} />
+          <Sidebar collapsed={sidebarCollapsed} onToggle={toggleSidebar}
+            workspaceControl={isTablet ? <WorkspaceControlsToggle compact={sidebarCollapsed} collapsed={controlsCollapsed} onPress={toggleControls} /> : undefined} />
         </View> : null}
         <AppScaffold
           key="workspace"
@@ -644,24 +652,25 @@ export default function AdminLayout() {
           phoneSafeArea={isPhone}
           style={{ backgroundColor: color.canvas, minHeight: 0 }}
           bottomNavigation={isPhone && !focusedQuotation && !groundQuotation ? <PhoneBar /> : null}
-          bottomNavigationHidden={inputActive}
+          bottomNavigationHidden={inputActive || controlsCollapsed}
         >
           <ConnectionStatus />
           <FloorAccessGate><CustomAccessRouteGate>
-            {isPhone && !focusedQuotation && !salesWorkspace ? <View
+            {isPhone ? <View
               testID="mobile-workspace-header"
-              pointerEvents={hidePhoneHeader ? "none" : "auto"}
-              accessibilityElementsHidden={hidePhoneHeader}
-              importantForAccessibility={hidePhoneHeader ? "no-hide-descendants" : "auto"}
-              aria-hidden={hidePhoneHeader}
-              style={{ flexShrink: 0, paddingHorizontal: 16, paddingTop: 8, paddingBottom: 4,
-                ...(hidePhoneHeader ? { opacity: 0 } : {}),
+              style={{ flexShrink: 0, flexDirection: "row", alignItems: "center", gap: space.x2,
+                justifyContent: "flex-end", paddingHorizontal: 16, paddingTop: 6, paddingBottom: 4,
+                ...(hidePhoneHeader ? { display: "none" } : {}),
               } as ViewStyle}
-            ><FloorSwitcher /></View> : null}
+            >
+              {showFloorSwitcher ? <View style={{ flex: 1, minWidth: 0 }}><FloorSwitcher /></View> : null}
+              <WorkspaceControlsToggle compact={showFloorSwitcher} collapsed={controlsCollapsed} onPress={toggleControls} />
+            </View> : null}
             <Slot {...({ screenLayout: pageScreenLayout } as React.ComponentProps<typeof Slot>)} />
           </CustomAccessRouteGate></FloorAccessGate>
         </AppScaffold>
       </View>
+      </WorkspaceControlsCollapsed.Provider>
     </PaletteProvider>
   );
 }

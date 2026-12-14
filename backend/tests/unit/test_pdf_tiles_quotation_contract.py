@@ -371,9 +371,10 @@ def test_selection_displays_piece_price_and_reference_and_staff():
 
 
 @pytest.mark.parametrize("address", ["Site", "Long address " * 12])
-def test_selection_cover_fills_page_without_moving_products(address):
-    pdf = pdf_tiles.build_tiles_selection_pdf({"customer_name": "Customer", "address_snapshot": address,
-                                               "items": [{"name": "Tile", "qty": 1, "unit_price": 100}]}, {})
+@pytest.mark.parametrize("generator", [build_tiles_quotation_pdf, pdf_tiles.build_tiles_selection_pdf])
+def test_tiles_cover_fills_page_without_moving_products(address, generator):
+    pdf = generator({"customer_name": "Customer", "address_snapshot": address,
+                     "items": [{"name": "Tile", "qty": 1, "unit_price": 100}]}, {})
     pages = PdfReader(BytesIO(pdf)).pages
     assert len(pages) == 2
     signature_positions = []

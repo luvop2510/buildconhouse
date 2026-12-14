@@ -265,37 +265,53 @@ async def export_orders(
         for row in rows: sheet.append([spreadsheet_cell(value) for value in row])
         blob = BytesIO(); book.save(blob); blob.seek(0)
         return StreamingResponse(blob, media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", headers={"Content-Disposition": f'attachment; filename="{filename}.xlsx"'})
+    from html import escape
+    from reportlab.lib import colors
     from reportlab.lib.pagesizes import A4, landscape
-    from reportlab.pdfgen.canvas import Canvas
-    from reportlab.lib.utils import ImageReader
-    from pdf_generator import BRAND_LOGO_DIR, BRAND_PARTNERS, RUPEE_FONT, format_indian_money
-    page_width, page_height = landscape(A4)
-    blob = BytesIO(); pdf = Canvas(blob, pagesize=(page_width, page_height)); pdf.setTitle("BuildCon House Executive Sales")
-    text_font = RUPEE_FONT or "Helvetica"
-    def draw_report_header():
-        pdf.setFont("Helvetica-Bold", 14)
-        pdf.drawString(40, page_height - 38, "BuildCon House — Confirmed Orders")
-        cell_width = (page_width - 80) / 5
-        for row_index, names in enumerate(BRAND_PARTNERS):
-            for col_index, name in enumerate(names):
-                logo = ImageReader(str(BRAND_LOGO_DIR / f"{name}.png"))
-                width, height = logo.getSize()
-                scale = min((cell_width - 12) / width, 19 / height)
-                drawn_width, drawn_height = width * scale, height * scale
-                x = 40 + col_index * cell_width + (cell_width - drawn_width) / 2
-                y = page_height - 79 - row_index * 24 + (19 - drawn_height) / 2
-                pdf.drawImage(logo, x, y, width=drawn_width, height=drawn_height, mask="auto")
-        pdf.setFont(text_font, 9)
+    from reportlab.lib.styles import ParagraphStyle
+    from reportlab.lib.units import mm
+    from reportlab.platypus import Paragraph, SimpleDocTemplate, Table, TableStyle
+    from pdf_generator import RUPEE_FONT, brand_partners_table, format_indian_money
 
-    draw_report_header()
-    y = page_height - 120
-    for row in rows[:500]:
-        symbol = "₹" if RUPEE_FONT else "Rs."
-        pdf.drawString(40, y, f"{row[0]}  |  {row[3]}  |  {symbol} {format_indian_money(row[5])}")
-        y -= 14
-        if y < 40:
-            pdf.showPage()
-            draw_report_header()
-            y = page_height - 120
-    pdf.save(); blob.seek(0)
+    title = "BuildCon House — Confirmed Orders"
+    blob = BytesIO()
+    doc = SimpleDocTemplate(
+        blob, pagesize=landscape(A4), title=title, leftMargin=36, rightMargin=36,
+        topMargin=108, bottomMargin=38,
+    )
+    width = doc.width - 12
+    body = ParagraphStyle("OrdersBody", fontName=RUPEE_FONT or "Helvetica", fontSize=9, leading=12)
+    money = ParagraphStyle("OrdersMoney", parent=body, alignment=2)
+    partners = brand_partners_table(body, col_width_mm=width / mm / 6, row_height_mm=9)
+    symbol = "₹" if RUPEE_FONT else "Rs."
+    table_rows = [["Order", "Customer", "Revenue"]]
+    table_rows.extend([
+        [Paragraph(escape(str(row[0] or "")), body), Paragraph(escape(str(row[3] or "")), body),
+         Paragraph(f"{symbol} {format_indian_money(row[5])}", money)]
+        for row in rows[:500]
+    ])
+    if not rows:
+        table_rows.append(["No confirmed orders", "", ""])
+    table = Table(table_rows, colWidths=[width * fraction for fraction in (0.22, 0.56, 0.22)], repeatRows=1)
+    table.setStyle(TableStyle([
+        ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#EEF2F5")),
+        ("FONTNAME", (0, 0), (-1, 0), "Helvetica-Bold"),
+        ("ALIGN", (-1, 0), (-1, 0), "RIGHT"),
+        ("VALIGN", (0, 0), (-1, -1), "TOP"),
+        ("TOPPADDING", (0, 0), (-1, -1), 6), ("BOTTOMPADDING", (0, 0), (-1, -1), 6),
+        ("LINEBELOW", (0, 0), (-1, -1), 0.3, colors.HexColor("#CED5DC")),
+    ]))
+
+    def draw_report_header(canvas, template):
+        frame_left = template.leftMargin + 6
+        page_height = template.pagesize[1]
+        canvas.setFont("Helvetica-Bold", 14)
+        canvas.drawString(frame_left, page_height - 34, title)
+        _, logo_height = partners.wrap(width, template.topMargin)
+        partners.drawOn(canvas, frame_left, page_height - 47 - logo_height)
+        canvas.setFont("Helvetica", 8)
+        canvas.drawRightString(frame_left + width, 21, f"Page {template.page}")
+
+    doc.build([table], onFirstPage=draw_report_header, onLaterPages=draw_report_header)
+    blob.seek(0)
     return StreamingResponse(blob, media_type="application/pdf", headers={"Content-Disposition": f'attachment; filename="{filename}.pdf"'})

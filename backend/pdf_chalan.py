@@ -13,7 +13,7 @@ from io import BytesIO
 from reportlab.lib import colors
 from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
 from reportlab.lib.units import mm
-from reportlab.platypus import Flowable, HRFlowable, Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
+from reportlab.platypus import Flowable, HRFlowable, KeepTogether, Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
 
 from services.money import format_indian_money
 from services.phone_format import format_department_phone
@@ -95,7 +95,7 @@ def build_chalan_pdf(chalan: dict, po: dict, customer: dict, branding: dict | No
     )
     base = getSampleStyleSheet()
     styles = {
-        "title": ParagraphStyle("chalanTitle", parent=base["Title"], fontName="Helvetica-Bold", fontSize=16, leading=19, textColor=INK, alignment=1),
+        "title": ParagraphStyle("chalanTitle", parent=base["Title"], fontName="Helvetica-Bold", fontSize=16, leading=19, textColor=INK, alignment=2),
         "label": ParagraphStyle("label", parent=base["Normal"], fontName="Helvetica-Bold", fontSize=9.5, leading=13, textColor=INK),
         "value": ParagraphStyle("value", parent=base["Normal"], fontName="Helvetica", fontSize=9.5, leading=13, textColor=INK),
         "section": ParagraphStyle("chalanSection", parent=base["Normal"], fontName="Helvetica-Bold", fontSize=9.5, leading=12, textColor=INK, spaceAfter=2),
@@ -110,12 +110,17 @@ def build_chalan_pdf(chalan: dict, po: dict, customer: dict, branding: dict | No
     }
 
     story: list[Flowable] = []
-    story.append(_logo_flowable(60))
-    story.append(Spacer(1, 2 * mm))
-    story.append(Paragraph("CHALAN", styles["title"]))
+    content_width = doc.width - 12  # SimpleDocTemplate frame padding
+    section_gap = 4 * mm
+    masthead = Table([[_logo_flowable(48), Paragraph("CHALAN", styles["title"])]], colWidths=[content_width / 2] * 2)
+    masthead.setStyle(TableStyle([
+        ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+        ("LEFTPADDING", (0, 0), (-1, -1), 0), ("RIGHTPADDING", (0, 0), (-1, -1), 0),
+    ]))
+    story.append(masthead)
     story.append(HRFlowable(width="100%", thickness=1.2, color=INK, spaceBefore=1 * mm, spaceAfter=3 * mm))
-    story.append(brand_partners_table(styles["cell"], col_width_mm=doc.width / mm / 6, row_height_mm=8))
-    story.append(Spacer(1, 2 * mm))
+    story.append(brand_partners_table(styles["cell"], col_width_mm=content_width / mm / 6, row_height_mm=12))
+    story.append(Spacer(1, section_gap))
 
     customer_name = _first_value(
         po.get("customer_name"), customer.get("name"), default="Customer",
@@ -139,7 +144,9 @@ def build_chalan_pdf(chalan: dict, po: dict, customer: dict, branding: dict | No
         [Paragraph("ADDRESS", styles["label"]), Paragraph(_escape(customer_address), styles["value"]), "", ""],
         [Paragraph("PHONE", styles["label"]), Paragraph(_escape(format_department_phone(_first_value(customer.get("phone"), po.get("customer_phone")), floor_id)), styles["value"]), "", ""],
     ]
-    header = Table(header_rows, colWidths=[28 * mm, 65 * mm, 28 * mm, 65 * mm])
+    label_width = 35 * mm
+    value_width = content_width / 2 - label_width
+    header = Table(header_rows, colWidths=[label_width, value_width] * 2)
     header.setStyle(TableStyle([
         ("SPAN", (1, 3), (3, 3)), ("SPAN", (1, 4), (3, 4)),
         ("VALIGN", (0, 0), (-1, -1), "TOP"),
@@ -147,7 +154,7 @@ def build_chalan_pdf(chalan: dict, po: dict, customer: dict, branding: dict | No
         ("LEFTPADDING", (0, 0), (-1, -1), 2), ("RIGHTPADDING", (0, 0), (-1, -1), 3),
         ("TOPPADDING", (0, 0), (-1, -1), 3), ("BOTTOMPADDING", (0, 0), (-1, -1), 3),
     ]))
-    story.extend([header, Spacer(1, 5 * mm)])
+    story.extend([header, Spacer(1, section_gap)])
 
     head = [
         Paragraph("SR", styles["tableHead"]), Paragraph("BRAND", styles["tableHead"]),
@@ -190,9 +197,10 @@ def build_chalan_pdf(chalan: dict, po: dict, customer: dict, branding: dict | No
     grand_total_label = "GRAND TOTAL (INCOMPLETE)" if has_incomplete_pricing else "GRAND TOTAL"
     grand_total_value = None if has_incomplete_pricing else grand_total
     rows.append(["", "", "", "", "", "", "", Paragraph(grand_total_label, styles["tableTotal"]), Paragraph(_rupee(grand_total_value) if grand_total_value is not None else "—", styles["tableTotal"])])
+    column_weights = (8, 18, 40, 18, 18, 13, 16, 25, 30)
     table = Table(
         rows,
-        colWidths=[8 * mm, 18 * mm, 40 * mm, 18 * mm, 18 * mm, 13 * mm, 16 * mm, 25 * mm, 30 * mm],
+        colWidths=[content_width * weight / sum(column_weights) for weight in column_weights],
         repeatRows=1,
     )
     table_commands = [
@@ -207,7 +215,7 @@ def build_chalan_pdf(chalan: dict, po: dict, customer: dict, branding: dict | No
     if not (chalan.get("items") or []):
         table_commands.append(("SPAN", (0, 1), (8, 1)))
     table.setStyle(TableStyle(table_commands))
-    story.extend([table, Spacer(1, 5 * mm)])
+    story.extend([table, Spacer(1, section_gap)])
 
     vehicle = chalan.get("vehicle_number") or po.get("vehicle_number")
     driver = chalan.get("driver_name") or po.get("driver_name")
@@ -226,14 +234,14 @@ def build_chalan_pdf(chalan: dict, po: dict, customer: dict, branding: dict | No
     details = Table([
         [Paragraph("TRANSPORT", styles["footerLabel"]), Paragraph(_escape(transport), styles["value"])],
         [Paragraph("REMARKS", styles["footerLabel"]), Paragraph(_escape(remarks), styles["value"])],
-    ], colWidths=[28 * mm, 158 * mm])
+    ], colWidths=[label_width, content_width - label_width])
     details.setStyle(TableStyle([
         ("BOX", (0, 0), (-1, -1), 0.6, GRID_BLACK), ("INNERGRID", (0, 0), (-1, -1), 0.35, GRID_BLACK),
         ("VALIGN", (0, 0), (-1, -1), "TOP"),
         ("LEFTPADDING", (0, 0), (-1, -1), 4), ("RIGHTPADDING", (0, 0), (-1, -1), 4),
         ("TOPPADDING", (0, 0), (-1, -1), 4), ("BOTTOMPADDING", (0, 0), (-1, -1), 4),
     ]))
-    story.extend([details, Spacer(1, 6 * mm)])
+    story.extend([details, Spacer(1, section_gap)])
 
     signatures = Table([[
         Paragraph(
@@ -244,30 +252,30 @@ def build_chalan_pdf(chalan: dict, po: dict, customer: dict, branding: dict | No
             f"<b>SUPPLIER REPRESENTATIVE / SIGNATURE</b><br/>{_escape(_first_value(chalan.get('sender_name'), chalan.get('sender_signature_name')))}<br/><br/>Signature: ____________________",
             styles["signature"],
         ),
-    ]], colWidths=[93 * mm, 93 * mm])
+    ]], colWidths=[content_width / 2] * 2)
     signatures.setStyle(TableStyle([
         ("BOX", (0, 0), (-1, -1), 0.7, GRID_BLACK), ("INNERGRID", (0, 0), (-1, -1), 0.5, GRID_BLACK),
         ("VALIGN", (0, 0), (-1, -1), "TOP"),
         ("LEFTPADDING", (0, 0), (-1, -1), 5), ("RIGHTPADDING", (0, 0), (-1, -1), 5),
         ("TOPPADDING", (0, 0), (-1, -1), 5), ("BOTTOMPADDING", (0, 0), (-1, -1), 5),
     ]))
-    story.extend([signatures, Spacer(1, 5 * mm)])
+    story.extend([signatures, Spacer(1, section_gap)])
 
-    story.append(HRFlowable(width="100%", thickness=0.9, color=INK, spaceAfter=2 * mm))
     address_line = b.get("company_address") or DEFAULT_ADDRESS
     email = b.get("footer_email") or DEFAULT_EMAIL
     mobile = format_department_phone(b.get("footer_phone") or DEFAULT_MOBILE, floor_id)
     company_name = b.get("footer_company_name") or "Buildcon House"
-    story.append(Paragraph("COMPANY DETAILS", styles["section"]))
-    story.append(Paragraph(
-        f"{_escape(company_name)} &middot; {_escape(address_line)} &middot; {_escape(email)} &middot; {_escape(mobile)}",
-        styles["footerNote"],
-    ))
+    company_section = [
+        HRFlowable(width="100%", thickness=0.9, color=INK, spaceAfter=2 * mm),
+        Paragraph("COMPANY DETAILS", styles["section"]),
+        Paragraph(f"{_escape(company_name)} &middot; {_escape(address_line)} &middot; {_escape(email)} &middot; {_escape(mobile)}", styles["footerNote"]),
+    ]
     if b.get("signature_name") or b.get("signature_title"):
         signature_line = ", ".join(
             _escape(value) for value in (b.get("signature_name"), b.get("signature_title")) if value
         )
-        story.append(Paragraph(f"For {_escape(company_name)} — {signature_line}", styles["footerNote"]))
+        company_section.append(Paragraph(f"For {_escape(company_name)} — {signature_line}", styles["footerNote"]))
+    story.append(KeepTogether(company_section))
 
     doc.build(story)
     return buf.getvalue()
@@ -295,9 +303,11 @@ def build_tile_chalan_pdf(chalan: dict, branding: dict | None = None) -> bytes:
     heading = ParagraphStyle("tcHeading", parent=styles["Normal"], fontSize=11, leading=14, fontName="Helvetica-Bold")
     small = ParagraphStyle("tcSmall", parent=styles["Normal"], fontSize=7.5, leading=10, textColor=colors.grey)
 
-    flow: list = [_logo_flowable(45), Spacer(1, 3 * mm)]
-    flow.append(brand_partners_table(body, col_width_mm=doc.width / mm / 6, row_height_mm=8))
-    flow.append(Spacer(1, 3 * mm))
+    content_width = doc.width - 12
+    section_gap = 4 * mm
+    flow: list = [_logo_flowable(45), Spacer(1, section_gap)]
+    flow.append(brand_partners_table(body, col_width_mm=content_width / mm / 6, row_height_mm=12))
+    flow.append(Spacer(1, section_gap))
     flow.append(Paragraph(f"<b>Chalan No:</b> {_escape(chalan['number'])} &nbsp;&nbsp; <b>Date:</b> {chalan['generated_at'][:10]} &nbsp;&nbsp; <b>Time:</b> {chalan['generated_at'][11:16]}", body))
     flow.append(HRFlowable(width="100%", thickness=0.5, color=colors.grey, spaceBefore=4, spaceAfter=6))
 
@@ -307,14 +317,14 @@ def build_tile_chalan_pdf(chalan: dict, branding: dict | None = None) -> bytes:
         f"{_escape(chalan.get('delivery_address', ''))}, {_escape(chalan.get('delivery_city', ''))}<br/>"
         f"Reference: {_escape(chalan.get('reference_number') or '—')}", body,
     ))
-    flow.append(Spacer(1, 4 * mm))
+    flow.append(Spacer(1, section_gap))
 
     flow.append(Paragraph("<b>Supplier</b>", heading))
     flow.append(Paragraph(
         f"{_escape(chalan.get('supplier_name', ''))} &nbsp;·&nbsp; {_escape(format_department_phone(chalan.get('supplier_contact'), 'ground-floor') or '—')}<br/>"
         f"{_escape(chalan.get('supplier_address') or '—')}", body,
     ))
-    flow.append(Spacer(1, 5 * mm))
+    flow.append(Spacer(1, section_gap))
 
     # Text columns must be Paragraphs, not bare strings: ReportLab does not
     # wrap a plain string inside a Table cell, it lets it run straight over
@@ -341,7 +351,8 @@ def build_tile_chalan_pdf(chalan: dict, branding: dict | None = None) -> bytes:
     # Use the full printable width. This gives long product names and the
     # explicit Box / Pieces heading room to wrap cleanly rather than making
     # the operational grid look compressed in a landscape document.
-    product_table = Table(table_data, colWidths=[8 * mm, 74 * mm, 32 * mm, 27 * mm, 29 * mm, 38 * mm, 25 * mm])
+    column_weights = (8, 74, 32, 27, 29, 38, 25)
+    product_table = Table(table_data, colWidths=[content_width * weight / sum(column_weights) for weight in column_weights], repeatRows=1)
     product_table.setStyle(TableStyle([
         ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#F2F2F2")),
         ("FONTNAME", (0, 0), (-1, 0), "Helvetica-Bold"),
@@ -352,16 +363,20 @@ def build_tile_chalan_pdf(chalan: dict, branding: dict | None = None) -> bytes:
         ("TOPPADDING", (0, 0), (-1, -1), 5), ("BOTTOMPADDING", (0, 0), (-1, -1), 5),
     ]))
     flow.append(product_table)
-    flow.append(Spacer(1, 8 * mm))
+    flow.append(Spacer(1, section_gap))
 
     signature_table = Table([
         ["Receiver", "Sender"],
-        [_escape(chalan.get("receiver_name") or ""), _escape(chalan.get("sender_name") or "")],
+        [Paragraph(_escape(chalan.get("receiver_name") or ""), body), Paragraph(_escape(chalan.get("sender_name") or ""), body)],
         ["Signature: ____________________", "Signature: ____________________"],
-    ], colWidths=[85 * mm, 85 * mm])
-    signature_table.setStyle(TableStyle([("FONTSIZE", (0, 0), (-1, -1), 9), ("TOPPADDING", (0, 0), (-1, -1), 6)]))
+    ], colWidths=[content_width / 2] * 2)
+    signature_table.setStyle(TableStyle([
+        ("FONTSIZE", (0, 0), (-1, -1), 9),
+        ("TOPPADDING", (0, 0), (-1, -1), 3), ("BOTTOMPADDING", (0, 0), (-1, -1), 3),
+        ("LINEABOVE", (0, 0), (-1, 0), 0.4, colors.grey),
+    ]))
     flow.append(signature_table)
-    flow.append(Spacer(1, 5 * mm))
+    flow.append(Spacer(1, section_gap))
 
     vehicle = chalan.get("vehicle_number") or "—"
     driver = chalan.get("driver_name") or "—"

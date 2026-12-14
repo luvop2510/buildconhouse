@@ -60,3 +60,24 @@ test('critical navigation stays hidden throughout mobile search and returns on b
   await expect(navigation).toBeVisible();
   if (phone) await expect(workspace).toBeVisible();
 });
+
+test('critical mobile controls collapse together and preserve page state', async ({ page }) => {
+  test.skip(page.viewportSize()!.width >= 768, 'Phone navigation only');
+  await customers(page);
+  const navigation = page.getByRole('navigation', { name: 'Primary', exact: true });
+  const toggle = page.getByTestId('workspace-controls-toggle');
+  const floor = page.getByTestId('floor-switcher');
+  const input = page.getByTestId('customers-search');
+  await input.fill('Mobile Customer 2');
+  await input.blur();
+  await expect(navigation).toBeVisible();
+  await toggle.click();
+  await expect(toggle).toHaveAttribute('aria-expanded', 'false');
+  await expect(navigation).toBeHidden();
+  await expect(floor).toBeHidden();
+  await expect(input).toHaveValue('Mobile Customer 2');
+  await expect(page.getByTestId('customer-mobile-2')).toBeVisible();
+  await toggle.click();
+  await expect(navigation).toBeVisible();
+  await expect(floor).toBeVisible();
+});

@@ -13,6 +13,7 @@ import { Text, TextInput } from "@/src/components/AppText";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useBp } from "@/src/design/responsive";
 import { useInputActive } from "@/src/hooks/use-input-active";
+import { useWorkspaceControlsCollapsed } from "@/src/components/mobile/WorkspaceControls";
 import { useEffect, useState, type ReactNode } from "react";
 import { ProductExplorer } from "../catalog/ProductExplorer";
 import { colors, money, spacing } from "@/src/theme/tokens";
@@ -40,13 +41,14 @@ export function QuotationPane({
   const insets = useSafeAreaInsets();
   const { isPhone: viewportPhone } = useBp();
   const inputActive = useInputActive();
+  const controlsCollapsed = useWorkspaceControlsCollapsed();
   const [section, setSection] = useState<"products" | "quotation">("products");
   const [roomsOpen, setRoomsOpen] = useState(false);
   const browsing = browseInline && section === "products";
   useEffect(() => { setRoomsOpen(false); }, [b.s.activeRoom]);
 
   const header = <>
-    {scrollHeader}
+    {controlsCollapsed ? null : scrollHeader}
     {browseInline && mobileWorkspaceCollapsed ? <View style={{ height: 60 }} /> : null}
     {!(browseInline && mobileWorkspaceCollapsed) ? <View style={styles.head}>
         <CustomerDetails />
@@ -99,8 +101,8 @@ export function QuotationPane({
       <View style={[styles.body, browsing && { display: "none" }]}>
         <QuotationCanvas compact={compact} scrollHeader={browseInline && !browsing ? header : undefined} />
       </View>
-      {browsing && roomsOpen ? <View style={styles.browseRooms}><RoomChipRow /></View> : null}
-      {browsing ? (mobileWorkspaceCollapsed || (viewportPhone && inputActive) ? null : <View style={[styles.browseFooter, { paddingBottom: Math.max(10, insets.bottom) }]}>
+      {browsing && roomsOpen && !controlsCollapsed ? <View style={styles.browseRooms}><RoomChipRow /></View> : null}
+      {browsing ? (mobileWorkspaceCollapsed || controlsCollapsed || (viewportPhone && inputActive) ? null : <View style={[styles.browseFooter, { paddingBottom: Math.max(10, insets.bottom) }]}>
         <Pressable style={{ flex: 1, minWidth: 0, minHeight: 44, justifyContent: "center" }} accessibilityRole="button"
           accessibilityLabel={`Adding to ${b.s.activeRoom}. Change room`} accessibilityState={{ expanded: roomsOpen }}
           testID="browse-room-toggle" onPress={() => setRoomsOpen(value => !value)}>

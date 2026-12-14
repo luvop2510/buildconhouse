@@ -259,8 +259,8 @@ def pdf(report, sections, metadata):
     face = RUPEE_FONT or "Helvetica"
     for style in styles.byName.values():
         style.fontName = face
-    styles.add(ParagraphStyle("ReportTitle", fontName=face, fontSize=22, leading=27, textColor=PDF_INK, spaceAfter=10))
-    styles.add(ParagraphStyle("SectionTitle", fontName=face, fontSize=12, leading=16, textColor=PDF_INK, spaceBefore=10, spaceAfter=6, keepWithNext=True))
+    styles.add(ParagraphStyle("ReportTitle", fontName=face, fontSize=22, leading=27, textColor=PDF_INK, spaceAfter=12))
+    styles.add(ParagraphStyle("SectionTitle", fontName=face, fontSize=12, leading=16, textColor=PDF_INK, spaceBefore=12, spaceAfter=6, keepWithNext=True))
     styles.add(ParagraphStyle("SmallReport", fontName=face, fontSize=8, leading=11, textColor=PDF_SECONDARY, spaceAfter=3, wordWrap="CJK"))
     styles.add(ParagraphStyle("DetailCaption", parent=styles["SmallReport"], keepWithNext=True))
     styles.add(ParagraphStyle("CellReport", fontName=face, fontSize=8, leading=10, textColor=PDF_INK, wordWrap="CJK"))
@@ -285,7 +285,6 @@ def pdf(report, sections, metadata):
         active = {"department": "All departments" if floor == "all" else FLOORS.get(floor, floor), **active}
     if active:
         story.append(para(" / ".join(f"{_label(key)}: {value}" for key, value in active.items()), small))
-    story.append(Spacer(1, 8))
     empty_sections = []
     table_style = [("VALIGN", (0, 0), (-1, -1), "TOP"), ("LEFTPADDING", (0, 0), (-1, -1), 5), ("RIGHTPADDING", (0, 0), (-1, -1), 5)]
     pending = []
@@ -430,5 +429,6 @@ def pdf(report, sections, metadata):
         canvas.drawString(36, 22, "Amounts show their currency. Unavailable is not zero.")
         canvas.drawRightString(A4[0] - 36, 22, f"Page {doc.page}")
         canvas.restoreState()
-    SimpleDocTemplate(blob, pagesize=A4, rightMargin=36, leftMargin=36, topMargin=48, bottomMargin=46, allowSplitting=True).build(story, onFirstPage=page_chrome, onLaterPages=page_chrome)
+    SimpleDocTemplate(blob, pagesize=A4, rightMargin=36, leftMargin=36, topMargin=48, bottomMargin=46,
+                      allowSplitting=True).build(story, onFirstPage=page_chrome, onLaterPages=page_chrome)
     return blob.getvalue()

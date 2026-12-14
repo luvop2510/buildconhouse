@@ -152,12 +152,12 @@ def build_pdf(doc: dict) -> tuple[bytes, str]:
     from reportlab.lib import colors
     from reportlab.lib.pagesizes import A4, landscape
     from reportlab.lib.styles import ParagraphStyle
-    from reportlab.platypus import Paragraph, SimpleDocTemplate, Table, TableStyle
+    from reportlab.platypus import Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
     out = BytesIO()
-    page = SimpleDocTemplate(out, pagesize=landscape(A4), rightMargin=24, leftMargin=24, topMargin=28, bottomMargin=28, invariant=1)
+    page = SimpleDocTemplate(out, pagesize=landscape(A4), rightMargin=32, leftMargin=32, topMargin=32, bottomMargin=32, invariant=1)
     text = ParagraphStyle("ledger", fontName="Helvetica", fontSize=9, leading=12)
     paragraph = lambda value: Paragraph(escape(str(value)), text)
-    heading = ParagraphStyle("heading", parent=text, alignment=1, fontSize=12)
+    heading = ParagraphStyle("heading", parent=text, alignment=1, fontSize=14, leading=18, fontName="Helvetica-Bold")
     rows = [[Paragraph(escape(doc["customer_name"]), heading), "", "", "", "", "", ""],
             ["RNB", "DESCRIPTION", "RNB", "DESCRIPTION", "AMOUNT", "RATE", "DATE"]]
     for i in range(max(len(doc["charges"]), len(doc["deposits"]), 5)):
@@ -171,7 +171,8 @@ def build_pdf(doc: dict) -> tuple[bytes, str]:
     total_row = len(rows)
     rows.append([doc["total_payable_rmb"], "", doc["total_received_rmb"], "TOTAL", "", "", ""])
     rows.append(["", "", doc["balance_rmb"], "BALANCE AMOUNT", "", "", ""])
-    table = Table(rows, colWidths=[85, 130, 85, 145, 90, 65, 193 / 2], repeatRows=2)
+    column_weights = (85, 130, 85, 145, 90, 65, 96.5)
+    table = Table(rows, colWidths=[(page.width - 12) * weight / sum(column_weights) for weight in column_weights], repeatRows=2)
     table.setStyle(TableStyle([
         ("SPAN", (0, 0), (-1, 0)), ("ALIGN", (0, 0), (-1, 0), "CENTER"),
         ("BACKGROUND", (0, 1), (-1, 1), colors.HexColor("#c7c9ef")),
@@ -184,6 +185,6 @@ def build_pdf(doc: dict) -> tuple[bytes, str]:
     ]))
     from services.referrer_identity import pdf_reference_label
     reference = pdf_reference_label(doc)
-    header = [paragraph(f"Architect / interior designer: {reference}")] if reference else []
+    header = [paragraph(f"Architect / interior designer: {reference}"), Spacer(1, 10)] if reference else []
     page.build([*header, table])
     return out.getvalue(), f"Furniture-{doc['id']}.pdf"

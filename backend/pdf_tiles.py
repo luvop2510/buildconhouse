@@ -36,7 +36,7 @@ from reportlab.platypus import (
 from pdf_generator import (
     LOGO_PATH, LOGO_RATIO, _draw_footer, _draw_room_watermark, _escape, _item_img, _money, _currency_symbol, _SingleLineParagraph,
     PORTRAIT_A4, QUOTATION_SERIAL_GREY, QUOTATION_WATERMARK_INK_STRENGTH, WATERMARK_INK_STRENGTH,
-    quotation_pdf_filename, _po_final_payment_table, brand_partners_table, prefetch_product_images,
+    quotation_pdf_filename, _po_final_payment_table, brand_partners_table, prefetch_product_images, spaced_cover,
 )
 
 INK = colors.HexColor("#111111")
@@ -191,17 +191,17 @@ def _quantity_label(quantity: float, unit: str) -> str:
 def _tiles_styles() -> dict:
     """Style set shared by both Selection and Quotation — one dict of
     consistently-named keys so the shared page-1 building blocks below
-    (_header_block / _meta_grid / _brand_terms_signature_block) work
+    (_header_block / _meta_grid / _cover_footer_sections) work
     identically for either document."""
     base = getSampleStyleSheet()["Normal"]
     return {
         "titleMain": ParagraphStyle("titleMain", parent=base, fontName="Helvetica-Bold", fontSize=16, leading=17.5, textColor=INK, alignment=2),
         "titleSub": ParagraphStyle("titleSub", parent=base, fontName="Helvetica", fontSize=8, leading=9, textColor=colors.HexColor("#444444"), alignment=2),
-        "metaLabel": ParagraphStyle("metaLabel", parent=base, fontName="Helvetica-Bold", fontSize=9.5, leading=11.5, textColor=INK, alignment=1),
-        "metaValue": ParagraphStyle("metaValue", parent=base, fontName="Helvetica", fontSize=11.5, leading=14, textColor=INK, alignment=1),
-        "intro": ParagraphStyle("intro", parent=base, fontName="Helvetica", fontSize=9, leading=11, textColor=INK, alignment=1),
-        "sectionTitle": ParagraphStyle("sectionTitle", parent=base, fontName="Helvetica-Bold", fontSize=9.2, leading=10.5, textColor=INK, alignment=1),
-        "term": ParagraphStyle("term", parent=base, fontName="Helvetica", fontSize=8, leading=10, textColor=colors.HexColor("#3A3A3A"), alignment=0),
+        "metaLabel": ParagraphStyle("metaLabel", parent=base, fontName="Helvetica-Bold", fontSize=9.5, leading=12, textColor=INK, alignment=1),
+        "metaValue": ParagraphStyle("metaValue", parent=base, fontName="Helvetica", fontSize=11.5, leading=15, textColor=INK, alignment=1),
+        "intro": ParagraphStyle("intro", parent=base, fontName="Helvetica", fontSize=10.5, leading=15, textColor=INK, alignment=1),
+        "sectionTitle": ParagraphStyle("sectionTitle", parent=base, fontName="Helvetica-Bold", fontSize=10.5, leading=13, textColor=INK, alignment=1),
+        "term": ParagraphStyle("term", parent=base, fontName="Helvetica", fontSize=9.6, leading=13, spaceAfter=5, textColor=colors.HexColor("#3A3A3A"), alignment=0),
         "contact": ParagraphStyle("contact", parent=base, fontName="Helvetica", fontSize=9, leading=11, textColor=INK, alignment=1),
         "sigNote": ParagraphStyle("sigNote", parent=base, fontName="Helvetica", fontSize=8, leading=10, textColor=INK, alignment=1),
         "sigLabel": ParagraphStyle("sigLabel", parent=base, fontName="Helvetica-Bold", fontSize=8, leading=10, textColor=INK, alignment=2),
@@ -258,84 +258,63 @@ def _meta_grid(quotation: dict, customer: dict, styles: dict) -> Table:
         [value(pdf_reference_label(quotation)), "", value(quotation.get("attended_by")), value(quotation.get("prepared_by"))],
         [label("ADDRESS"), "", "", ""],
         [value(address), "", "", ""],
-    ], colWidths=[PAGE_W_MM / 4 * mm] * 4, minRowHeights=[6 * mm, 7 * mm, 6 * mm, 7 * mm, 6 * mm, 7 * mm], splitInRow=1)
+    ], colWidths=[PAGE_W_MM / 4 * mm] * 4, minRowHeights=[7.5 * mm, 8.5 * mm] * 3, splitInRow=1)
     table.setStyle(TableStyle([
         ("SPAN", (0, 2), (1, 2)), ("SPAN", (0, 3), (1, 3)),
         ("SPAN", (0, 4), (-1, 4)), ("SPAN", (0, 5), (-1, 5)),
         ("BOX", (0, 0), (-1, -1), 0.7, INK),
         ("INNERGRID", (0, 0), (-1, -1), 0.7, INK),
-        ("VALIGN", (0, 0), (-1, -1), "TOP"),
+        ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
         ("LEFTPADDING", (0, 0), (-1, -1), 4), ("RIGHTPADDING", (0, 0), (-1, -1), 4),
         ("TOPPADDING", (0, 0), (-1, -1), 2), ("BOTTOMPADDING", (0, 0), (-1, -1), 2),
     ]))
     return table
 
 
-def _brand_terms_signature_block(styles: dict, branding: dict, *, density: str = "standard", has_transport_terms: bool = False) -> list:
-    """Terms, contact line and customer signature box.
+def _cover_header(title: str, styles: dict) -> list[Flowable]:
+    return [
+        _header_block(title, "Tiles &amp; Sanitaryware Solutions", styles),
+        Spacer(1, 3 * mm),
+        HRFlowable(width="100%", thickness=1.1, color=INK),
+    ]
 
-    Selection covers have room to breathe, while quotation covers also carry
-    a price summary.  A single fixed vertical rhythm made the latter taller
-    than the printable frame and ReportLab consequently clipped its masthead.
-    Keep every required cover section, but use a compact quotation rhythm.
-    """
-    compact = density == "compact"
-    airy = density == "airy"
-    partner_gap = 0.8 if compact else 1.5
-    after_partner_gap = 2.0 if compact else (6.0 if airy else 4.0)
-    before_terms_gap = 0.5 if compact else 1.0
-    after_terms_gap = 0.6 if compact else (2.0 if airy else 1.3)
-    before_signature_gap = 0.8 if compact else (2.5 if airy else 1.5)
-    term_style = (
-        ParagraphStyle("termCompact", parent=styles["term"], fontSize=8, leading=10)
-        if compact else styles["term"]
-    )
+
+def _cover_footer_sections(styles: dict, branding: dict, *, has_transport_terms: bool = False) -> list[list[Flowable]]:
     email = branding.get("footer_email") or DEFAULT_EMAIL
     mobile = format_department_phone(branding.get("footer_phone") or DEFAULT_MOBILE, "ground-floor")
-    flow: list = [
-        Paragraph("OUR BRAND PARTNERS", styles["sectionTitle"]),
-        Spacer(1, partner_gap * mm),
-        brand_partners_table(styles["cell"], col_width_mm=PAGE_W_MM / 6),
-        # Keep the partner, terms and signature groups visually distinct while
-        # preserving the fixed two-page printed form.
-        Spacer(1, after_partner_gap * mm),
-        Paragraph("TERMS &amp; CONDITIONS", styles["sectionTitle"]),
-        Spacer(1, before_terms_gap * mm),
-    ]
     term_texts = TILES_TERMS.copy()
     if has_transport_terms:
         term_texts[3] = QUOTED_FREIGHT_TERMS
-    term_rows = [
-        [Paragraph(f"{left}. {term_texts[left - 1]}", term_style), Paragraph(f"{right}. {term_texts[right - 1]}", term_style)]
-        for left, right in zip(range(1, 7), range(7, 13))
-    ]
-    terms = Table(term_rows, colWidths=[PAGE_W_MM / 2 * mm] * 2)
+    paragraphs = [Paragraph(f"{number}. {term}", styles["term"]) for number, term in enumerate(term_texts, 1)]
+    terms = Table([[paragraphs[:6], paragraphs[6:]]], colWidths=[PAGE_W_MM / 2 * mm] * 2)
     terms.setStyle(TableStyle([
         ("VALIGN", (0, 0), (-1, -1), "TOP"),
-        ("LEFTPADDING", (0, 0), (-1, -1), 0), ("RIGHTPADDING", (0, 0), (-1, -1), 3),
-        ("TOPPADDING", (0, 0), (-1, -1), 0), ("BOTTOMPADDING", (0, 0), (-1, -1), 0 if compact else 0.7),
+        ("LEFTPADDING", (0, 0), (-1, -1), 4), ("RIGHTPADDING", (0, 0), (-1, -1), 4),
+        ("TOPPADDING", (0, 0), (-1, -1), 0), ("BOTTOMPADDING", (0, 0), (-1, -1), 0),
     ]))
-    flow.append(terms)
-    flow.append(Spacer(1, after_terms_gap * mm))
-    flow.append(Paragraph(
+    contact = Paragraph(
         f"For general enquiries: <b>M: {_escape(mobile)}</b> &nbsp;|&nbsp; <b>Email: {_escape(email)}</b>",
         styles["contact"],
-    ))
-    flow.append(Spacer(1, before_signature_gap * mm))
+    )
     signature = Table(
         [[
             Paragraph("I/We have reviewed and agree to the terms and conditions mentioned in this quotation.", styles["sigNote"]),
             Paragraph("CUSTOMER SIGNATURE &amp; DATE", styles["sigLabel"]),
         ]],
-        colWidths=[128 * mm, 66 * mm], minRowHeights=[11 * mm],
+        colWidths=[128 * mm, 66 * mm], minRowHeights=[19 * mm],
     )
     signature.setStyle(TableStyle([
         ("BOX", (0, 0), (-1, -1), 0.6, GRID),
-        ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
-        ("LEFTPADDING", (0, 0), (-1, -1), 4), ("RIGHTPADDING", (0, 0), (-1, -1), 4),
+        ("VALIGN", (0, 0), (-1, -1), "BOTTOM"),
+        ("LEFTPADDING", (0, 0), (-1, -1), 6), ("RIGHTPADDING", (0, 0), (-1, -1), 6),
+        ("BOTTOMPADDING", (0, 0), (-1, -1), 8),
     ]))
-    flow.append(signature)
-    return flow
+    return [
+        [Paragraph("OUR BRAND PARTNERS", styles["sectionTitle"]), Spacer(1, 2 * mm),
+         brand_partners_table(styles["cell"], col_width_mm=PAGE_W_MM / 6)],
+        [Paragraph("TERMS &amp; CONDITIONS", styles["sectionTitle"]), Spacer(1, 3 * mm), terms],
+        [contact, Spacer(1, 4 * mm), signature],
+    ]
 
 
 def _price_summary_table(total_quantity: str, subtotal: float, transportation_fee: float | None, total_quote: float, styles: dict, *,
@@ -348,7 +327,7 @@ def _price_summary_table(total_quantity: str, subtotal: float, transportation_fe
     if transportation_fee is not None:
         rows.append([Paragraph("TRANSPORTATION", styles["sumLabel"]), _SingleLineParagraph(_rupee(transportation_fee), styles["sumValue"])])
     rows.append([Paragraph(f"TOTAL QUOTE ({_currency_symbol()})", styles["sumRed"]), _SingleLineParagraph(_rupee(total_quote), styles["sumRed"])])
-    table = Table(rows, colWidths=[130 * mm, 64 * mm], rowHeights=[5.5 * mm] * len(rows), hAlign="CENTER")
+    table = Table(rows, colWidths=[130 * mm, 64 * mm], minRowHeights=[6.5 * mm] * len(rows), hAlign="CENTER")
     table.setStyle(TableStyle([
         ("GRID", (0, 0), (-1, -1), 0.6, GRID),
         ("ALIGN", (0, 0), (-1, -1), "CENTER"),
@@ -388,36 +367,16 @@ def build_tiles_selection_pdf(quotation: dict, customer: dict, branding: dict | 
     styles = _tiles_styles()
     items = quotation.get("items") or []
 
-    story: list = [
-        _header_block("PRODUCT SELECTION", "Tiles &amp; Sanitaryware Solutions", styles),
-        Spacer(1, 2 * mm),
-        HRFlowable(width="100%", thickness=1.1, color=INK, spaceAfter=2.5 * mm),
-        _meta_grid(quotation, customer, styles),
-        Spacer(1, 2.5 * mm),
-        Paragraph(
+    story = spaced_cover([
+        _cover_header("PRODUCT SELECTION", styles),
+        [_meta_grid(quotation, customer, styles)],
+        [Paragraph(
             "Dear Sir/Madam, thank you for your interest in our products. Please find below the products shortlisted "
             "as per your selection, for your review and confirmation.",
             styles["intro"],
-        ),
-        Spacer(1, 2.5 * mm),
-    ]
-    # The selection cover has no price summary, so the standard rhythm gives
-    # every group breathing room while still keeping the masthead inside the
-    # printable first-page frame.
-    cover_body_start = len(story)
-    story.extend(_brand_terms_signature_block(styles, b, density="airy"))
-
-    # Fill the cover down to the footer without forcing Product Details onto it.
-    # Measure the actual wrapped customer/reference content: long values use
-    # the space themselves, while short covers get breathing room between
-    # sections. ReportLab frames reserve six points on each vertical edge.
-    content_height = sum(flowable.wrap(doc.width - 12, doc.height)[1]
-                         + flowable.getSpaceBefore() + flowable.getSpaceAfter()
-                         for flowable in story)
-    remaining = max(0, doc.height - 24 - content_height)
-    if remaining:
-        for offset in (10, 7, 3):
-            story.insert(cover_body_start + offset, Spacer(1, remaining / 3))
+        )],
+        *_cover_footer_sections(styles, b),
+    ], doc.width - 12, doc.height - 12, max_gap=10 * mm)
 
     # Product selection is a standalone cover; details begin on the next page.
     story.append(PageBreak())
@@ -554,38 +513,35 @@ def build_tiles_quotation_pdf(quotation: dict, customer: dict, branding: dict | 
         unit_prices = [float(item.get("unit_price") or 0) for item in items]
         line_totals = [float(item.get("net_amount") if item.get("net_amount") is not None else float(item.get("qty") or 0) * rate)
                        for item, rate in zip(items, unit_prices, strict=True)]
-        story: list = [
-            _header_block("PRODUCT QUOTATION", "Tiles &amp; Sanitaryware Solutions", styles),
-            Spacer(1, 2 * mm),
-            HRFlowable(width="100%", thickness=1.1, color=INK, spaceAfter=2.5 * mm),
-            Paragraph(f"<b>Customer:</b> {_escape(customer.get('name') or quotation.get('customer_name'))}", styles["cell"]),
-            Paragraph(f"<b>Quotation:</b> {_escape(quotation.get('number'))}", styles["cell"]),
-            Spacer(1, 4 * mm),
-            Paragraph("PRICE &amp; PAYMENT SUMMARY", styles["sectionTitle"]),
-            Spacer(1, 2 * mm),
-            _price_summary_table(total_quantity, item_subtotal, transportation_fee, total_quote, styles, quantity_label=quantity_label),
-            Spacer(1, 3 * mm),
-            _po_final_payment_table(quotation, styles["cell"], PAGE_W_MM),
+        cover_sections = [
+            _cover_header("PRODUCT QUOTATION", styles),
+            [
+                Paragraph(f"<b>Customer:</b> {_escape(customer.get('name') or quotation.get('customer_name'))}", styles["cell"]),
+                Spacer(1, 1.5 * mm),
+                Paragraph(f"<b>Quotation:</b> {_escape(quotation.get('number'))}", styles["cell"]),
+            ],
+            [
+                Paragraph("PRICE &amp; PAYMENT SUMMARY", styles["sectionTitle"]),
+                Spacer(1, 3 * mm),
+                _price_summary_table(total_quantity, item_subtotal, transportation_fee, total_quote, styles, quantity_label=quantity_label),
+                Spacer(1, 4 * mm),
+                _po_final_payment_table(quotation, styles["cell"], PAGE_W_MM),
+            ],
         ]
     else:
-        story: list = [
-            _header_block("PRODUCT QUOTATION", "Tiles &amp; Sanitaryware Solutions", styles),
-            Spacer(1, 2 * mm),
-            HRFlowable(width="100%", thickness=1.1, color=INK, spaceAfter=2.5 * mm),
-            _meta_grid(quotation, customer, styles),
-            Spacer(1, 2.5 * mm),
-            Paragraph(
+        cover_sections = [
+            _cover_header("PRODUCT QUOTATION", styles),
+            [_meta_grid(quotation, customer, styles)],
+            [Paragraph(
                 "Dear Sir/Madam, thank you for your interest in our products. We are pleased to offer our most competitive "
                 "rates for premium tiles and sanitaryware, prepared as per your selection.",
                 styles["intro"],
-            ),
-            Spacer(1, 2.5 * mm),
-            Paragraph("PRICE SUMMARY", styles["sectionTitle"]),
-            Spacer(1, 1 * mm),
-            _price_summary_table(total_quantity, item_subtotal, None, total_quote, styles, quantity_label=quantity_label),
-            Spacer(1, 2.5 * mm),
+            )],
+            [Paragraph("PRICE SUMMARY", styles["sectionTitle"]), Spacer(1, 2 * mm),
+             _price_summary_table(total_quantity, item_subtotal, None, total_quote, styles, quantity_label=quantity_label)],
+            *_cover_footer_sections(styles, b, has_transport_terms=bool(transport_status or transport_note)),
         ]
-        story.extend(_brand_terms_signature_block(styles, b, density="compact", has_transport_terms=bool(transport_status or transport_note)))
+    story = spaced_cover(cover_sections, doc.width - 12, doc.height - 12, max_gap=10 * mm)
 
     # --- PRODUCT DETAILS (page 2+) — one flowing table, auto-paginates ------
     story.append(PageBreak())
