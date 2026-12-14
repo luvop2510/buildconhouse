@@ -115,7 +115,10 @@ def test_first_tile_selection_moves_directly_and_creates_one_order_with_real_mon
         pytest.skip("Explicit run-owned local tile replica required")
     assert os.environ.get("PYTHON_DOTENV_DISABLED") == "1"
     import sys
+    from io import BytesIO
     from pathlib import Path
+    from pypdf import PdfReader
+    import pdf_tiles
     import auth
     import db as connection
     from models import UserPublic
@@ -142,6 +145,7 @@ def test_first_tile_selection_moves_directly_and_creates_one_order_with_real_mon
             pass
         monkeypatch.setattr(quotes, "reconcile_followups_admitted", noop)
         monkeypatch.setattr(outbox, "notify", noop)
+        monkeypatch.setattr(pdf_tiles, "prefetch_product_images", lambda _: {})
         actor = UserPublic(id="local-tile-order-qa", full_name="Local tile QA", role="owner",
                            floor_ids=["ground-floor"], active_floor_id="ground-floor")
         app = FastAPI()
@@ -155,35 +159,52 @@ def test_first_tile_selection_moves_directly_and_creates_one_order_with_real_mon
             await database.brands.insert_one({"id": "brand-local", "name": "Local tile brand", "floor_id": "ground-floor"})
             await database.products.insert_one({"id": "product-local", "sku": "QA-TILE", "name": "Synthetic tile",
                 "floor_id": "ground-floor", "brand_id": "brand-local", "category_id": "tiles",
-                "price": 100, "mrp": 100, "specs": {}, "active": True})
+                "price": 100, "mrp": 100, "specs": {}, "active": True, "images": ["https://fixture.invalid/tile.jpg"]})
             key = str(uuid4())
             async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://local-qa") as http:
                 contact = await http.post("/api/customers", json={"name": "Synthetic tile buyer", "client_draft_id": key})
                 assert contact.status_code == 200, contact.text
                 selection = await http.post("/api/quotations", json={
                     "customer_id": contact.json()["id"], "doc_type": "tiles_selection", "client_draft_id": key,
+                    "attended_by": "Sales Attendant Fixture", "prepared_by": "Tile Preparer Fixture",
                     "address_snapshot": "Synthetic site address", "items": [{"product_id": "product-local",
                     "sku": "QA-TILE", "name": "Synthetic tile", "qty": 2, "unit_price": 100,
                     "rate_box": 100, "quantity_unit": "Box"}],
                 })
                 assert selection.status_code == 200, selection.text
                 qid = selection.json()["id"]
+                async def pdf_text():
+                    pdf = await http.get(f"/api/quotations/{qid}/pdf")
+                    assert pdf.status_code == 200, pdf.text
+                    return " ".join(" ".join(page.extract_text().split()) for page in PdfReader(BytesIO(pdf.content)).pages)
+
+                def verify_staff(text):
+                    for value in ("ATTENDED BY", "PREPARED BY", "Sales Attendant Fixture", "Tile Preparer Fixture", "Synthetic site address"):
+                        assert value in text
+
+                selection_pdf = await pdf_text()
+                assert "PRODUCT SELECTION" in selection_pdf
+                verify_staff(selection_pdf)
                 moved = await http.post(f"/api/quotations/{qid}/move-to-quotation")
                 assert moved.status_code == 200, moved.text
+                reopened = await http.get(f"/api/quotations/{qid}?view=editor")
+                assert reopened.status_code == 200, reopened.text
+                assert reopened.json()["attended_by"] == "Sales Attendant Fixture"
+                assert reopened.json()["prepared_by"] == "Tile Preparer Fixture"
                 if mixed:
                     await database.products.insert_one({
                         "id": "chemical-local", "sku": "QA-ADHESIVE", "name": "Synthetic adhesive",
                         "floor_id": "ground-floor", "brand_id": "brand-local", "category_id": "chemicals",
                         "price": 775, "mrp": 1350, "active": True,
                         "specs": {"product_type": "tiles_chemicals", "price_unit": "bag",
-                                  "package_weight_kg": 25, "packaging_unit": "Bag"},
+                                  "package_weight_kg": 25, "packaging_unit": "Bag", "minimum_purchase_quantity": 225},
                     })
                     quote = moved.json()
                     saved = await http.patch(f"/api/quotations/{qid}", json={
                         "expected_updated_at": quote["updated_at"], "transportation_fee": 600,
                         "items": [*quote["items"], {
                             "product_id": "chemical-local", "sku": "QA-ADHESIVE", "name": "Synthetic adhesive",
-                            "qty": 50, "offer_rate": 760, "quantity_unit": "Bag",
+                            "qty": 50, "base_rate_per_bag": 780, "offer_rate": 760, "quantity_unit": "Bag",
                         }],
                     })
                     assert saved.status_code == 200, saved.text
@@ -192,12 +213,18 @@ def test_first_tile_selection_moves_directly_and_creates_one_order_with_real_mon
                     assert quote["grand_total"] == 38800
                     assert quote["items"][-1]["unit_price"] == 760
                     assert quote["items"][-1]["catalog_price"] == 775
+                    assert quote["items"][-1]["base_rate_per_bag"] == 780
                     await database.products.update_one({"id": "chemical-local"}, {"$set": {"price": 800}})
                     sent = await http.post(f"/api/quotations/{qid}/mark-sent", json={
                         "expected_updated_at": quote["updated_at"], "followup_days": 2,
                     })
                     assert sent.status_code == 200, sent.text
                     assert sent.json()["items"][-1]["catalog_price"] == 775
+                quote_pdf = await pdf_text()
+                assert "PRODUCT QUOTATION" in quote_pdf
+                verify_staff(quote_pdf)
+                if mixed:
+                    assert "₹ 780.00 ₹ 760.00 50 ₹ 38,000.00" in quote_pdf
                 preview = await http.get(f"/api/quotations/{qid}/place-order/preview")
                 assert preview.status_code == 200, preview.text
                 review = preview.json().get("price_review") or {}
@@ -216,6 +243,7 @@ def test_first_tile_selection_moves_directly_and_creates_one_order_with_real_mon
                     chemical = next(item for item in purchase["items"] if item["product_id"] == "chemical-local")
                     assert (chemical["qty"], chemical["quantity_unit"], chemical["unit_cost"]) == (50, "Bag", 760)
                     assert chemical["package_weight_kg"] == 25
+                    assert chemical["quotation_base_rate_per_bag"] == 780
                     customer_order = await database.customer_orders.find_one({})
                     assert customer_order["quantities_by_unit"] == {"Box": 2, "Bag": 50}
                     assert customer_order["total_value"] == 38800

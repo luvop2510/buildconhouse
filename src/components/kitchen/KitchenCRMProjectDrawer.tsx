@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useId, useState } from "react";
 import { Pressable, View } from "react-native";
 import { usePathname } from "expo-router";
 import Feather from "@expo/vector-icons/Feather";
@@ -8,6 +8,8 @@ import { ReferrerField, type ReferrerValue } from "@/src/components/customer/Ref
 import { Overlay } from "@/src/design/Overlay";
 import { NavigationLink } from "@/src/design/NavigationLink";
 import { useBp } from "@/src/design/responsive";
+import { useCustomerMergeAccess } from "@/src/hooks/use-customer-delete-access";
+import { useActionAccess } from "@/src/hooks/use-permissions";
 import { KITCHEN_FLOOR_ID } from "@/src/constants/floors";
 import { kitchenCRMOverviewApi, useKitchenCRMRevision, type KitchenCRMDetails, type KitchenCRMProject } from "@/src/api/kitchenCRMOverview";
 import { kitchenDisplayStage, kitchenProjectsApi, KITCHEN_VISIBLE_STAGES, STAGE_LABELS, type KitchenStage } from "@/src/api/kitchenProjects";
@@ -29,12 +31,18 @@ const detailLabels: Record<keyof KitchenCRMDetails, string> = {
 const editFields = ["project_site", "city", "source", "budget", "site_address"] as const;
 const leadFields = ["project_site", "source"] as const;
 
-export function KitchenCRMProjectDrawer({ projectId, onClose }: { projectId: string | null; onClose: () => void }) {
-  return projectId ? <ProjectDrawer key={projectId} id={projectId} onClose={onClose} /> : null;
+export function KitchenCRMProjectDrawer({ projectId, onClose, returnTo }: { projectId: string | null; onClose: () => void; returnTo?: string }) {
+  return projectId ? <ProjectDrawer key={projectId} id={projectId} onClose={onClose} returnTo={returnTo} /> : null;
 }
 
-function ProjectDrawer({ id, onClose }: { id: string; onClose: () => void }) {
-  const { isPhone } = useBp();
+function ProjectDrawer({ id, onClose, returnTo }: { id: string; onClose: () => void; returnTo?: string }) {
+  const { isPhone, isTablet, isDesktop } = useBp();
+  const mergeGranted = useCustomerMergeAccess();
+  const canViewCustomers = useActionAccess("customers", "view", true);
+  const canManageCustomer = mergeGranted && canViewCustomers;
+  const detailsId = useId();
+  const [detailsExpanded, setDetailsExpanded] = useState(false);
+  const showDetails = isDesktop || detailsExpanded;
   const pathname = usePathname();
   const [project, setProject] = useState<KitchenCRMProject | null>(null);
   const [next, setNext] = useState<KitchenReminder | null>(null);
@@ -76,14 +84,24 @@ function ProjectDrawer({ id, onClose }: { id: string; onClose: () => void }) {
       else refresh();
     });
   };
+  const projectActions = stage && project ? <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 12 }}>
+    <NavigationLink href={`/kitchen/${encodeURIComponent(id)}/stages/${stage}?details=1&returnTo=${encodeURIComponent(returnTo || pathname)}` as any}
+      onPress={onClose} testID="kitchen-crm-full-project" style={{ flexDirection: "row", gap: 8, alignItems: "center", minHeight: 44 }}>
+      <Text style={[type.bodyStrong, { color: colors.brand }]}>View full project</Text><Feather name="arrow-right" size={16} color={colors.brand} />
+    </NavigationLink>
+    {canManageCustomer && project.customer.id ? <NavigationLink href={`/customers/${encodeURIComponent(project.customer.id)}` as any}
+      onPress={onClose} testID="kitchen-crm-manage-customer" style={{ justifyContent: "center", minHeight: 44 }}>
+      <Text style={[type.captionStrong, { color: colors.brand }]}>Manage customer</Text>
+    </NavigationLink> : null}
+  </View> : null;
   return <Overlay open onClose={onClose} title="Project details"
     subtitle={project ? [project.project_type, stage && STAGE_LABELS[stage]].filter(Boolean).join(" · ") : undefined}
-    presentation={isPhone ? "fullscreen" : "drawer"} width={570}
+    presentation={isPhone ? "fullscreen" : "drawer"} width={isTablet ? 500 : 570}
     dismissable={mode === "view" && !submission.busy} dismissOnBackdrop={false} testID="kitchen-crm-project-drawer">
     {error ? <ErrorState title="Project unavailable" subtitle={error} onRetry={refresh} /> : !project ? <LoadingState label="Loading project…" /> : <>
       <View style={{ flexDirection: "row", gap: 12, alignItems: "center" }}>
         <View accessible={false} style={{ backgroundColor: colors.brandTintStrong, borderRadius: 22, width: 44, height: 44, alignItems: "center", justifyContent: "center" }}>
-          <Text style={[type.label, { color: colors.brand }]}>{project.customer.name.trim().split(/\s+/).slice(0, 2).map(part => part[0]).join("").toUpperCase()}</Text>
+          <Text style={[type.label, { color: colors.brand }]}>{project.customer.name.trim().split(/\s+/).slice(0, 2).map(part => part[0] || "").join("").toUpperCase()}</Text>
         </View>
         <View style={{ flex: 1, minWidth: 0 }}>
           <Text style={type.titleSm}>{project.customer.name}</Text>
@@ -94,6 +112,7 @@ function ProjectDrawer({ id, onClose }: { id: string; onClose: () => void }) {
         : mode === "followup" ? <KitchenReminderForm projectId={id} onCancel={() => setMode("view")} onSaved={() => { setMode("view"); refresh(); }} />
         : mode === "reschedule" && next ? <KitchenPostponeForm reminder={next} onCancel={() => setMode("view")} onSaved={() => { setMode("view"); refresh(); }} />
         : <>
+          {!isDesktop ? projectActions : null}
           <View role="group" accessibilityLabel="Project stage" style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
             {KITCHEN_VISIBLE_STAGES.map(item => <View key={item} style={{ flexBasis: "22%", flexGrow: 1, minWidth: 66 }}>
               <Pressable accessibilityRole="button" accessibilityLabel={item === "cad" ? "Plans (CAD File)" : stageText(item)}
@@ -140,21 +159,24 @@ function ProjectDrawer({ id, onClose }: { id: string; onClose: () => void }) {
           </View>
           <KitchenPanel>
             <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", justifyContent: "space-between", gap: 6 }}>
-              <Text style={type.titleSm} accessibilityRole="header" aria-level={3}>More details</Text>
-              {(project.permissions.can_edit_details ?? project.permissions.can_update) ? <Button label="Edit details" variant="outline" size="sm" onPress={() => setMode("details")} testID="kitchen-crm-edit-details" /> : null}
+              {isDesktop ? <Text style={type.titleSm} accessibilityRole="header" aria-level={3}>More details</Text> :
+                <Pressable accessibilityRole="button" accessibilityLabel="More details" accessibilityState={{ expanded: showDetails }} aria-expanded={showDetails} aria-controls={detailsId}
+                  onPress={() => setDetailsExpanded(value => !value)} testID="kitchen-crm-more-details"
+                  style={{ minHeight: 44, flex: 1, minWidth: 0, flexDirection: "row", alignItems: "center", gap: 8 }}>
+                  <Text style={[type.titleSm, { flex: 1 }]}>More details</Text>
+                  <Feather accessible={false} name={showDetails ? "chevron-up" : "chevron-down"} size={18} color={colors.onSurfaceMuted} />
+                </Pressable>}
+              {showDetails && (project.permissions.can_edit_details ?? project.permissions.can_update) ? <Button label="Edit details" variant="outline" size="sm" onPress={() => setMode("details")} testID="kitchen-crm-edit-details" /> : null}
             </View>
-            <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 12 }}>
+            {showDetails ? <View nativeID={detailsId} style={{ flexDirection: "row", flexWrap: "wrap", gap: 12 }}>
               {(Object.keys(detailLabels) as (keyof KitchenCRMDetails)[]).filter(key => key !== "enquiry_notes" || project.details.enquiry_notes).map(key => <View key={key} style={{ flexBasis: key === "stage_basis" || key === "enquiry_notes" ? "100%" : "44%", flexGrow: 1, minWidth: 0, gap: 2 }}>
                 <Text style={type.caption}>{detailLabels[key]}</Text>
                 <Text style={type.bodySm}>{key === "lead_date" || key === "first_showroom_visit" ? displayDate(project.details[key]) : project.details[key] || "—"}</Text>
               </View>)}
-            </View>
+            </View> : null}
           </KitchenPanel>
           <KitchenCRMTimeline entries={project.history} />
-          <NavigationLink href={`/kitchen/${encodeURIComponent(id)}/stages/${stage}?details=1&returnTo=${encodeURIComponent(pathname)}` as any}
-            onPress={onClose} style={{ flexDirection: "row", gap: 8, alignItems: "center", minHeight: 44 }}>
-            <Text style={[type.bodyStrong, { color: colors.brand }]}>View full project</Text><Feather name="arrow-right" size={16} color={colors.brand} />
-          </NavigationLink>
+          {isDesktop ? projectActions : null}
         </>}
     </>}
   </Overlay>;

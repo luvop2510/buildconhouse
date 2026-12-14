@@ -24,6 +24,11 @@ def is_bag_quote_item(item: dict) -> bool:
     return str(item.get("quantity_unit") or "").strip().lower() in {"bag", "bags"} or item.get("price_basis") == "bag"
 
 
+def chemical_base_rate(item: dict) -> float | None:
+    rate = item.get("base_rate_per_bag")
+    return rate if rate is not None else item.get("catalog_price")
+
+
 def quote_packaging_name(item: dict) -> str:
     return str(item.get("packaging_unit") or "Bag").strip() or "Bag"
 

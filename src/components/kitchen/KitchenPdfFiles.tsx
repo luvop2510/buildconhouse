@@ -1,5 +1,5 @@
 import { createElement, useEffect, useRef, useState } from "react";
-import { ActivityIndicator, Platform, View } from "react-native";
+import { Platform, View } from "react-native";
 import * as DocumentPicker from "expo-document-picker";
 import { Text } from "@/src/components/AppText";
 import { kitchenProjectsApi, type KitchenAttachment, type KitchenOwnFileTransfer, type KitchenProject } from "@/src/api/kitchenProjects";
@@ -7,8 +7,9 @@ import { ErrorNotice, displayDate } from "./shared";
 import { KitchenDateField, KitchenOption } from "./KitchenFilters";
 import { useKitchenDraft, useKitchenProject } from "./KitchenProjectState";
 import { downloadKitchenFile, uploadKitchenFile, KITCHEN_MAX_PDF_BYTES, KITCHEN_MAX_FILE_BYTES } from "./KitchenFileTransport";
-import { KitchenButton as Button, kitchenType as type } from "./KitchenPrimitives";
+import { KitchenButton as Button, KitchenFileFeedback, kitchenType as type } from "./KitchenPrimitives";
 import { kitchenApprovalDate } from "./KitchenVersions";
+import { useBp } from "@/src/design/responsive";
 import { colors, spacing } from "@/src/theme/tokens";
 import { KitchenFileDrop } from "./KitchenFileDrop";
 import { subscribeApiCacheInvalidation } from "@/src/api/client";
@@ -31,7 +32,9 @@ export function KitchenPdfRecordDate({ project, file, testID }: { project: Kitch
 }
 
 export function KitchenPdfFile({ project, file, selected, onSelect, disabled, testID, photo = false, bordered = false, editableDate = true }: { editableDate?: boolean; bordered?: boolean; photo?: boolean; project: KitchenProject; file: KitchenAttachment; selected?: boolean; onSelect?: () => void; disabled?: boolean; testID: string }) {
+  const { isPhone } = useBp();
   const [busy, setBusy] = useState(false);
+  const [downloadProgress, setDownloadProgress] = useState<number | null>(null);
   const [error, setError] = useState<string | null>(null);
   const pending = useRef(false);
   const [dragUrl, setDragUrl] = useState<string | null>(null);
@@ -47,17 +50,17 @@ export function KitchenPdfFile({ project, file, selected, onSelect, disabled, te
   const download = async (open: boolean) => {
     if (pending.current) return;
     pending.current = true;
-    setBusy(true); setError(null);
+    setBusy(true); setError(null); setDownloadProgress(0);
     // Reserve the preview during the tap so browsers can open it after verification.
     const preview = open && Platform.OS === "web" ? window.open("about:blank", "_blank") : undefined;
     if (preview) preview.opener = null;
     try {
       if (open && Platform.OS === "web" && !preview) throw new Error(`Allow this browser to open a ${photo ? "photo" : "PDF"} preview, then try again.`);
-      await downloadKitchenFile(project.id, file, () => {}, preview || undefined, open ? "open" : "download");
+      await downloadKitchenFile(project.id, file, setDownloadProgress, preview || undefined, open ? "open" : "download");
     } catch (failure) {
       preview?.close();
       setError(failure instanceof Error ? failure.message : `The ${photo ? "photo" : "PDF"} could not be opened. Try again.`);
-    } finally { pending.current = false; setBusy(false); }
+    } finally { pending.current = false; setBusy(false); setDownloadProgress(null); }
   };
   const restricted = !photo && project.permissions?.restricted;
   const canOpen = !restricted || project.permissions?.can_open_pdf === true;
@@ -90,6 +93,7 @@ export function KitchenPdfFile({ project, file, selected, onSelect, disabled, te
       {canDownload ? <Button label={photo ? "Download photo" : "Download PDF"} variant="secondary" disabled={busy} onPress={() => void download(false)} testID={`${testID}-download`} /> : null}
       {Platform.OS === "web" && !photo && canDownload ? dragUrl ? createElement("a", { href: dragUrl, download: file.filename, draggable: true, "data-testid": `${testID}-drag`, onDragStart: (event: React.DragEvent<HTMLAnchorElement>) => { event.dataTransfer.effectAllowed = "copy"; if (dragFileRef.current) event.dataTransfer.items.add(dragFileRef.current); event.dataTransfer.setData("DownloadURL", `application/pdf:${file.filename.replace(/[:/\\]/g, "_")}:${dragUrl}`); }, style: { padding: 12, border: "1px solid #888", borderRadius: 6, color: "inherit" } }, "Drag PDF or save") : <Button label="Prepare PDF to drag" variant="secondary" disabled={busy} onPress={() => void prepareDrag()} testID={`${testID}-prepare-drag`} /> : null}
     </View>
+    {isPhone && downloadProgress != null ? <KitchenFileFeedback progress={downloadProgress ? `Reading file · ${downloadProgress}%` : "Opening secure file…"} testID={`${testID}-download-progress`} /> : null}
     {error ? <Text accessibilityRole="alert" style={type.bodyMuted}>{error}</Text> : null}
   </View>;
 }
@@ -113,6 +117,7 @@ export function KitchenPdfFiles({ project, attachmentIds, finalId, onAdd, onSele
   const currentRecordDate = useRef(recordDate);
   currentRecordDate.current = recordDate;
   const [progress, setProgress] = useState(0);
+  const [receipt, setReceipt] = useState<{ scope: string; filename: string } | null>(null);
   const scopeKey = `${project.id}:${draftKey}`;
   const scope = useRef({ key: scopeKey, live: true });
   if (scope.current.key !== scopeKey) scope.current = { key: scopeKey, live: true };
@@ -147,7 +152,7 @@ export function KitchenPdfFiles({ project, attachmentIds, finalId, onAdd, onSele
     const currentScope = scope.current;
     try {
       const result = await DocumentPicker.getDocumentAsync({ type: photo ? ["image/jpeg", "image/png"] : "application/pdf", copyToCacheDirectory: true, multiple: photo });
-      if (!result.canceled && currentScope.live && scope.current === currentScope) { submission.clearFeedback(); setPicked(result.assets[0]); setPhotoQueue(photo ? result.assets.slice(1) : []); setUploadedFile(null); }
+      if (!result.canceled && currentScope.live && scope.current === currentScope) { submission.clearFeedback(); setReceipt(null); setPicked(result.assets[0]); setPhotoQueue(photo ? result.assets.slice(1) : []); setUploadedFile(null); }
     } catch { if (currentScope.live && scope.current === currentScope) submission.setError(`The ${noun} picker could not open. Try again.`); }
   };
   const upload = async () => {
@@ -158,7 +163,7 @@ export function KitchenPdfFiles({ project, attachmentIds, finalId, onAdd, onSele
     const input = { id: project.id, uri: picked.uri, name: picked.name, size: picked.size };
     const fingerprint = JSON.stringify(input);
     let addedFileId = uploadedFile?.fingerprint === fingerprint ? uploadedFile.id : undefined;
-    pending.current = true; setOperation({ scope: scopeKey, kind: "upload" }); setProgress(addedFileId ? 100 : 0);
+    pending.current = true; setReceipt(null); setOperation({ scope: scopeKey, kind: "upload" }); setProgress(addedFileId ? 100 : 0);
     try {
       submission.clearFeedback();
       if (!addedFileId) {
@@ -190,6 +195,7 @@ export function KitchenPdfFiles({ project, attachmentIds, finalId, onAdd, onSele
         submission.setError(`The ${noun} uploaded. Its stage entry is waiting to be saved. Retry to finish; the saved file will be reused.`);
         return;
       }
+      setReceipt({ scope: scopeKey, filename: picked.name });
       setPicked(photo ? photoQueue[0] || null : null); setPhotoQueue(photoQueue.slice(1)); setUploadedFile(null); setProgress(0);
       if (!photo && currentRecordDate.current === submittedDate) resetDraftValue(`${draftKey}.recordDate`);
     } catch (failure) {
@@ -216,7 +222,7 @@ export function KitchenPdfFiles({ project, attachmentIds, finalId, onAdd, onSele
     {included.map(file => <KitchenPdfFile key={file.id} project={project} file={file} photo={photo} bordered={quotationSection} editableDate selected={!photo && file.id === finalId} onSelect={photo || !onSelect ? undefined : () => onSelect(file.id)} disabled={disabled || selectionDisabled || busy} testID={`${testID}-${file.id}`} />)}
     {!photo && canChoose && project.permissions?.can_update !== false && !project.lifecycle_status ? <KitchenDateField label="PDF upload date" value={recordDate || ""} onChange={setRecordDate} defaultToToday={false} disabled={deletionReview} testID={`${testID}-upload-date`} /> : null}
     {!disabled && canChoose ? <>
-      {!photo ? <KitchenFileDrop pdfOnly disabled={busy || !policy?.files} onChoose={() => void pick()} onFile={file => { submission.clearFeedback(); setPicked(file); setPhotoQueue([]); setUploadedFile(null); }} onError={submission.setError} /> : null}
+      {!photo ? <KitchenFileDrop pdfOnly disabled={busy || !policy?.files} onChoose={() => void pick()} onFile={file => { submission.clearFeedback(); setReceipt(null); setPicked(file); setPhotoQueue([]); setUploadedFile(null); }} onError={submission.setError} /> : null}
       <Button label={photo ? "Choose photo" : label ? `Choose ${label} PDF` : "Choose PDF"} variant="secondary" disabled={busy || !policy?.files} onPress={pick} testID={`${testID}-pick`} />
       {picked ? <><Text style={type.body}>{picked.name}{photo && photoQueue.length ? ` · ${photoQueue.length} more selected` : ""}</Text><Button label={uploading ? progressLabel : uploadedFile ? `Retry saving ${noun} entry` : photo ? "Upload photo" : "Upload PDF"} disabled={busy || !policy?.files} loading={uploading} onPress={upload} testID={`${testID}-upload`} /></> : null}
       {!policy?.files ? <Text style={type.bodyMuted}>{photo ? "Photo" : "PDF"} upload settings are unavailable. Reload Kitchen setup before uploading.</Text> : null}
@@ -225,7 +231,7 @@ export function KitchenPdfFiles({ project, attachmentIds, finalId, onAdd, onSele
         {unfinished.state === "open" ? <Button label={discarding ? `Discarding ${noun} upload…` : unfinished.project_id !== project.id ? `Discard other project’s unfinished ${noun} upload` : `Discard unfinished ${noun} upload`} variant="secondary" disabled={busy} loading={discarding} onPress={discard} testID={`${testID}-discard`} /> : <Text style={type.caption}>{unfinished.project_id !== project.id ? "Verification has started. Open that project to retry its upload." : "Verification has started. Retry this upload to check its saved result."}</Text>}
       </> : null}
     </> : null}
-    {uploading || discarding ? <View style={{ flexDirection: "row", alignItems: "center", gap: spacing.sm }} testID={`${testID}-progress`} accessibilityLiveRegion="polite"><ActivityIndicator size="small" /><Text style={type.caption}>{progressLabel}</Text></View> : null}
+    <KitchenFileFeedback progress={uploading || discarding ? progressLabel : undefined} savedFilename={!submission.error && receipt?.scope === scopeKey ? receipt.filename : undefined} testID={`${testID}-progress`} />
     <ErrorNotice error={submission.error} stale={submission.stale} onReload={reload} />
   </View>;
 }

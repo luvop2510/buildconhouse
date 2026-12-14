@@ -43,11 +43,45 @@ test('Kitchen CRM tables combine filters, edit interest and restore the same los
   await expect(table.getByText(`+91 ${localPhone.slice(0, 5)} ${localPhone.slice(5)}`)).toBeVisible();
   await expect(table.getByText('Fixture City').first()).toBeVisible();
   await expect(interest).toHaveValue('');
+  const preview = page.getByTestId(`kitchen-project-overview-${project.id}`);
+  if (await preview.isVisible()) {
+    await preview.scrollIntoViewIfNeeded();
+    const scroll = page.getByTestId('kitchen-page-scroll');
+    const before = await scroll.evaluate(node => node.scrollTop);
+    await preview.click();
+    const drawer = page.getByTestId('kitchen-crm-project-drawer');
+    await expect(drawer.getByText(customerName, { exact: true })).toBeVisible();
+    const more = drawer.getByTestId('kitchen-crm-more-details');
+    await expect(more).toHaveAttribute('aria-expanded', 'false');
+    await more.click();
+    await expect(more).toHaveAttribute('aria-expanded', 'true');
+    await expect(drawer.getByText('Fixture City')).toBeVisible();
+    await expect(drawer.getByRole('link', { name: 'View full project' })).toBeVisible();
+    const bounds = await drawer.boundingBox();
+    const viewport = page.viewportSize()!;
+    expect(bounds!.y).toBeGreaterThanOrEqual(-1);
+    expect(bounds!.height).toBeLessThanOrEqual(viewport.height + 1);
+    if (viewport.width < 768) expect(bounds!.width).toBeCloseTo(viewport.width, 0);
+    await page.screenshot({ path: info.outputPath('kitchen-compact-project-drawer.png') });
+    await drawer.getByTestId('kitchen-crm-project-drawer-close').click();
+    await expect(drawer).toBeHidden();
+    await expect(preview).toBeFocused();
+    await expect.poll(() => scroll.evaluate(node => node.scrollTop)).toBeCloseTo(before, 0);
+  } else {
+    await expect(table.getByRole('columnheader')).toHaveText([
+      'Customer / Project', 'Contact Number', 'City', 'Interior Name', 'Status', 'Action',
+    ]);
+  }
   expect(await interest.locator('option:not([disabled])').allTextContents()).toEqual(['Hot', 'Warm', 'Cold', 'Final']);
 
   await interest.selectOption('Hot');
   await expect(interest).toHaveValue('Hot');
   await expect.poll(async () => (await read()).interest_status).toBe('Hot');
+  const filters = page.getByTestId('kitchen-project-filter-fields-toggle');
+  if (await filters.isVisible()) {
+    await expect(filters).toHaveAttribute('aria-expanded', 'false');
+    await filters.click();
+  }
   await page.getByTestId('kitchen-filter-city').selectOption('Fixture City');
   await page.getByTestId('kitchen-filter-status').selectOption('Hot');
   await page.getByTestId('kitchen-interior-filter').click();

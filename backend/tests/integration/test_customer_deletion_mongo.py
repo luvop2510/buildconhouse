@@ -9,7 +9,7 @@ from motor.motor_asyncio import AsyncIOMotorClient
 from services.mutation_admission import MutationAdmissionMiddleware, admission
 
 
-def test_concurrent_save_cannot_resurrect_deleted_customer(monkeypatch):
+def test_concurrent_save_makes_customer_ineligible_for_deletion(monkeypatch):
     uri = os.environ.get('DELETION_TEST_MONGO_URL')
     if uri != 'mongodb://127.0.0.1:28124':
         pytest.skip('Explicit run-owned local replica required')
@@ -57,11 +57,16 @@ def test_concurrent_save_cannot_resurrect_deleted_customer(monkeypatch):
                 assert stale.status_code == 409
                 fresh = (await http.get('/api/customers/target/deletion-preview')).json()
                 deleted = await http.delete('/api/customers/target',params={'confirmation':fresh['confirmation']})
-                assert deleted.status_code == 200, deleted.text
-                assert await database.quotations.count_documents({}) == 0
-                assert await database.activity_events.count_documents({'customer_id':'target'}) == 0
-                assert await database.customers.count_documents({'id':'survivor'}) == 1
-                assert (await http.post('/api/quotations')).status_code == 404
+                assert fresh['has_business_history'] is True
+                assert deleted.status_code == 409, deleted.text
+                assert await database.quotations.count_documents({'customer_id':'target'}) == 1
+                assert await database.activity_events.count_documents({'customer_id':'target'}) == 1
+                assert await database.customers.count_documents({'id':'target'}) == 1
+                other = (await http.get('/api/customers/survivor/deletion-preview')).json()
+                assert other['has_business_history'] is False
+                removed = await http.delete('/api/customers/survivor', params={'confirmation':other['confirmation']})
+                assert removed.status_code == 200, removed.text
+                assert await database.customers.count_documents({'id':'survivor'}) == 0
                 async with admission(database, exclusive=True):
                     with pytest.raises(HTTPException):
                         async with admission(database): pass

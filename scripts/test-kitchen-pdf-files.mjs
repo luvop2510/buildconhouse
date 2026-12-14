@@ -19,7 +19,8 @@ const modules={
   './KitchenFilters':{KitchenDateField:'date',KitchenOption:'option',KitchenSelect:'select'},
   './KitchenFileDrop':{KitchenFileDrop:'drop'},
   '@/src/api/client':{subscribeApiCacheInvalidation:()=>()=>{}},
-  './KitchenPrimitives':{KitchenButton:'button',kitchenType:{}},
+  './KitchenPrimitives':{KitchenButton:'button',kitchenType:{},KitchenFileFeedback:props=>props.progress||props.savedFilename ? element('file-feedback',{...props, children:props.progress || `${props.savedFilename} uploaded`}) : null},
+  '@/src/design/responsive':{useBp:()=>({isPhone:false})},
   './KitchenProjectState':{useKitchenProject:()=>context,useKitchenDraft:(key,initial)=>[drafts[key]??initial,next=>{drafts[key]=typeof next==='function'?next(drafts[key]??initial):next;}]},
   './KitchenFileTransport':{KITCHEN_MAX_PDF_BYTES:10_000_000,uploadKitchenFile:async(project,file,key,progress,started)=>{uploaded.push([project,file,key]);if(uploadWork)return uploadWork(project,file,key,progress,started);progress(100);return uploadResult || {...current,version:5,attachments:[uploadedFile]};},downloadKitchenFile:async()=>true},
   './KitchenVersions':{kitchenApprovalDate:at=>at?new Date(new Date(at).getTime()+330*60_000).toISOString().slice(0,10):undefined},
@@ -37,7 +38,7 @@ pickedAsset={name:'GI.pdf',size:1000,uri:'synthetic',mimeType:'application/pdf'}
 let view=render();await view.control('pdf-pick').props.onPress();view=render();await view.control('pdf-upload').props.onPress();
 for(let i=0;i<5;i++)await Promise.resolve();
 assert.equal(uploaded.length,1);assert.equal(uploaded[0][0].version,4);assert.deepEqual(added,['pdf1']);assert.deepEqual(selected,[],'An upload cannot silently finalize a PDF');assert.equal(updated[0].version,5,'The next command receives the acknowledged project version');
-props={...props,project:updated[0],attachmentIds:['pdf1']};view=render();assert.equal(view.control('pdf-pdf1-date').props.value,'2026-10-29','Historical fallback uses the server timestamp in India');
+props={...props,project:updated[0],attachmentIds:['pdf1']};view=render();assert.equal(view.control('pdf-progress').props.savedFilename,'GI.pdf','Only a confirmed upload exposes its filename as saved');assert.equal(view.control('pdf-pdf1-date').props.value,'2026-10-29','Historical fallback uses the server timestamp in India');
 view.control('pdf-pdf1-final').props.onPress();assert.deepEqual(selected,['pdf1']);
 await view.control('pdf-pdf1-open').props.onPress();view=render();assert.match(view.text,/Allow this browser to open a PDF preview/,'Blocked previews give a useful retry error');
 props={...props,finalId:'pdf1',disabled:true};view=render();assert.equal(view.control('pdf-pick'),undefined);assert.equal(view.control('pdf-pdf1-final').props.disabled,true);assert.ok(view.control('pdf-pdf1-download'),'Historical PDFs remain downloadable');

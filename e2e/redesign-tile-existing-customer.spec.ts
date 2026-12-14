@@ -20,6 +20,9 @@ for (const kind of ['selection', 'quotation']) test(`critical Tile ${kind} expli
       source:{phone:'9876543211',address:'Follow road',reference_source:'Design Desk'},
     }});
   });
+  await page.route('**/api/customers/ground-person/quotation-profile', route => route.fulfill({ json: {
+    customer: { id: 'ground-person', name: 'Follow-up Person', phone: '9876543211' }, addresses: [], default_address: null,
+  } }));
   await page.route('**/api/quotations', route => {
     if (route.request().method() !== 'POST') return route.fallback();
     quotation = route.request().postDataJSON();
@@ -35,8 +38,14 @@ for (const kind of ['selection', 'quotation']) test(`critical Tile ${kind} expli
   const buttonBounds = await existingCustomer.boundingBox();
   expect(nameBounds).not.toBeNull();
   expect(buttonBounds).not.toBeNull();
-  expect(buttonBounds!.x).toBeGreaterThanOrEqual(nameBounds!.x + nameBounds!.width);
-  expect(Math.abs((buttonBounds!.y + buttonBounds!.height/2) - (nameBounds!.y + nameBounds!.height/2))).toBeLessThan(5);
+  const compact = await page.getByTestId('mobile-customer-name').isVisible();
+  const aligned = Math.abs((buttonBounds!.y + buttonBounds!.height / 2) - (nameBounds!.y + nameBounds!.height / 2)) < 5;
+  if (aligned && compact) expect(buttonBounds!.x).toBeGreaterThanOrEqual(nameBounds!.x + nameBounds!.width - 1);
+  else if (aligned) expect(nameBounds!.x).toBeGreaterThanOrEqual(buttonBounds!.x + buttonBounds!.width - 1);
+  else {
+    expect(compact).toBe(true);
+    expect(buttonBounds!.y).toBeGreaterThanOrEqual(nameBounds!.y + nameBounds!.height - 1);
+  }
   expect(buttonBounds!.height).toBeGreaterThanOrEqual(44);
   await existingCustomer.click();
   const dialog=page.getByRole('dialog',{name:'Existing customer',exact:true});
@@ -45,6 +54,7 @@ for (const kind of ['selection', 'quotation']) test(`critical Tile ${kind} expli
   await dialog.getByTestId('tiles-existing-followup-follow').click();
   await expect(dialog).not.toBeVisible();
   expect(reuse).toEqual({source_kind:'followup',source_id:'follow'});
+  await page.getByRole('dialog', { name: 'Quotation address' }).getByRole('button', { name: 'Follow road', exact: true }).click();
   await expect(name).toHaveValue('Follow-up Person');
   const phone = page.locator('[data-testid="tiles-phone"], [data-testid="mobile-phone"]').filter({visible:true});
   await expect(phone).toHaveValue(/98765\s*43211/);

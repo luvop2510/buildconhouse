@@ -11,10 +11,11 @@ def test_kitchen_assignment_only_offers_the_current_workspace():
     catalog = delegation_resource_catalog(FLOORS)
     kitchen = [row for row in catalog if "second-floor" in row["assignable_floor_ids"]]
     workspace = [row for row in kitchen if row["key"] not in CATALOGUE_CAPABILITIES]
-    assert [row["key"] for row in workspace] == ["kitchen_projects", *KITCHEN_STAGE_RESOURCES.values(), "kitchen_restricted", "customer_delete"]
+    assert [row["key"] for row in workspace] == ["kitchen_projects", *KITCHEN_STAGE_RESOURCES.values(), "kitchen_restricted", "customer_delete", "customer_merge"]
     assert workspace[0]["label"] == "All Kitchen stages"
     assert workspace[0]["actions"] == ["view", "create", "update", "export"]
-    assert workspace[-1]["actions"] == ["view", "delete"]
+    assert workspace[-2]["actions"] == ["view", "delete"]
+    assert workspace[-1]["actions"] == ["view", "update"]
     for row in kitchen:
         if row["key"] in CATALOGUE_CAPABILITIES:
             assert row["assignable_floor_ids"] == FLOORS

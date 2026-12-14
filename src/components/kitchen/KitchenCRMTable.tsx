@@ -1,7 +1,8 @@
 import { createElement, useState, type ReactNode } from "react";
-import { Platform, View } from "react-native";
+import { Platform, Pressable, View } from "react-native";
 import { Text } from "@/src/components/AppText";
-import { SearchField, Sheet } from "@/src/components/ds";
+import Feather from "@expo/vector-icons/Feather";
+import { MobileFilterSection, SearchField, Sheet } from "@/src/components/ds";
 import { NavigationLink } from "@/src/design/NavigationLink";
 import { Menu } from "@/src/design/navigationControls";
 import { KitchenDateField, KitchenOption } from "./KitchenFilters";
@@ -41,41 +42,66 @@ function mobileNumber(value?: string | null) {
   return /^\d{10}$/.test(local) ? `+91 ${local.slice(0, 5)} ${local.slice(5)}` : value;
 }
 
-export function KitchenCRMTable({ rows, compact, getHref, onInterest, onRestore, onMarkLost, markLostAllowed }: {
+export function KitchenCRMTable({ rows, compact, wideCards, getHref, onInterest, onRestore, onMarkLost, markLostAllowed, onPreview }: {
   rows: KitchenCRMProjectRow[];
   compact: boolean;
+  wideCards: boolean;
   getHref: (project: KitchenCRMProjectRow) => string;
   onInterest: (project: KitchenProject) => void;
   onRestore: (project: KitchenCRMProjectRow) => void;
   onMarkLost: (project: KitchenCRMProjectRow) => void;
   markLostAllowed: boolean;
+  onPreview: (project: KitchenCRMProjectRow) => void;
 }) {
   return <View role="table" aria-label="Kitchen projects" testID="kitchen-compact-list" style={{ borderWidth: 1, borderColor: colors.border, borderRadius: 10, backgroundColor: colors.surfaceSecondary }}>
     {compact ? null : <View role="row" style={{ flexDirection: "row", alignItems: "center", gap: 10, paddingHorizontal: 12, paddingVertical: 9, backgroundColor: colors.surfaceSubtle, borderTopLeftRadius: 10, borderTopRightRadius: 10 }}>
       {columns.map(({ label, flex }) => <Text role="columnheader" key={label} style={[type.captionStrong, { flex, minWidth: 0 }]}>{label}</Text>)}
     </View>}
     {rows.map((project, index) => {
-      const cells: ReactNode[] = [
-        <View key="customer" style={{ gap: 2 }}>
-          <Text style={[type.bodyStrong, { fontSize: 14 }]}>{project.customer.name}</Text>
-          <Text style={type.caption}>{[project.reference || project.id, project.project_type || project.project_name].filter(Boolean).join(" · ")}</Text>
-        </View>,
-        mobileNumber(project.customer.phone),
-        project.customer.city || "—",
-        project.interior_name || "Direct",
-        <KitchenInterestSelect key="interest" projectId={project.id} value={project.interest_status} version={project.version} editable={project.permissions?.can_update === true} label={`Interest status for ${project.customer.name}`} onSaved={onInterest} />,
-        <View key="actions" style={{ alignItems: "flex-start", gap: 5 }}>
-          <NavigationLink href={getHref(project) as any} accessibilityLabel={`View Details for ${project.customer.name}, ${project.reference || project.id}`} testID={`kitchen-project-${project.id}`}
-            style={({ hovered, pressed }) => ({ justifyContent: "center", paddingHorizontal: 10, paddingVertical: 6, minHeight: 44, borderRadius: 7, borderWidth: 1, borderColor: colors.controlBorder, backgroundColor: hovered || pressed ? colors.brandTint : colors.surfaceSecondary })}>
-            <Text style={[type.captionStrong, { color: colors.brand }]}>View Details</Text>
-          </NavigationLink>
-          {project.permissions?.can_restore ? <KitchenRestoreButton onPress={() => onRestore(project)} testID={`kitchen-list-restore-${project.id}`} /> : null}
-          {markLostAllowed && project.permissions?.can_update && !project.lifecycle_status ? <Button label="Mark customer as lost" size="sm" variant="ghost" testID={`kitchen-list-mark-lost-${project.id}`} onPress={() => onMarkLost(project)} /> : null}
-        </View>,
+      const reference = project.reference || project.id;
+      const customer = <View key="customer" style={{ gap: 2, minWidth: 0 }}>
+        <Text style={[type.bodyStrong, { fontSize: 14 }]}>{project.customer.name}</Text>
+        <Text style={type.caption}>{[reference, project.project_type || project.project_name].filter(Boolean).join(" · ")}</Text>
+      </View>;
+      const phone = mobileNumber(project.customer.phone);
+      const city = project.customer.city || "—";
+      const interior = project.interior_name || "Direct";
+      const status = <KitchenInterestSelect key="interest" projectId={project.id} value={project.interest_status} version={project.version} editable={project.permissions?.can_update === true} label={`Interest status for ${project.customer.name}`} onSaved={onInterest} />;
+      const details = <NavigationLink href={getHref(project) as any} accessibilityLabel={`View Details for ${project.customer.name}, ${reference}`} testID={`kitchen-project-${project.id}`}
+        style={({ hovered, pressed }) => ({ justifyContent: "center", paddingHorizontal: 10, paddingVertical: 6, minHeight: 44, borderRadius: 7, borderWidth: 1, borderColor: colors.controlBorder, backgroundColor: hovered || pressed ? colors.brandTint : colors.surfaceSecondary })}>
+        <Text style={[type.captionStrong, { color: colors.brand }]}>View Details</Text>
+      </NavigationLink>;
+      const showLifecycleActions = project.permissions?.can_restore || markLostAllowed && project.permissions?.can_update && !project.lifecycle_status;
+      const lifecycleActions = <>
+        {project.permissions?.can_restore ? <KitchenRestoreButton onPress={() => onRestore(project)} testID={`kitchen-list-restore-${project.id}`} /> : null}
+        {markLostAllowed && project.permissions?.can_update && !project.lifecycle_status ? <Button label="Mark customer as lost" size="sm" variant="ghost" testID={`kitchen-list-mark-lost-${project.id}`} onPress={() => onMarkLost(project)} /> : null}
+      </>;
+      if (compact) return <View key={project.id} role="row" testID={`kitchen-card-${project.id}`} style={{
+        flexDirection: wideCards ? "row" : "column", flexWrap: wideCards ? "wrap" : "nowrap", alignItems: wideCards ? "center" : "stretch",
+        gap: wideCards ? 12 : 6, paddingHorizontal: 12, paddingVertical: 9, borderTopWidth: index > 0 ? 1 : 0, borderColor: colors.divider,
+      }}>
+        <View role="cell" style={{ flexDirection: "row", alignItems: "center", flex: wideCards ? 1.25 : undefined, minWidth: 0, gap: 8 }}>
+          <View style={{ flex: 1, minWidth: 0 }}>{customer}</View>
+          <Pressable accessibilityRole="button" accessibilityLabel={`Project overview for ${project.customer.name}, ${reference}`}
+            onPress={() => onPreview(project)} testID={`kitchen-project-overview-${project.id}`}
+            style={({ hovered, pressed }) => ({ minHeight: 44, minWidth: 44, alignItems: "center", justifyContent: "center", borderRadius: 8, backgroundColor: hovered || pressed ? colors.brandTint : colors.surfaceSubtle })}>
+            <Feather accessible={false} name="info" size={19} color={colors.brand} />
+          </Pressable>
+        </View>
+        <View role="cell" style={{ flex: wideCards ? 1 : undefined, minWidth: 0, gap: 2 }}>
+          <Text style={type.bodySm}>{phone}</Text>
+          <Text style={type.caption}><Text style={type.captionStrong}>City </Text>{city} <Text style={type.captionStrong}>· Interior </Text>{interior}</Text>
+        </View>
+        <View role="cell" style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", justifyContent: wideCards ? "flex-end" : "space-between", gap: 8 }}>
+          {status}{details}
+        </View>
+        {showLifecycleActions && <View role="cell" style={{ flexBasis: wideCards ? "100%" : undefined, flexDirection: "row", flexWrap: "wrap", justifyContent: wideCards ? "flex-end" : "flex-start", gap: 6 }}>{lifecycleActions}</View>}
+      </View>;
+      const cells: ReactNode[] = [customer, phone, city, interior, status,
+        <View key="actions" style={{ alignItems: "flex-start", gap: 5 }}>{details}{lifecycleActions}</View>,
       ];
-      return <View key={project.id} role="row" style={{ flexDirection: "row", flexWrap: compact ? "wrap" : "nowrap", alignItems: compact ? "flex-start" : "center", columnGap: 10, rowGap: compact ? 9 : 0, paddingHorizontal: 12, paddingVertical: 7, borderTopWidth: !compact || index > 0 ? 1 : 0, borderColor: colors.divider }}>
-        {columns.map(({ label, flex }, column) => <View role="cell" key={label} aria-label={compact ? label : undefined} style={{ flex: compact ? undefined : flex, flexGrow: compact ? 1 : undefined, flexBasis: compact ? column === 0 ? "100%" : column > 3 ? "42%" : "28%" : undefined, minWidth: 0, maxWidth: "100%", gap: 2 }}>
-          {compact && column > 0 && column < 5 ? <Text style={type.caption}>{label}</Text> : null}
+      return <View key={project.id} role="row" style={{ flexDirection: "row", alignItems: "center", columnGap: 10, paddingHorizontal: 12, paddingVertical: 7, borderTopWidth: 1, borderColor: colors.divider }}>
+        {columns.map(({ label, flex }, column) => <View role="cell" key={label} style={{ flex, minWidth: 0, maxWidth: "100%", gap: 2 }}>
           {typeof cells[column] === "string" ? <Text style={type.bodySm}>{cells[column]}</Text> : cells[column]}
         </View>)}
       </View>;
@@ -83,7 +109,7 @@ export function KitchenCRMTable({ rows, compact, getHref, onInterest, onRestore,
   </View>;
 }
 
-export function KitchenCRMTableFilters({ values, search, onSearch, onChange, result, dateLabel, onReset }: {
+export function KitchenCRMTableFilters({ values, search, onSearch, onChange, result, dateLabel, onReset, compact }: {
   values: KitchenCRMTableValues;
   search: string;
   onSearch: (value: string) => void;
@@ -91,6 +117,7 @@ export function KitchenCRMTableFilters({ values, search, onSearch, onChange, res
   result: KitchenCRMProjectPage | null;
   dateLabel: string;
   onReset: () => void;
+  compact: boolean;
 }) {
   const [interiorOpen, setInteriorOpen] = useState(false);
   const [interiorSearch, setInteriorSearch] = useState("");
@@ -111,15 +138,20 @@ export function KitchenCRMTableFilters({ values, search, onSearch, onChange, res
     ? `${displayDate(values.date_from)} – ${displayDate(values.date_to)}`
     : displayDate(values.date_from || values.date_to);
   const validRange = dateMode === "single" ? Boolean(from) : Boolean(from && to && from <= to);
-  return <>
-    <View accessibilityLabel="Kitchen project filters" testID="kitchen-crm-filters" style={{ flexDirection: "row", flexWrap: "wrap", gap: 8, alignItems: "center", minWidth: 0 }}>
-      <View style={{ flex: 1, minWidth: 185 }}><SearchField placeholder="Search name or phone…" accessibilityLabel="Search Kitchen projects" value={search} onChangeText={onSearch} onClear={() => onSearch("")} testID="kitchen-search" /></View>
+  const fields = (
+    <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", minWidth: 0, gap: 8 }}>
       <CompactFilter label="Sort" value={values.direction} options={[{ value: "asc", label: "A–Z" }, { value: "desc", label: "Z–A" }]} onChange={direction => onChange({ direction })} />
       <CompactFilter label="City" value={values.city} options={[{ value: "", label: "All" }, ...(result?.cities || []).map(value => ({ value, label: value }))]} onChange={city => onChange({ city })} />
       <Button label={`Interior Name · ${interiorName}`} variant="secondary" size="sm" iconRight="chevron-down" testID="kitchen-interior-filter" onPress={() => { setInteriorSearch(""); setInteriorOpen(true); }} />
       <CompactFilter label="Status" value={values.interest} options={[{ value: "", label: "All" }, ...KITCHEN_INTERESTS.map(value => ({ value, label: value }))]} onChange={interest => onChange({ interest })} />
       <Button label={`${dateLabel}${values.date_from || values.date_to ? ` · ${dateDisplay}` : ""}`} variant="secondary" size="sm" icon="calendar" testID="kitchen-date-filter" onPress={showDates} />
       <Button label="Reset" variant="ghost" size="sm" onPress={onReset} testID="kitchen-reset-filters" />
+    </View>
+  );
+  return <>
+    <View accessibilityLabel="Kitchen project filters" testID="kitchen-crm-filters" style={{ flexDirection: compact ? "column" : "row", flexWrap: compact ? "nowrap" : "wrap", alignItems: compact ? "stretch" : "center", gap: 8, minWidth: 0 }}>
+      <View style={{ flex: compact ? undefined : 1, minWidth: compact ? 0 : 185 }}><SearchField placeholder="Search name or phone…" accessibilityLabel="Search Kitchen projects" value={search} onChangeText={onSearch} onClear={() => onSearch("")} testID="kitchen-search" /></View>
+      {compact ? <MobileFilterSection testID="kitchen-project-filter-fields" initiallyExpanded={false}>{fields}</MobileFilterSection> : fields}
     </View>
     <Sheet visible={interiorOpen} variant="modal" width={460} scroll onClose={() => setInteriorOpen(false)} title="Interior Name">
       <View style={{ gap: 8 }}>

@@ -85,12 +85,16 @@ for (const floor of ['second-floor', 'third-floor']) test(`critical ${floor} doe
 test('critical new Furniture ledger carries the selected canonical customer through save and reopen', async ({ page }) => {
   await mockSession(page, '/notebook/furniture-quotations', false);
   await page.addInitScript(() => localStorage.setItem('forge.active-floor',JSON.stringify('third-floor')));
-  await page.route('**/api/customers',route=>route.fulfill({json:[{id:'linked-customer',name:'Linked showroom customer',phone:'9876543210'}]}));
+  await page.route('**/api/customers?**',route=>route.fulfill({json:[{
+    id: 'linked-customer', name: 'Linked showroom customer', phone: '9876543210',
+    referrer_id: 'architect-1', referrer_name: 'Fixture Architect', referrer_type: 'architect',
+  }]}));
   let saved: any;
   await page.route('**/api/furniture-quotations',route=>{
     if (route.request().method() === 'POST') {
       const body=route.request().postDataJSON();
       expect(body.customer_id).toBe('linked-customer');
+      expect(body.referrer_id).toBe('architect-1');
       saved={...body,id:'saved-linked',floor_id:'third-floor',revision:1,created_at:'2026-10-24T00:00:00Z',updated_at:'2026-10-24T00:00:00Z',total_payable_rmb:'100.00',total_received_rmb:'0.00',balance_rmb:'100.00'};
       return route.fulfill({json:saved});
     }
@@ -128,4 +132,49 @@ for (const allowed of [false, true]) test(`critical employee customer deletion c
   await expect(page.getByTestId('customer-permission-buyer')).toBeVisible();
   await expect(page.getByTestId('delete-customer-permission-buyer')).toHaveCount(allowed ? 1 : 0);
   await expect(page.getByTestId('reset-floor-customer-data')).toHaveCount(0);
+});
+
+test('critical customer merge previews both identities and waits for the confirmed receipt', async ({ page }) => {
+  await mockSession(page, '/customers/merge-source', false, { floorId: 'ground-floor' });
+  const source = { id: 'merge-source', name: 'Fixture Studio', floor_id: 'ground-floor' };
+  const target = { id: 'merge-target', name: 'Fixture Studio and Gallery', floor_id: 'ground-floor', phone: '9000000051' };
+  await page.route('**/api/customers/merge-source?**', route => route.fulfill({ json: source }));
+  await page.route('**/api/customers/merge-target?**', route => route.fulfill({ json: target }));
+  await page.route('**/api/customers?**', route => route.fulfill({ json: [source, target] }));
+  const command = { duplicate_id: source.id, confirmation: 'e'.repeat(64) };
+  await page.route(/\/api\/customers\/(merge-source|merge-target)\/merge-preview\?/, route => {
+    const keepTarget = new URL(route.request().url()).pathname.includes(target.id);
+    return route.fulfill({ json: {
+      keep_id: keepTarget ? target.id : source.id,
+      duplicate_id: keepTarget ? source.id : target.id,
+      confirmation: command.confirmation,
+      profiles: [
+        { ...source, associated_floors: ['ground-floor'], records: {} },
+        { ...target, associated_floors: ['ground-floor', 'first-floor'],
+          records: { quotations: { count: 1, examples: [{ reference: 'TQ-FIXTURE' }] } } },
+      ],
+      adopted_fields: {},
+    } });
+  });
+  const submissions: unknown[] = [];
+  await page.route('**/api/customers/merge-target/merge', route => {
+    submissions.push(route.request().postDataJSON());
+    if (submissions.length === 1) return route.fulfill({ status: 503, json: { detail: 'Temporary upstream error' } });
+    return route.fulfill({ json: { ok: true, retained_id: target.id, duplicate_id: source.id } });
+  });
+  await page.goto('/customers/merge-source');
+  await page.getByRole('button', { name: 'More actions', exact: true }).click();
+  await page.getByTestId('open-customer-merge').click();
+  const dialog = page.getByRole('dialog', { name: 'Merge duplicate customers' });
+  await dialog.getByPlaceholder('Search customer by name or phone').fill('Studio');
+  await dialog.getByTestId('merge-customer-option-merge-target').click();
+  await dialog.getByRole('button', { name: 'Keep Fixture Studio and Gallery', exact: true }).click();
+  await expect(dialog.getByText('TQ-FIXTURE')).toBeVisible();
+  await expect(dialog.getByText(/Sanitary Bathroom/)).toBeVisible();
+  expect(submissions).toHaveLength(0);
+  await dialog.getByTestId('confirm-customer-merge').click();
+  await expect(page).toHaveURL(/\/merge-source$/);
+  await dialog.getByRole('button', { name: 'Retry confirmed merge', exact: true }).click();
+  await expect(page).toHaveURL(/\/merge-target$/);
+  expect(submissions).toEqual([command, command]);
 });

@@ -1,7 +1,7 @@
 import { expect, test } from '@playwright/test';
 import { randomUUID } from 'node:crypto';
 import { captureRuntimeHealth } from './runtime-health';
-import { uploadKitchenFixturePdf } from './kitchen-pdf-fixtures';
+import { kitchenPdfBytes, uploadKitchenFixturePdf } from './kitchen-pdf-fixtures';
 
 const headers = { 'X-Floor-Id': 'second-floor' };
 const istDate = (days = 0) => new Intl.DateTimeFormat('en-CA', {
@@ -291,12 +291,14 @@ test('A new Kitchen lead keeps its visit, reminders, history and document throug
   await health.assertHealthy();
 });
 
-test('A showroom walk-in saves directly to Visit from the Kitchen dashboard', async ({ page, context }) => {
+test('A showroom walk-in saves directly to Visit from the Kitchen dashboard', async ({ page, context }, info) => {
+  test.setTimeout(80000);
   const marker = randomUUID().replaceAll('-', '').slice(0, 10);
   const customer = `Walk-in fixture ${marker}`;
   const phone = `9${BigInt(`0x${marker}`).toString().slice(-9).padStart(9, '0')}`;
   const overview = async () => (await context.request.get('/api/kitchen-projects/crm/overview', { headers })).json();
   const initial = await overview();
+  const initialReminders = await (await context.request.get('/api/kitchen-projects/crm/reminders/summary', { headers })).json();
   await page.addInitScript(() => {
     localStorage.setItem('forge.jwt.kind', JSON.stringify('staff'));
     localStorage.setItem('forge.active-floor', JSON.stringify('second-floor'));
@@ -304,6 +306,8 @@ test('A showroom walk-in saves directly to Visit from the Kitchen dashboard', as
   await page.goto('/kitchen');
   await page.getByTestId('kitchen-overview-add-visit').click();
   const intake = page.getByTestId('kitchen-create-visit-sheet');
+  await expect(intake.getByTestId('kitchen-create-lead-date')).toHaveCount(0);
+  await expect(intake.getByTestId('kitchen-intake-visit-date')).toBeVisible();
   await expect(intake.getByTestId('kitchen-existing-customer')).toHaveCount(0);
   await intake.getByTestId('kitchen-customer-name').fill(customer);
   await intake.getByTestId('kitchen-customer-phone').fill(phone);
@@ -316,6 +320,8 @@ test('A showroom walk-in saves directly to Visit from the Kitchen dashboard', as
   await intake.getByTestId('kitchen-intake-visit-notes').fill('Viewed the GI display');
   await intake.getByRole('button', { name: 'Interest status: Warm', exact: true }).click();
   await intake.getByRole('button', { name: 'Display / model interested in: GI', exact: true }).click();
+  await expect(intake).toBeVisible();
+  await page.screenshot({ path: info.outputPath('kitchen-walk-in-form.png') });
   const write = page.waitForResponse(response => response.request().method() === 'POST'
     && new URL(response.url()).pathname === '/api/kitchen-projects');
   await intake.getByRole('button', { name: 'Save visit', exact: true }).click();
@@ -335,8 +341,51 @@ test('A showroom walk-in saves directly to Visit from the Kitchen dashboard', as
     city: 'Fixture City', project_site: 'North showroom site', budget: '260000.00',
     source: 'Showroom', enquiry_notes: 'Discussed delivery and finishes',
   });
+  const interest = page.getByTestId(`kitchen-interest-${saved.id}`);
+  await interest.selectOption('Hot');
+  await expect(interest).toHaveValue('Hot');
+  const membersResponse = await context.request.get(`/api/kitchen-projects/crm/reminders/members?project_id=${saved.id}`, { headers });
+  expect(membersResponse.ok()).toBe(true);
+  const { rows: members } = await membersResponse.json();
+  const preview = page.getByTestId(`kitchen-project-overview-${saved.id}`);
+  if (await preview.isVisible()) {
+    await preview.click();
+  } else {
+    await page.goto('/kitchen');
+    await page.getByTestId('kitchen-universal-search-open').click();
+    await page.getByTestId('kitchen-universal-search').fill(marker);
+    await page.getByTestId(`kitchen-search-project-${saved.id}`).click();
+  }
+  const drawer = page.getByTestId('kitchen-crm-project-drawer');
+  await expect(drawer.getByText(customer, { exact: true })).toBeVisible();
+  await drawer.getByTestId('kitchen-crm-add-follow-up').click();
+  const action = `Confirm measurements ${marker}`;
+  await drawer.getByTestId('kitchen-reminder-notes').fill('Customer requested a morning site visit.');
+  await drawer.getByTestId('kitchen-reminder-action').fill(action);
+  await drawer.getByTestId('kitchen-reminder-date').fill(istDate());
+  await drawer.getByRole('button', { name: 'Assigned employee', exact: false }).click();
+  await page.getByRole('menuitem', { name: members[0].name, exact: true }).click();
+  await drawer.getByTestId('kitchen-reminder-save').click();
+  await expect(drawer.getByTestId('kitchen-crm-timeline')).toContainText('Customer requested a morning site visit.');
+  await drawer.getByRole('link', { name: 'View full project' }).click();
+  await expect(page.getByTestId('kitchen-project-ready')).toBeAttached();
+  await page.getByTestId('kitchen-project-actions').click();
+  await page.getByRole('menuitem', { name: 'Documents', exact: true }).click();
+  const filename = `walk-in-${marker}.pdf`;
+  const chooser = page.waitForEvent('filechooser');
+  await page.getByTestId('kitchen-document-pick').click();
+  await (await chooser).setFiles({ name: filename, mimeType: 'application/pdf', buffer: kitchenPdfBytes(filename) });
+  await page.getByTestId('kitchen-document-upload').click();
+  await expect(page.getByTestId('kitchen-file-progress')).toContainText(`${filename} uploaded`);
+  await page.screenshot({ path: info.outputPath('kitchen-walk-in-pdf-saved.png') });
+  const persisted = await (await context.request.get(`/api/kitchen-projects/${saved.id}`, { headers })).json();
+  expect(persisted.attachments.some((file: { filename: string }) => file.filename === filename)).toBe(true);
   await page.goto('/kitchen');
   await expect(page.getByTestId('kitchen-crm-pipeline-visit')
-    .getByText(`Warm ${initial.pipelines.visit.Warm + 1}`, { exact: true })).toBeVisible();
+    .getByText(`Hot ${initial.pipelines.visit.Hot + 1}`, { exact: true })).toBeVisible();
+  await expect(page.getByTestId('kitchen-crm-recent')
+    .getByRole('button', { name: new RegExp(`${customer}.*Follow-up recorded`) })).toBeVisible();
+  await expect(page.getByTestId('kitchen-kpi-due-today')).toHaveAccessibleName(
+    `Due today, ${initialReminders.counts.today + 1}. Conversations to move forward`);
   expect((await overview()).pipelines.lead).toEqual(initial.pipelines.lead);
 });

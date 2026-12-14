@@ -151,6 +151,25 @@ def test_tiles_quotation_creates_one_customer_order_linking_both_pos(monkeypatch
         assert po["items"][0]["boxes_pending"] == po["items"][0]["qty"]
 
 
+
+def test_bag_pricing_in_order_uses_offer_and_keeps_quoted_base(monkeypatch):
+    quote = _tiles_quotation(grand_total=19200)
+    quote["items"] = [{**quote["items"][0], "qty": 30, "unit_price": 640, "offer_rate": 640,
+                       "catalog_price": 650, "base_rate_per_bag": 670, "quantity_unit": "Bag",
+                       "package_weight_kg": 40, "packaging_unit": "Bag"}]
+    fake_db = _FakeDb(quote)
+    for module in (outbox, sequence, tile_movement_log):
+        monkeypatch.setattr(module, "db", fake_db)
+
+    asyncio.run(outbox._handle_order_placed(_event("q-1"), session=None))
+    purchase = fake_db.purchase_orders.docs[0]
+    line = purchase["items"][0]
+    assert line["quantity_unit"] == "Bag" and line["qty"] == 30
+    assert line["package_weight_kg"] == 40
+    assert line["quotation_base_rate_per_bag"] == 670 and line["unit_cost"] == 640
+    assert purchase["grand_total"] == 19200
+    assert fake_db.customer_orders.docs[0]["total_value"] == 19200
+
 def test_standard_quotation_never_creates_customer_order(monkeypatch):
     fake_db = _FakeDb(_tiles_quotation(doc_type="standard"))
     monkeypatch.setattr(outbox, "db", fake_db)

@@ -33,7 +33,8 @@ test('Kitchen panels keep padded fields and every stage reachable in a short vie
   expect(submit!.y + submit!.height).toBeLessThanOrEqual(leadPanel!.y + leadPanel!.height);
   await page.screenshot({ path: info.outputPath('add-lead-panel.png') });
   await page.getByTestId('kitchen-create-sheet-close').click();
-  await expect(page.getByTestId('kitchen-filters-open')).toHaveCount(0);
+  const filterToggle = page.getByTestId('kitchen-project-filter-fields-toggle');
+  if (await filterToggle.isVisible()) await filterToggle.click();
   const created = await context.request.post('/api/kitchen-projects', { headers, data: { customer_id: process.env.KITCHEN_E2E_CUSTOMER_ID, idempotency_key: `panel-scroll-${Date.now()}-${Math.random()}`, lead: { site_location: 'Panel reachability check' } } });
   expect(created.ok()).toBe(true);
   const project = await created.json();

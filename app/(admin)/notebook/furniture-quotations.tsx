@@ -155,8 +155,13 @@ export default function FurnitureQuotations() {
           {saved ? <Button label="Reload saved quotation" variant="ghost" disabled={Boolean(busy)} onPress={() => void open(saved.id)} /> : null}</View>
         <View style={styles.card}>
           {editable && !locked && !busy ? <CustomerLinkField value={draft.customer_id} floorId={FURNITURE_FLOOR_ID}
-            onChange={customer => setDraft({ ...draft, customer_id: customer?.id ?? null,
-              ...(customer ? { customer_name: customer.name, customer_phone: customer.phone || "" } : {}) })} /> : null}
+            onChange={customer => setDraft(current => current ? ({ ...current, customer_id: customer?.id ?? null,
+              ...(customer ? { customer_name: customer.name, customer_phone: customer.phone || "" } : {}),
+              ...(!current.referrer_id && customer?.referrer_id && customer.referrer_type ? {
+                referrer_id: customer.referrer_id, referrer_type: customer.referrer_type,
+                referrer_name: customer.referrer_name, referrer_company: customer.referrer_company,
+              } : {}),
+            }) : current)} /> : null}
           <TextField label="Customer name / quotation heading (RDCL)" value={draft.customer_name} editable={editable && !locked && !busy} onChangeText={(customer_name) => setDraft({ ...draft, customer_name })} />
           <TextField label="Customer WhatsApp mobile" keyboardType="phone-pad" value={draft.customer_phone} editable={editable && !locked && !busy} onChangeText={(customer_phone) => setDraft({ ...draft, customer_phone })} />
           {editable && !locked && !busy ? <ReferrerField floorId={FURNITURE_FLOOR_ID}

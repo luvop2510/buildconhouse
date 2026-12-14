@@ -132,9 +132,15 @@ for (const kind of ['sanitary', 'tiles_selection', 'tiles_quotation'] as const) 
       const expand = page.getByTestId('expand-quotation-workspace');
       if (await expand.isVisible()) await expand.click();
     }
-    const action = page.getByRole('button', { name: tiles ? 'Share PDF' : 'Share quotation PDF', exact: true });
-    await expect(action).toBeEnabled({ timeout: 20_000 });
-    await action.click();
+    const directAction = page.getByRole('button', { name: tiles ? 'Share PDF' : 'Share quotation PDF', exact: true });
+    const moreActions = page.getByTestId('tiles-mobile-menu');
+    await expect(directAction.or(moreActions)).toBeVisible({ timeout: 20_000 });
+    if (await moreActions.isVisible()) {
+      await moreActions.click();
+      await page.getByRole('menuitem', { name: 'Share PDF', exact: true }).click();
+    } else {
+      await directAction.click();
+    }
     await expect(page.getByTestId('quotation-whatsapp-sheet')).toBeVisible();
     await expect(page.getByTestId('send-quotation-pdf-whatsapp')).toHaveCount(0);
     await page.getByTestId('share-quotation-pdf-file').click();

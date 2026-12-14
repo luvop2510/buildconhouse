@@ -162,7 +162,8 @@ def test_product_quotation_wraps_reference_and_address_in_wide_columns(builder, 
     cover = pages[0].extract_text()
     assert " ".join(reference.split()) in " ".join(cover.split())
     assert " ".join(address.split()) in " ".join(cover.split())
-    assert all(text not in cover for text in ("ATTENDED BY", "PREPARED BY", "Attendance Fixture", "Preparation Fixture"))
+    for text in ("ATTENDED BY", "PREPARED BY", "Attendance Fixture", "Preparation Fixture"):
+        assert (text in cover) is (doc_type == "tiles_quotation")
     assert all(text in cover for text in ("Wrap Customer", "1,250.00", "TERMS & CONDITIONS", "CUSTOMER SIGNATURE"))
     assert len(pages) == 2
     assert "Fixture Product" in pages[1].extract_text()

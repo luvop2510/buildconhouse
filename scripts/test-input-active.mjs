@@ -16,6 +16,7 @@ function mount(platform, { deferCommit = false } = {}) {
   const keyboard = new Map();
   let mutation;
   let disconnected = false;
+  let observers = 0;
   const document = { activeElement: null, body: {},
     addEventListener: (event, handler) => events.set(event, handler),
     removeEventListener: event => events.delete(event),
@@ -28,7 +29,7 @@ function mount(platform, { deferCommit = false } = {}) {
   const module = { exports: {} };
   vm.runInNewContext(source, { module, exports: module.exports, document, window, HTMLElement: Element, queueMicrotask, setTimeout, clearTimeout,
     MutationObserver: class {
-      constructor(callback) { mutation = callback; }
+      constructor(callback) { observers++; mutation = callback; }
       observe() {}
       disconnect() { disconnected = true; }
     },
@@ -49,11 +50,15 @@ function mount(platform, { deferCommit = false } = {}) {
       keyboard.set(event, handler); return { remove: () => keyboard.delete(event) };
     } } },
   });
-  module.exports.useInputActive();
-  return { api: module.exports, active: () => active, document, events, windowEvents, keyboard,
+  const subscribe = () => {
+    module.exports.useInputActive();
+    return cleanup;
+  };
+  const dispose = subscribe();
+  return { subscribe, observers: () => observers, api: module.exports, active: () => active, document, events, windowEvents, keyboard,
     input: () => Object.assign(new Element(), { editable: true }), mutate: () => mutation(),
     commit, pendingCount: () => pending.length,
-    disconnected: () => disconnected, cleanup: () => cleanup() };
+    disconnected: () => disconnected, cleanup: dispose };
 }
 const native = mount('ios');
 const first = Symbol('first');
@@ -162,4 +167,14 @@ deferred.windowEvents.get('pointerup')({ pointerId: 8 });
 await new Promise(resolve => setTimeout(resolve, 170));
 assert.equal(deferred.active(), false);
 deferred.cleanup();
+const shared = mount('web');
+const closeActionBar = shared.subscribe();
+assert.equal(shared.observers(), 1, 'Navigation and editing actions share one observer');
+shared.cleanup();
+assert.equal(shared.disconnected(), false, 'Unmounting one subscriber keeps the tracking in use');
+shared.document.activeElement = shared.input();
+shared.events.get('focusin')();
+assert.equal(shared.active(), true, 'The remaining subscriber still receives focus state');
+closeActionBar();
+assert.equal(shared.disconnected(), true, 'The last unsubscribe removes the shared tracking');
 console.log('Input activity: web focus/transfer/unmount and native hardware/software keyboard lifecycle passed');

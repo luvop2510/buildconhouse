@@ -79,6 +79,10 @@ def classify_http_mutation(scope):
         return bool(deleting), CATALOG
 
     if resource == "customers":
+        if method == "POST" and identity and subpath == ("merge",):
+            # A link can be created from either profile, its records, or a
+            # department with its own route. Fence the full business graph.
+            return True, _keys(*BUSINESS_GRAPH)
         if method == "POST" and parts == ["floor-reset"]:
             return True, None
         if method == "DELETE" and identity and not subpath:

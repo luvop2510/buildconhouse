@@ -3,6 +3,7 @@ import { formatDepartmentPhone } from "@/src/utils/phone";
 // Opens from the topbar's Customer field. Switching preserves every line
 // item / room / discount already in the builder; only customer_id (and its
 // denormalised name snapshot) changes.
+import { useRouter } from "expo-router";
 import Feather from "@expo/vector-icons/Feather";
 import { randomUUID } from "expo-crypto";
 import { useEffect, useMemo, useRef, useState } from "react";
@@ -10,6 +11,8 @@ import { Platform, Pressable, StyleSheet, View } from "react-native";
 import { Text, TextInput } from "@/src/components/AppText";
 
 import { BottomSheet } from "@/src/components/BottomSheet";
+import { QuotationCustomerAddress } from "@/src/components/customer/QuotationCustomerAddress";
+import type { Customer } from "../helpers/types";
 import { CustomerIdentityChoice } from "@/src/components/customer/CustomerIdentityChoice";
 import type { CustomerMatch } from "@/src/components/HomeCustomerSearch";
 import { Button } from "@/src/components/ui";
@@ -31,6 +34,9 @@ type GroundSource = {
 
 export function CustomerSwitcherSheet() {
   const b = useBuilder();
+  const router = useRouter();
+  const canManage = useActionAccess("customers", "view", true);
+  const [addressFor, setAddressFor] = useState<Customer | null>(null);
   const { staff } = useAuth();
   const { floors } = useFloorAccess();
   const canCreateCustomer = useActionAccess("customers", "create", true);
@@ -76,7 +82,7 @@ export function CustomerSwitcherSheet() {
   const close = () => {
     if (savingRef.current) return;
     b.setCustomerSwitcherOpen(false);
-    setCreating(false); setShowGroundSources(false);
+    setCreating(false); setShowGroundSources(false); setAddressFor(null);
     setCheckingIdentity(false); createRequest.current = null;
     setQ(""); setName(""); setPhone(""); setProject(""); setAddress("");
   };
@@ -92,9 +98,9 @@ export function CustomerSwitcherSheet() {
     );
   }, [b.customers, q]);
 
-  const pick = (id: string) => {
-    b.setCustomer(id);
-    close();
+  const pick = (customer: Customer) => {
+    if (customer.id === b.s.customerId) close();
+    else setAddressFor(customer);
   };
 
   const importGroundCustomer = async (id: string) => {
@@ -122,6 +128,11 @@ export function CustomerSwitcherSheet() {
   if (b.customerSwitcherOpen && checkingIdentity) {
     return <CustomerIdentityChoice name={name.trim()} phone={phone.trim()} autoContinueIfNoMatches onClose={() => setCheckingIdentity(false)}
       onSelect={source => void save(source)} onSeparate={() => void save()} />;
+  }
+
+  if (b.customerSwitcherOpen && addressFor && b.activeFloorId) {
+    return <QuotationCustomerAddress customer={addressFor} floorId={b.activeFloorId} onClose={() => setAddressFor(null)}
+      onApply={customer => { b.setCustomer(customer.id, customer); close(); }} />;
   }
 
   return (
@@ -206,6 +217,10 @@ export function CustomerSwitcherSheet() {
             ) : null}
           </View>
 
+          {canManage ? <Button label="Manage customers" variant="ghost" onPress={() => {
+            close();
+            router.push("/(admin)/customers" as never);
+          }} /> : null}
           {canCreateCustomer ? <Pressable testID="open-create-customer" onPress={() => setCreating(true)} style={styles.createRow}>
             <View style={styles.createIcon}>
               <Feather name="plus" size={14} color={ds.brass} />
@@ -246,7 +261,7 @@ export function CustomerSwitcherSheet() {
               <Pressable
                 key={c.id}
                 testID={`customer-option-${c.id}`}
-                onPress={() => pick(c.id)}
+                onPress={() => pick(c)}
                 style={[styles.custRow, active && styles.custRowActive]}
               >
                 <View style={{ flex: 1, minWidth: 0 }}>

@@ -169,6 +169,7 @@ export const layout = {
   hitSlop: { top: 8, bottom: 8, left: 8, right: 8 },
   tap: 44,
   sidebar: 240,
+  sidebarTablet: 200,
   rail: 64,
   bottomBar: 62,
   gutter: { phone: 16, tablet: 20, desktop: 24 },

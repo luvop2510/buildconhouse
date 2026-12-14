@@ -87,7 +87,7 @@ def test_portal_pdf_http_response_preserves_unicode_customer_filename(monkeypatc
 @pytest.mark.parametrize("floor_id,doc_type", [
     ("first-floor", "standard"), ("ground-floor", None), ("ground-floor", "tiles_quotation"),
 ], ids=["sanitary", "ground-legacy", "ground-tiles"])
-def test_all_product_quotation_downloads_and_shares_omit_staff(monkeypatch, floor_id, doc_type):
+def test_product_quotation_downloads_and_shares_follow_department_staff_layout(monkeypatch, floor_id, doc_type):
     item = {"product_id": "product-1", "sku": "MIXER-1", "name": "Mixer Fixture", "qty": 2,
             "unit_price": 125, "image": "fixture.png", "net_amount": 250}
     doc = {
@@ -142,4 +142,5 @@ def test_all_product_quotation_downloads_and_shares_omit_staff(monkeypatch, floo
         text = " ".join(" ".join(page.extract_text().split()) for page in PdfReader(BytesIO(data)).pages)
         assert all(value in text for value in ("PRODUCT QUOTATION", "Fixture Customer", "Q-FIXTURE",
                                                "Fixture Reference", "Fixture Address", "250.00", product_name))
-        assert all(value not in text for value in ("ATTENDED BY", "PREPARED BY", "Attendant Fixture", "Preparer Fixture"))
+        for value in ("ATTENDED BY", "PREPARED BY", "Attendant Fixture", "Preparer Fixture"):
+            assert (value in text) is (doc_type == "tiles_quotation")

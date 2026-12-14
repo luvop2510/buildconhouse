@@ -58,6 +58,8 @@ export function TilesProductPicker({
   const [chemicalsOnly, setChemicalsOnly] = useState(false);
   const [chemicalCategoryIds, setChemicalCategoryIds] = useState<string[]>([]);
   const [results, setResults] = useState<Product[]>([]);
+  const [resultsAreChemicals, setResultsAreChemicals] = useState(false);
+  const resultsMatchScope = chemicalsOnly === resultsAreChemicals;
   const [total, setTotal] = useState(0);
   const [hasMore, setHasMore] = useState(false);
   const [loading, setLoading] = useState(false);
@@ -108,6 +110,7 @@ export function TilesProductPicker({
       if (!isCurrent() || id !== requestId.current) return;
       const items = res.items || [];
       setResults((current) => skip === 0 ? items : mergeCatalogPage(current, items));
+      setResultsAreChemicals(scopedChemicals);
       const progress = catalogPageProgress(skip, items.length, res.total || 0);
       nextOffset.current = progress.nextSkip;
       setHasMore(progress.hasMore);
@@ -185,8 +188,8 @@ export function TilesProductPicker({
   }, [customerId, onClose, onPick]);
 
   const loadMore = useCallback(() => {
-    if (queryContext.current.open && queryContext.current.query === query && !loading && !loadingMore && hasMore) void search(query, nextOffset.current);
-  }, [hasMore, loading, loadingMore, query, search]);
+    if (resultsMatchScope && queryContext.current.open && queryContext.current.query === query && !loading && !loadingMore && hasMore) void search(query, nextOffset.current);
+  }, [hasMore, loading, loadingMore, query, resultsMatchScope, search]);
 
   const title = allowChemicals ? "Add products" : "Add tiles";
   return (
@@ -198,7 +201,7 @@ export function TilesProductPicker({
           </Pressable>
           <View style={{ flex: 1, minWidth: 0 }}>
             <Text style={styles.title}>{title}</Text>
-            <Text style={styles.subtitle}>{total > 0 ? `${total.toLocaleString("en-IN")} products · ` : ""}Choose a product to add it to this document</Text>
+            <Text style={styles.subtitle}>{resultsMatchScope && total > 0 ? `${total.toLocaleString("en-IN")} products · ` : ""}Choose a product to add it to this document</Text>
           </View>
         </View>
         <View {...(Platform.OS === "web" ? { dataSet: { fieldShell: "true" } } : {})} style={styles.searchWrap}>
@@ -222,7 +225,7 @@ export function TilesProductPicker({
             {([["All products", false], ["Tiles Chemicals", true]] as const).map(([label, selected]) => (
               <Pressable key={label} accessibilityRole="button" accessibilityState={{ selected: chemicalsOnly === selected }}
                 style={[styles.sizeChoice, styles.catalogFilter, chemicalsOnly === selected && styles.sizeChoiceCurrent]}
-                onPress={() => { if (chemicalsOnly !== selected) { setResults([]); setTotal(0); setChemicalsOnly(selected); } }}>
+                onPress={() => setChemicalsOnly(selected)}>
                 <Text style={[styles.sizeChoiceText, chemicalsOnly === selected && styles.sizeChoiceTextCurrent]}>{label}</Text>
               </Pressable>
             ))}
@@ -230,7 +233,7 @@ export function TilesProductPicker({
         ) : null}
         <FlatList
           key={`tiles-picker-${columns}`}
-          data={allowChemicals ? results : results.filter(p => !isTileChemical(p.specs))}
+          data={!resultsMatchScope ? [] : allowChemicals ? results : results.filter(p => !isTileChemical(p.specs))}
           keyExtractor={(product) => product.id}
           numColumns={columns}
           columnWrapperStyle={columns > 1 ? styles.gridRow : undefined}

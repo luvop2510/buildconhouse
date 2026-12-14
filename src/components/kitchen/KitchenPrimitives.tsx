@@ -76,7 +76,17 @@ export function KitchenTextField({ label, error, helper, containerStyle, style, 
   </View>;
 }
 
-export function KitchenFieldRow({ children }: { children: ReactNode }) {
+export function KitchenFieldRow({ children, stack, gap }: { children: ReactNode; stack?: boolean; gap?: number }) {
   const { isPhone } = useBp();
-  return <View style={{ width: "100%", minWidth: 0, flexDirection: isPhone ? "column" : "row", flexWrap: isPhone ? "nowrap" : "wrap", gap: isPhone ? 16 : 20 }}>{children}</View>;
+  const stacked = stack ?? isPhone;
+  return <View style={{ width: "100%", minWidth: 0, flexDirection: stacked ? "column" : "row", flexWrap: stacked ? "nowrap" : "wrap", gap: gap ?? (isPhone ? 16 : 20) }}>{children}</View>;
+}
+
+export function KitchenFileFeedback({ progress, savedFilename, testID }: { progress?: string; savedFilename?: string; testID?: string }) {
+  if (!progress && !savedFilename) return null;
+  return <View role="status" accessibilityLiveRegion="polite" testID={testID}
+    style={{ flexDirection: "row", alignItems: "center", gap: 8, minWidth: 0 }}>
+    {progress ? <ActivityIndicator size="small" /> : <Feather accessible={false} name="check-circle" size={16} color={kitchenColors.brand} />}
+    <Text style={[kitchenType.captionStrong, { flex: 1, minWidth: 0 }]}>{progress || `${savedFilename} uploaded`}</Text>
+  </View>;
 }

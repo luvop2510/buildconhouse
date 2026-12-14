@@ -30,7 +30,7 @@ Object.defineProperty(panel, 'scrollTop', { get: () => panelScrollTop, set: valu
 class Input {
   parentElement = panel;
   box = { top: 40, bottom: 90 };
-  matches() { return true; }
+  matches(selector) { return !selector.startsWith('select,'); }
   option = null;
   closest() { return this.option ? { querySelector: () => this.option } : null; }
   getBoundingClientRect() { const top = this.box.top - panel.scrollTop, bottom = this.box.bottom - panel.scrollTop; return { top, bottom, height: bottom - top }; }
@@ -48,6 +48,10 @@ vm.runInNewContext(ts.transpileModule(source, { compilerOptions: { module: ts.Mo
 });
 exports.useKeyboardViewport(); flush();
 assert.equal(properties.get('--forge-visible-height'), '1024px'); assert.equal(panel.scrollTop, 0);
+viewport.height = 976;
+viewport.dispatchEvent(new Event('resize')); flush();
+assert.equal(attributes.has('data-keyboard-open'), false, 'Toolbar travel and fractional differences do not hide actions');
+
 Object.assign(viewport, { height: 300, offsetTop: 20 }); doc.activeElement.box = { top: 700, bottom: 750 };
 const beforeBurst = writes;
 for (let i = 0; i < 30; i++) { viewport.dispatchEvent(new Event('resize')); viewport.dispatchEvent(new Event('scroll')); }

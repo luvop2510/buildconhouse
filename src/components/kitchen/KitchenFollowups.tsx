@@ -115,7 +115,7 @@ function Workspace() {
   const [retry, setRetry] = useState(0);
   const [projectId, setProjectId] = useState<string | null>(null);
   const revision = useKitchenReminderRevision();
-  const { isPhone } = useBp();
+  const { isPhone, isTablet } = useBp();
   const canViewLeads = useModuleAccess()("kitchen-lead");
   const limit = 25;
 
@@ -156,7 +156,7 @@ function Workspace() {
   const changeAssignee = (value: string) => { if (value !== assignee) { setRows([]); setAssignee(value); setPage(1); } };
   const changePage = (value: number) => { setRows([]); setPage(value); };
   return <><KitchenPage overline="KITCHEN WORKSPACE" title="Follow-ups"
-    subtitle="Recorded discussions, dated reminders and next steps waiting for a date." customerSearch={false}
+    subtitle={isPhone ? undefined : "Recorded discussions, dated reminders and next steps waiting for a date."} customerSearch={false}
     contentStyle={{ gap: 14 }} right={canViewLeads ? <NavigationLink href="/kitchen/stages/lead"
       style={({ hovered }) => ({ minHeight: 44, borderWidth: 1, borderColor: colors.border, backgroundColor: hovered ? colors.brandTint : colors.surfaceSecondary,
         borderRadius: 8, flexDirection: "row", alignItems: "center", paddingHorizontal: 13, gap: 8 })}>
@@ -164,14 +164,14 @@ function Workspace() {
     </NavigationLink> : null}>
     <View style={[panel, { paddingHorizontal: 12, paddingTop: 10, gap: 4, minWidth: 0 }]} testID="kitchen-followup-toolbar">
       <View style={{ flexDirection: isPhone ? "column" : "row", gap: 8, alignItems: isPhone ? "stretch" : "center" }}>
-        <TextField containerStyle={{ flex: isPhone ? undefined : 1 }} value={search} onChangeText={changeSearch}
+        <TextField containerStyle={{ flex: isPhone ? undefined : 1 }} accessibilityLabel="Search Kitchen follow-ups" value={search} onChangeText={changeSearch}
           maxLength={250} leftIcon="search" placeholder="Search customer or next step…" testID="kitchen-reminder-search" />
         <Menu triggerLabel={`Filter team member: ${teamLabel}`} triggerTestID="kitchen-reminder-team"
           items={[{ label: "All team members", onPress: () => changeAssignee("") },
             ...members.map(member => ({ label: member.name, onPress: () => changeAssignee(member.id) }))]}>
-          <View style={{ minHeight: 48, borderWidth: 1, borderColor: colors.controlBorder, borderRadius: 8,
+          <View style={{ minHeight: 44, maxWidth: isTablet ? 240 : undefined, borderWidth: 1, borderColor: colors.controlBorder, borderRadius: 8,
             paddingHorizontal: 10, flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 12 }}>
-            <Text style={type.bodySm}>{teamLabel}</Text><Feather name="chevron-down" size={16} color={colors.onSurfaceMuted} />
+            <Text style={[type.bodySm, { flexShrink: 1 }]}>{teamLabel}</Text><Feather name="chevron-down" size={16} color={colors.onSurfaceMuted} />
           </View>
         </Menu>
       </View>

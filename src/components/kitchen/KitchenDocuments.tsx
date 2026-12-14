@@ -13,6 +13,7 @@ import { spacing, type } from "@/src/theme/tokens";
 import { visibleKitchenDocuments } from "./KitchenDocumentScope";
 import { KitchenFileDrop } from "./KitchenFileDrop";
 import { KitchenPdfFile } from "./KitchenPdfFiles";
+import { KitchenFileFeedback } from "./KitchenPrimitives";
 import { KitchenDateField } from "./KitchenFilters";
 
 export function DocumentChoice({ project, value, onChange, disabled, label = "Project document" }: { project: KitchenProject; value: string; onChange: (value: string) => void; disabled?: boolean; label?: string }) {
@@ -36,13 +37,14 @@ export function KitchenDocuments({ project, policy, disabled, onUpdated, onReloa
   const [savingFile, setSavingFile] = useState(false);
   const setTransferError = submission.setError;
   const [progress, setProgress] = useState(0);
+  const [uploadedName, setUploadedName] = useState<string | undefined>();
   const [unfinished, setUnfinished] = useState<{ transfer_id: string; project_id: string } | null>(null);
   useEffect(() => { let live = true; kitchenProjectsApi.ownTransfer(project.id).then(value => { if (live) setUnfinished(value.transfer); }).catch(() => { if (live && !disabled) setTransferError("Unfinished upload status could not be checked. Reload before starting a large file."); }); return () => { live = false; }; }, [project.id, disabled, setTransferError]);
   const visibleAttachments = visibleKitchenDocuments(project);
   const files = policy?.files;
   const canUpload = !disabled;
   const pick = async () => {
-    try { const result = await DocumentPicker.getDocumentAsync({ type: "*/*", copyToCacheDirectory: true, multiple: false }); if (!result.canceled) { submission.clearFeedback(); setPicked(result.assets[0]); setUploadedFile(null); } }
+    try { const result = await DocumentPicker.getDocumentAsync({ type: "*/*", copyToCacheDirectory: true, multiple: false }); if (!result.canceled) { submission.clearFeedback(); setUploadedName(undefined); setPicked(result.assets[0]); setUploadedFile(null); } }
     catch { submission.setError("The file picker could not open. Try again."); }
   };
   const upload = async () => {
@@ -56,6 +58,8 @@ export function KitchenDocuments({ project, policy, disabled, onUpdated, onReloa
     let addedFileId = uploadedFile?.fingerprint === fingerprint ? uploadedFile.id : undefined;
     uploadPending.current = true;
     setSavingFile(true);
+    setUploadedName(undefined);
+    setProgress(0);
     try {
       if (!addedFileId) {
         const accepted = await submission.submit(input, async key => {
@@ -83,6 +87,7 @@ export function KitchenDocuments({ project, policy, disabled, onUpdated, onReloa
       if (pdf && submittedDate !== undefined) {
         if (!await command("attachment_date", { attachment_id: addedFileId, upload_date: submittedDate || null })) return;
       }
+      setUploadedName(picked.name);
       setPicked(null); setUploadedFile(null); setProgress(0);
       if (latestDate.current === submittedDate) resetDraftValue("documents.uploadDate");
     } finally { uploadPending.current = false; setSavingFile(false); }
@@ -94,11 +99,13 @@ export function KitchenDocuments({ project, policy, disabled, onUpdated, onReloa
     <Text style={type.bodyMuted}>Files remain private. Sharing with the customer is recorded in the relevant stage.</Text>
     {!files ? <Alert tone="info" title="Upload settings unavailable" description="Ask the owner to complete Kitchen setup." /> : <Text style={type.caption}>PDF up to 10 MB (10,000,000 bytes); JPG/JPEG, PNG, DOCX or XLSX up to 25 MB (25,000,000 bytes). Larger files transfer in private, verified parts.</Text>}
     {project.permissions?.can_update !== false && !project.lifecycle_status ? <KitchenDateField label="PDF upload date" value={recordDate || ""} onChange={setRecordDate} defaultToToday={false} disabled={deletionReview} testID="kitchen-document-upload-date" /> : null}
-    {canUpload && files ? <><KitchenFileDrop disabled={submission.busy || savingFile} onChoose={() => void pick()} onFile={file => { submission.clearFeedback(); setPicked(file); setUploadedFile(null); }} onError={submission.setError} /><Button label="Choose document" variant="secondary" disabled={submission.busy || savingFile} onPress={() => void pick()} testID="kitchen-document-pick" />{picked ? <><Text style={type.body}>{picked.name}</Text><Button label={uploadedFile ? "Retry saving document date" : "Upload selected document"} loading={submission.busy || savingFile} onPress={upload} testID="kitchen-document-upload" /></> : null}</> : null}
+    {canUpload && files ? <><KitchenFileDrop disabled={submission.busy || savingFile} onChoose={() => void pick()} onFile={file => { submission.clearFeedback(); setUploadedName(undefined); setPicked(file); setUploadedFile(null); }} onError={submission.setError} /><Button label="Choose document" variant="secondary" disabled={submission.busy || savingFile} onPress={() => void pick()} testID="kitchen-document-pick" />{picked ? <><Text style={type.body}>{picked.name}</Text><Button label={uploadedFile ? "Retry saving document date" : "Upload selected document"} loading={submission.busy || savingFile} onPress={upload} testID="kitchen-document-upload" /></> : null}</> : null}
+    <KitchenFileFeedback
+      progress={savingFile ? progress === 0 ? "Preparing secure transfer…" : progress < 95 ? `File transfer · ${progress}%` : "Verifying and saving document…" : undefined}
+      savedFilename={!submission.error && !recordSubmission.error ? uploadedName : undefined}
+      testID="kitchen-file-progress" />
     {unfinished && !submission.busy ? <Alert tone="info" title="Unfinished file transfer" description="Choose the same file and retry to resume safely, or discard its temporary parts. No file is attached until verification finishes." action={<Button label="Discard unfinished upload" variant="secondary" onPress={() => { void submission.submit({ project_id: unfinished.project_id, transfer_id: unfinished.transfer_id, discard: true }, () => kitchenProjectsApi.cancelTransfer(unfinished.project_id, unfinished.transfer_id), () => setUnfinished(null)); }} testID="kitchen-file-discard" />} /> : null}
-  </KitchenPanel>
-    {(submission.busy || savingFile) && progress > 0 ? <Text accessibilityLiveRegion="polite" style={type.body} testID="kitchen-file-progress">File transfer {progress}%{progress === 95 ? " · Verifying and saving…" : ""}</Text> : null}
     <ErrorNotice error={submission.error} stale={submission.stale} onReload={onReload} />
     <ErrorNotice error={recordSubmission.error} stale={recordSubmission.stale} onReload={onReload} />
-  </View>;
+  </KitchenPanel></View>;
 }

@@ -31,7 +31,7 @@ export function tileAreaForBoxes(boxes: number, coverage: number): number {
 
 export function tileUnitRate(row: TilePriceRow): number {
   if (row.savedUnitRate != null) return row.savedUnitRate;
-  if (row.quantityUnit === "Bag") return row.offerRate.trim() ? number(row.offerRate) : row.catalogRate ?? 0;
+  if (row.quantityUnit === "Bag") return number(row.offerRate);
   const offer = row.offerRate.trim() ? number(row.offerRate) : number(row.rateSqft);
   if (row.quantityUnit === "Sq. Ft.") return offer;
   const coverage = number(row.boxSqft);
@@ -67,5 +67,5 @@ export function tileRateWithoutCoverage(previous: TilePriceRow, offer: string): 
 }
 export function tileLineTotal(row: TilePriceRow): number {
   const manual = number(row.total);
-  return row.totalEdited && manual > 0 ? manual : row.savedLineTotal ?? Math.round(number(row.totalBox) * tileUnitRate(row) * (1 - (row.savedDiscountPct ?? 0) / 100) * 100) / 100;
+  return row.quantityUnit !== "Bag" && row.totalEdited && manual > 0 ? manual : row.savedLineTotal ?? Math.round(number(row.totalBox) * tileUnitRate(row) * (1 - (row.savedDiscountPct ?? 0) / 100) * 100) / 100;
 }

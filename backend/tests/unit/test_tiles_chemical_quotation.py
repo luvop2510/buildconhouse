@@ -56,7 +56,8 @@ def test_historical_bag_snapshot_survives_catalogue_changes_and_quantity_edit():
     [normalized] = _normalize_tiles_quotation_update([updated.model_dump()], [old.model_dump()], keep_box_coverage=True)
     assert normalized.catalog_price == 775
     assert normalized.package_weight_kg == 25
-    assert normalized.minimum_purchase_quantity == 225
+    assert normalized.base_rate_per_bag == 775
+    assert "minimum_purchase_quantity" not in normalized.model_dump()
     assert normalized.unit_price == normalized.offer_rate == 760
     assert normalized.qty * normalized.unit_price == 38760
 
@@ -90,7 +91,7 @@ def test_chemical_quote_pdf_and_excel_preserve_prices_images_and_separate_units(
     photo = "https://example.invalid/kerabond.png"
     for module in (pdf_tiles, tiles_quotation_excel):
         monkeypatch.setattr(module, "prefetch_product_images", lambda _: {photo: image.getvalue()})
-    chemical = new_line(catalog_price=775, offer_rate=760, image=photo)
+    chemical = new_line(catalog_price=775, base_rate_per_bag=782, offer_rate=760, image=photo)
     _apply_chemical_line_snapshot(chemical, chemical_product(), "tiles_quotation")
     normalize_tile_line_item(chemical)
     tile = new_line(product_id="tile", sku="TILE", name="Porcelain", qty=2, rate_sqft=50, box_sqft=10)
@@ -101,7 +102,8 @@ def test_chemical_quote_pdf_and_excel_preserve_prices_images_and_separate_units(
     pdf = PdfReader(BytesIO(pdf_tiles.build_tiles_quotation_pdf(doc, customer)))
     text = " ".join(" ".join(page.extract_text().split()) for page in pdf.pages)
     assert "KG RATE OFFER RATE BAGS" in text
-    assert "25 ₹ 775.00 ₹ 760.00 50 ₹ 38,000.00" in text
+    assert "supplier minimum" not in text.lower()
+    assert "25 ₹ 782.00 ₹ 760.00 50 ₹ 38,000.00" in text
     assert "1,250" in text or "1250 KG" in text
     assert "₹ 600.00" in text
     assert sum(len(page.images) for page in pdf.pages) >= 1
@@ -116,7 +118,7 @@ def test_chemical_quote_pdf_and_excel_preserve_prices_images_and_separate_units(
     sheet = load_workbook(BytesIO(build_tiles_quotation_excel(doc, customer))).active
     rows = list(sheet.values)
     chem_row = next(row for row in rows if "KERABOND PLUS GREY" in row)
-    assert chem_row[3:8] == (25, 775, 760, 50, 38000)
+    assert chem_row[3:8] == (25, 782, 760, 50, 38000)
     assert any("Total Bags" in row and 50 in row for row in rows)
     assert any("Total Weight (kg)" in row and 1250 in row for row in rows)
     assert any("Transportation" in row and 600 in row for row in rows)
@@ -140,3 +142,15 @@ def test_other_chemical_packaging_is_displayed_without_counting_it_as_bags():
     assert any("Other Packages" in row and 2 in row for row in rows)
     assert any("KERABOND PLUS GREY · Pail" in row and 2 in row for row in rows)
     assert all("Total Bags" not in row for row in rows)
+
+
+@pytest.mark.parametrize("qty, total", [(1, 640), (30, 19200), (100, 64000)])
+def test_bag_rate_is_independent_of_weight_base_and_supplier_minimum(qty, total):
+    product = chemical_product(650, package_weight_kg=40, minimum_purchase_quantity=225)
+    edited = new_line(qty=qty, catalog_price=650, base_rate_per_bag=670, offer_rate=640, discount_pct=10)
+    _apply_chemical_line_snapshot(edited, product, "tiles_quotation")
+    normalize_tile_line_item(edited)
+    assert edited.catalog_price == product["price"] == 650
+    assert edited.base_rate_per_bag == 670
+    assert edited.unit_price == edited.offer_rate == 640
+    assert recalc_quotation_totals([edited], project_discount_pct=15)["grand_total"] == total

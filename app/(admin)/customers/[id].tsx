@@ -31,7 +31,8 @@ import { tilesStageLabel } from "@/src/components/tiles/tilesStage";
 import { SANITARY_FLOOR_ID } from "@/src/constants/floors";
 import { useFloorAccess } from "@/src/hooks/use-floor-access";
 import { toast } from "@/src/components/Toast";
-import { useCustomerDeleteAccess } from "@/src/hooks/use-customer-delete-access";
+import { useCustomerDeleteAccess, useCustomerMergeAccess } from "@/src/hooks/use-customer-delete-access";
+import { CustomerMergeDialog } from "@/src/components/customer/CustomerMergeDialog";
 import { CustomerDataDeletionDialog } from "@/src/components/customer/CustomerDataDeletionDialog";
 import { colors, icon as iconSize, money, moneyShort, PRODUCT_IMAGE_ASPECT_RATIO, radius, spacing, type } from "@/src/theme/tokens";
 import { downloadSectionExcel } from "@/src/utils/sectionExcel";
@@ -148,6 +149,9 @@ export default function CustomerDetail() {
   }>();
   const router = useRouter();
   const canDeleteCustomers = useCustomerDeleteAccess();
+  const canMergeCustomers = useCustomerMergeAccess();
+  const [actionsOpen, setActionsOpen] = useState(false);
+  const [mergeOpen, setMergeOpen] = useState(false);
   const [deleteOpen, setDeleteOpen] = useState(false);
   const { isDesktop, isPhone } = useBp();
   const { selectedFloorId } = useFloorAccess();
@@ -490,6 +494,29 @@ export default function CustomerDetail() {
 
   return (
     <SafeAreaView style={{ flex: 1, backgroundColor: colors.surface }} edges={isPhone ? [] : ["top"]}>
+      <Sheet visible={actionsOpen} title="Customer actions" subtitle={customer.name} onClose={() => setActionsOpen(false)} width={440} scroll>
+        <View style={{ gap: spacing.sm, padding: spacing.lg }}>
+          <Button label="Edit customer" icon="edit-2" variant="secondary" onPress={() => {
+            setActionsOpen(false);
+            router.push(`/(admin)/customers/${customer.id}/edit` as any);
+          }} />
+          {canMergeCustomers ? <Button label="Merge duplicate customers" variant="secondary" testID="open-customer-merge" onPress={() => {
+            setActionsOpen(false);
+            setMergeOpen(true);
+          }} /> : null}
+          {canDeleteCustomers ? <Button label="Delete customer" icon="trash-2" variant="danger" testID="delete-customer-detail" onPress={() => {
+            setActionsOpen(false);
+            setDeleteOpen(true);
+          }} /> : null}
+        </View>
+      </Sheet>
+      {mergeOpen && canMergeCustomers && selectedFloorId ? <CustomerMergeDialog key={`${selectedFloorId}:${customer.id}`}
+        customer={customer} floorId={selectedFloorId} onClose={() => setMergeOpen(false)} onMerged={retained => {
+          setMergeOpen(false);
+          toast.success("Customer profiles merged");
+          if (retained === customer.id) void loadCore();
+          else router.replace(`/(admin)/customers/${retained}` as any);
+        }} /> : null}
       <CustomerDataDeletionDialog customer={deleteOpen && canDeleteCustomers ? customer : null} onClose={() => setDeleteOpen(false)} onDeleted={() => { setDeleteOpen(false); router.replace("/(admin)/customers" as any); }} />
       <ScrollView contentContainerStyle={{ padding: isPhone ? spacing.md : spacing.xl, gap: spacing.lg, paddingBottom: spacing.xxxl }}>
       <PageHeader
@@ -507,23 +534,7 @@ export default function CustomerDetail() {
               onPress={() => setWalkInSheet(true)}
               testID="add-to-followups-btn"
             />
-            <Button
-              icon="edit-2"
-              label="Edit"
-              variant="secondary"
-              size="md"
-              onPress={() => router.push(`/(admin)/customers/${customer.id}/edit` as any)}
-            />
-            {canDeleteCustomers ? (
-              <Button
-                icon="trash-2"
-                label="Delete Customer"
-                variant="secondary"
-                size="md"
-                onPress={() => setDeleteOpen(true)}
-                testID="delete-customer-detail"
-              />
-            ) : null}
+            <Button label="More actions" icon="more-horizontal" variant="secondary" onPress={() => setActionsOpen(true)} />
           </View>
         }
       />

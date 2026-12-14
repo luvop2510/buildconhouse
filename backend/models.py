@@ -756,7 +756,7 @@ class QuotationLineItem(BaseModel):
     product_type: Literal["tiles_chemicals"] | None = None
     package_weight_kg: Optional[float] = Field(default=None, gt=0, allow_inf_nan=False)
     packaging_unit: Optional[str] = None
-    minimum_purchase_quantity: Optional[int] = Field(default=None, gt=0)
+    base_rate_per_bag: Optional[float] = Field(default=None, ge=0, allow_inf_nan=False)
     # When a line is fulfilled from returned/declined material in BuildCon's
     # godown, retain immutable provenance on the quotation itself.  This is
     # deliberately a snapshot (not a join) so PDFs and historic quotations
@@ -1164,6 +1164,7 @@ class PurchaseOrderItem(BaseModel):
     godown_transfer_discount_pct: Optional[float] = None
     godown_transfer_net_unit_price: Optional[float] = None
     godown_customer_transfer_id: Optional[str] = None
+    quotation_base_rate_per_bag: Optional[float] = Field(default=None, ge=0, allow_inf_nan=False)
     unit_cost: float = 0                  # final cost per unit paid to supplier
     notes: Optional[str] = None
     quotation_line_id: Optional[str] = None

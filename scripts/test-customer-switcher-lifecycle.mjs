@@ -36,6 +36,7 @@ function fixture() {
   const jsx = (type, props) => ({ type, props });
   const modules = {
     react, 'react/jsx-runtime': { jsx, jsxs: jsx },
+    'expo-router': { useRouter: () => ({ push() {} }) },
     'react-native': { Platform: { OS: 'web' }, View: 'View', Pressable: 'Pressable', StyleSheet: { create: value => value } },
     '@/src/utils/phone': phone,
     '@/src/components/AppText': { Text: 'Text', TextInput: 'TextInput' },

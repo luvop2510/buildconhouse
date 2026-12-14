@@ -2,10 +2,13 @@ import { useEffect } from 'react';
 import { Platform } from 'react-native';
 
 const editableSelector = [
-  'input:not([type="button"],[type="checkbox"],[type="radio"],[type="file"],[type="range"],[type="date"],[type="time"],[type="color"],[readonly],[disabled],[inputmode="none"])',
-  'textarea:not([readonly],[disabled],[inputmode="none"])',
+  'input:not([type="hidden"],[type="button"],[type="submit"],[type="checkbox"],[type="radio"],[type="file"],[type="range"],[type="color"],[readonly],[disabled])',
+  'textarea:not([readonly],[disabled])',
+  'select:not([disabled])',
   '[contenteditable="true"],[contenteditable="plaintext-only"]',
 ].join(',');
+
+const nativePickerSelector = 'select,[type="date"],[type="time"],[type="datetime-local"],[type="month"],[type="week"],[inputmode="none"]';
 
 function activeEditor() {
   const element = document.activeElement;
@@ -107,13 +110,15 @@ export function useKeyboardViewport() {
       if (top !== lastTop) style.setProperty('--forge-visible-top', `${top}px`);
       if (Math.abs(width - lastWidth) > 1) restingHeight = height;
       const input = activeEditor();
-      if (hasTouch && resized && (input || keyboardOpen)) {
+      if (hasTouch && resized && ((input && !input.matches(nativePickerSelector)) || keyboardOpen)) {
         // Small viewport units exclude browser toolbar travel. With Chromium
         // resizes-content, both viewport sizes shrink, so compare against the
         // last settled height for this width as well.
         const smallHeight = parseFloat(window.getComputedStyle(root, '::before').height);
-        const belowBrowserChrome = Number.isFinite(smallHeight) && height < smallHeight - 1;
-        const contentResized = height < restingHeight * .8;
+        // Ignore fractional measurements and toolbar movement. A keyboard
+        // takes a meaningful slice of even a short landscape viewport.
+        const belowBrowserChrome = Number.isFinite(smallHeight) && smallHeight - height >= 48;
+        const contentResized = restingHeight - height >= Math.max(48, restingHeight * .2);
         const open = belowBrowserChrome || contentResized;
         if (open !== keyboardOpen) {
           keyboardOpen = open;

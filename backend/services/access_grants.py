@@ -76,6 +76,9 @@ RESOURCE_REGISTRY["kitchen_customer_delete"]["retired"] = True
 RESOURCE_REGISTRY["customer_delete"] = {"label": "Delete Customers", "actions": ["view", "delete"],
     "floor_ids": ["ground-floor", "first-floor", "second-floor", "third-floor"],
     "description": "Explicitly allow confirmed customer deletion in this department. Requires department access; disabled by default. Kitchen history and files are retained."}
+RESOURCE_REGISTRY["customer_merge"] = {"label": "Merge Customers", "actions": ["view", "update"],
+    "floor_ids": ["ground-floor", "first-floor", "second-floor", "third-floor"],
+    "description": "Allow a confirmed same-department customer merge with an audit receipt."}
 for _resource in ("catalog", "purchases", "godown_stock", "payments", "orders", "walkins"):
     RESOURCE_REGISTRY[_resource]["actions"] = ["view", "create", "update", "export"]
 
@@ -96,7 +99,7 @@ def delegation_resource_catalog(floor_ids: list[str]) -> list[dict[str, Any]]:
         supported = [floor for floor in floor_ids
                      if not metadata.get("floor_ids") or floor in metadata["floor_ids"]]
         assignable = [] if metadata.get("retired") or metadata.get("owner_only") else [
-            floor for floor in supported if floor != "second-floor" or key in {"kitchen_projects", "kitchen_customer_delete", "customer_delete", "kitchen_restricted"} or key in KITCHEN_STAGE_RESOURCES.values() or key in CATALOGUE_CAPABILITIES
+            floor for floor in supported if floor != "second-floor" or key in {"kitchen_projects", "kitchen_customer_delete", "customer_delete", "customer_merge", "kitchen_restricted"} or key in KITCHEN_STAGE_RESOURCES.values() or key in CATALOGUE_CAPABILITIES
         ]
         resources.append({
             "key": key, "label": metadata["label"], "retired": metadata.get("retired", False),
@@ -133,6 +136,7 @@ CUSTOM_ACCESS_COMMON_PATHS = frozenset({
     "/api/auth/sessions", "/api/settings/floor-access", "/api/settings/floors",
     "/api/settings/permission-matrix", "/api/roles", "/api/downloads/token",
     "/api/settings/permission-matrix/customer-deletion-access",
+    "/api/settings/permission-matrix/customer-merge-access",
     "/api/settings/access-grants/me",
     "/api/exports/page.xlsx",
 })
@@ -266,7 +270,7 @@ def granted_floor_ids(grants, *, user_id: str, path: str, action: str, resource:
         if quotation_default and floor == "first-floor":
             resources = ("catalog", "quotations")
         elif quotation_lookup and floor == "ground-floor" and (
-            path in {"/api/catalog/product-order", "/api/products/families"} or fullmatch(r"/api/customers(?:/[^/]+)?", path)
+            path in {"/api/catalog/product-order", "/api/products/families"} or fullmatch(r"/api/customers(?:/[^/]+(?:/quotation-profile)?)?", path)
         ):
             resources = (*resources, "tiles")
         elif quotation_lookup and floor == "first-floor":
@@ -303,7 +307,7 @@ def quotation_dependency_read(path: str) -> bool:
     return bool(path in {"/api/brands", "/api/categories", "/api/catalog/hierarchy", "/api/catalog/search", "/api/catalog/facets", "/api/catalog/product-order"}
                 or fullmatch(r"/api/products(?:/[^/]+(?:/(?:alternates|complete-the-set|size-variants|media))?)?", path)
                 or fullmatch(r"/api/families/[^/]+", path)
-                or fullmatch(r"/api/customers(?:/[^/]+)?", path))
+                or fullmatch(r"/api/customers(?:/[^/]+(?:/quotation-profile)?)?", path))
 
 
 def whatsapp_document_status(path: str) -> bool:

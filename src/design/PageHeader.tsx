@@ -18,7 +18,7 @@ export function PageHeader({ title, subtitle, actions, back, overline, testID, d
     borderBottomColor: color.line, backgroundColor: color.canvas, flexShrink: 0 }}>
     <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'flex-start', gap: space.x3 }}>
       <View style={{ flexDirection: 'row', gap: space.x3, flexGrow: 1, flexShrink: 1,
-        flexBasis: isDesktop ? 280 : '100%', minWidth: 0 }}>
+        flexBasis: isPhone ? '100%' : 280, minWidth: 0 }}>
         {back ? <Pressable accessibilityRole="button" accessibilityLabel="Back" onPress={back}
           style={({ pressed }) => ({ width: 44, height: 44, borderRadius: radius.sm,
             alignItems: 'center', justifyContent: 'center', backgroundColor: pressed ? color.sunken : color.surface })}>

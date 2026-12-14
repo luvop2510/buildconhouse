@@ -334,8 +334,19 @@ def _file(plan, row, prefix):
             plan["files"].append(entry)
 
 
+def has_business_history(plan):
+    # Account credentials and audit trail alone are not a quotation, order,
+    # shipment, financial record or independently active department profile.
+    incidental = {"customers", "activity_events", "notifications", "user_sessions", "download_tokens"}
+    return (len(plan["delete"].get("customers", [])) > 1
+            or any(records for key, records in plan["delete"].items() if key not in incidental)
+            or any(plan["updates"].values())
+            or bool(plan["files"] or plan.get("furniture_candidates")))
+
+
 def public_plan(plan, actor_id):
     return {"customer_id": plan["target"], "confirmation": _snapshot_token(plan, actor_id),
+            "has_business_history": has_business_history(plan),
             "counts": {name: len(value) for name, value in plan["delete"].items() if value},
             "shared_records_preserved": sum(len(value) for value in plan["updates"].values()),
             "private_files": len(plan["files"]), "furniture_candidates": plan.get("furniture_candidates", []),
@@ -374,7 +385,7 @@ def check_deletion_floors(plan, allowed_floors):
             raise HTTPException(409, f"This customer has linked data on another floor ({collection}). Review it with the owner.")
 
 
-async def delete_customer_graph(database, client, customer_id, actor_id, confirmation="", furniture_ids=(), allowed_floors=None, authorize=None):
+async def delete_customer_graph(database, client, customer_id, actor_id, confirmation="", furniture_ids=(), allowed_floors=None, authorize=None, unlinked_only=False):
     async def operation(session):
         if authorize is not None:
             await authorize()
@@ -388,6 +399,14 @@ async def delete_customer_graph(database, client, customer_id, actor_id, confirm
         check_deletion_floors(plan, allowed_floors)
         if confirmation and not hmac.compare_digest(confirmation, _snapshot_token(plan, actor_id)):
             raise HTTPException(409, "Customer data changed. Review the deletion summary again before confirming.")
+        if unlinked_only:
+            from services.canonical_customers import canonical_mapping, identity_documents
+            documents, decisions = await identity_documents(database, [customer_id], session=session)
+            mapping = canonical_mapping(documents, decisions)
+            has_other_associations = any(identity != customer_id and canonical == mapping.get(customer_id)
+                                         for identity, canonical in mapping.items())
+            if has_business_history(plan) or has_other_associations:
+                raise HTTPException(409, "This customer has linked business records or department associations. Use the reviewed merge workflow.")
         deleted = await apply_plan(database, plan, session)
         # Counts and actor are retained for accountability. Names, contacts and
         # customer snapshots are never copied into the deletion receipt.

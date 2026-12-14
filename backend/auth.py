@@ -242,6 +242,12 @@ async def authorize_staff_request(user: UserPublic, request: Request | None) -> 
         # The DTO applies current department grants before any business read.
         # It is also the safe landing page for narrowly scoped profiles.
         return user
+    if (request.method == "GET" and re.fullmatch(r"/api/customers/[^/]+/merge-preview", path)
+            or request.method == "POST" and re.fullmatch(r"/api/customers/[^/]+/merge", path)):
+        # The handlers also refresh this capability inside the transaction.
+        from services.customer_delete_access import require_customer_merge
+        await require_customer_merge(db, user, user.active_floor_id)
+        return user
     deletion_request = (
         path.startswith("/api/kitchen-customer-deletion/") and request.method in {"GET", "DELETE"}
         or request.method == "GET" and re.fullmatch(r"/api/customers/[^/]+/deletion-preview", path)

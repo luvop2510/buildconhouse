@@ -15,7 +15,7 @@ pdf_generator so there is exactly one implementation of those in the codebase.
 from __future__ import annotations
 from services.product_display import tile_product_name
 from services.phone_format import format_department_phone
-from services.pricing import is_bag_quote_item, quote_packaging_name, saved_tile_unit_price, tile_quotation_rates
+from services.pricing import chemical_base_rate, is_bag_quote_item, quote_packaging_name, saved_tile_unit_price, tile_quotation_rates
 from services.referrer_identity import pdf_reference_label
 from services.tile_transportation import transportation_details
 
@@ -233,8 +233,8 @@ def _header_block(main_title: str, subtitle: str, styles: dict) -> Table:
     return table
 
 
-def _meta_grid(quotation: dict, customer: dict, styles: dict, *, include_staff: bool = True) -> Table:
-    """Customer and document details shared by the two tile documents."""
+def _meta_grid(quotation: dict, customer: dict, styles: dict) -> Table:
+    """Show the saved customer and staff snapshots on both Ground Floor covers."""
     created = _parse_doc_date(quotation).strftime("%d-%b-%y")
     row1_labels = ["CUSTOMER NAME", "CONTACT NO.", "SELECTION / QUOTATION DATE", "QUOTATION NO."]
     row1_values = [
@@ -243,38 +243,31 @@ def _meta_grid(quotation: dict, customer: dict, styles: dict, *, include_staff: 
         quotation.get("doc_date") or created,
         quotation.get("doc_number") or quotation.get("number") or "",
     ]
-    reference = pdf_reference_label(quotation)
     address = quotation.get("address_snapshot") or customer.get("address") or ""
-    if include_staff:
-        row2_labels = ["REFERENCE", "ATTENDED BY", "PREPARED BY", "ADDRESS"]
-        row2_values = [reference, quotation.get("attended_by") or "", quotation.get("prepared_by") or "", address]
-    else:
-        row2_labels = ["REFERENCE", "", "ADDRESS", ""]
-        row2_values = [reference, "", address, ""]
-    data = [
-        [Paragraph(label, styles["metaLabel"]) for label in row1_labels],
-        [Paragraph(_escape(value) or "&nbsp;", styles["metaValue"]) for value in row1_values],
-        [Paragraph(label, styles["metaLabel"]) for label in row2_labels],
-        [Paragraph(_escape(value) or "&nbsp;", styles["metaValue"]) for value in row2_values],
-    ]
-    grid_style = [
-        # A single explicit grid avoids the disconnected, partial form rules
-        # seen in printed selections. ReportLab draws continuous straight
-        # horizontal and vertical strokes around every field.
+
+    def value(text):
+        return Paragraph(_escape(text) or "&nbsp;", styles["metaValue"])
+
+    def label(text):
+        return Paragraph(text, styles["metaLabel"])
+
+    table = Table([
+        [label(text) for text in row1_labels],
+        [value(text) for text in row1_values],
+        [label("REFERENCE"), "", label("ATTENDED BY"), label("PREPARED BY")],
+        [value(pdf_reference_label(quotation)), "", value(quotation.get("attended_by")), value(quotation.get("prepared_by"))],
+        [label("ADDRESS"), "", "", ""],
+        [value(address), "", "", ""],
+    ], colWidths=[PAGE_W_MM / 4 * mm] * 4, minRowHeights=[6 * mm, 7 * mm, 6 * mm, 7 * mm, 6 * mm, 7 * mm], splitInRow=1)
+    table.setStyle(TableStyle([
+        ("SPAN", (0, 2), (1, 2)), ("SPAN", (0, 3), (1, 3)),
+        ("SPAN", (0, 4), (-1, 4)), ("SPAN", (0, 5), (-1, 5)),
         ("BOX", (0, 0), (-1, -1), 0.7, INK),
         ("INNERGRID", (0, 0), (-1, -1), 0.7, INK),
-        ("VALIGN", (0, 0), (-1, -1), "BOTTOM"),
-        ("LEFTPADDING", (0, 0), (-1, -1), 3), ("RIGHTPADDING", (0, 0), (-1, -1), 3),
-        ("TOPPADDING", (0, 0), (-1, -1), 1), ("BOTTOMPADDING", (0, 0), (-1, -1), 1.5),
-    ]
-    if not include_staff:
-        for row in (2, 3):
-            grid_style.extend([("SPAN", (0, row), (1, row)), ("SPAN", (2, row), (3, row))])
-        grid_style.extend([("VALIGN", (0, 3), (-1, 3), "TOP"),
-                           ("TOPPADDING", (0, 3), (-1, 3), 4), ("BOTTOMPADDING", (0, 3), (-1, 3), 4)])
-    table = Table(data, colWidths=[PAGE_W_MM / 4 * mm] * 4,
-                  minRowHeights=[7 * mm, 8 * mm, 7 * mm, 8 * mm], splitInRow=int(not include_staff))
-    table.setStyle(TableStyle(grid_style))
+        ("VALIGN", (0, 0), (-1, -1), "TOP"),
+        ("LEFTPADDING", (0, 0), (-1, -1), 4), ("RIGHTPADDING", (0, 0), (-1, -1), 4),
+        ("TOPPADDING", (0, 0), (-1, -1), 2), ("BOTTOMPADDING", (0, 0), (-1, -1), 2),
+    ]))
     return table
 
 
@@ -579,7 +572,7 @@ def build_tiles_quotation_pdf(quotation: dict, customer: dict, branding: dict | 
             _header_block("PRODUCT QUOTATION", "Tiles &amp; Sanitaryware Solutions", styles),
             Spacer(1, 2 * mm),
             HRFlowable(width="100%", thickness=1.1, color=INK, spaceAfter=2.5 * mm),
-            _meta_grid(quotation, customer, styles, include_staff=False),
+            _meta_grid(quotation, customer, styles),
             Spacer(1, 2.5 * mm),
             Paragraph(
                 "Dear Sir/Madam, thank you for your interest in our products. We are pleased to offer our most competitive "
@@ -619,7 +612,7 @@ def build_tiles_quotation_pdf(quotation: dict, customer: dict, branding: dict | 
         qty = float(item.get("qty") or 0)
         if is_bag_quote_item(item):
             offer = item.get("offer_rate")
-            base = item.get("catalog_price")
+            base = chemical_base_rate(item)
             packaging = quote_packaging_name(item)
             package_quantity = f"{qty:g}" + (f"<br/>{_escape(packaging)}" if has_other_packaging else "")
             chemical_rows.append([

@@ -27,7 +27,7 @@ export function AppScaffold({
   return (
     <SafeAreaView
       testID={testID}
-      edges={phoneSafeArea ? ["top", "left", "right"] : []}
+      edges={phoneSafeArea ? ["top", "left", "right"] : ["right", "bottom"]}
       style={[{ flex: 1, minWidth: 0, minHeight: 0, overflow: "hidden", backgroundColor: color.canvas }, style]}
     >
       <View role="main" accessibilityLabel="Workspace content" style={{ flex: 1, minWidth: 0, minHeight: 0 }}>{children}</View>

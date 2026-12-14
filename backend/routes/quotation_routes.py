@@ -48,7 +48,7 @@ from services.domain_outbox import (
 from services.followup_engine import quotation_send_schedule, reconcile_followups
 from services.mutation_admission import AdmissionBusy, admission, admission_busy_response
 from services.mutation_scopes import quotation_deletion_scope
-from services.pricing import _resolve_line_rows, net_amount_list, normalize_tile_line_item, per_line_net_amounts, saved_tile_unit_price, stamp_net_amounts
+from services.pricing import _resolve_line_rows, chemical_base_rate, net_amount_list, normalize_tile_line_item, per_line_net_amounts, saved_tile_unit_price, stamp_net_amounts
 from services.pagination import normalize_pagination
 from services.multi_filters import filter_values
 from services.pricing import recalc_quotation_totals as _recalc
@@ -458,8 +458,8 @@ async def _quotation_catalog_products(items: list[QuotationLineItem], user: User
 
 
 def _apply_chemical_line_snapshot(item: QuotationLineItem, product: dict, doc_type: str, previous: dict | None = None) -> None:
-    # Existing quotation terms come from the saved line even if the supplier's
-    # package or commercial conditions have since changed in the catalogue.
+    # Package and price snapshots stay with the quotation independently of
+    # later supplier catalogue changes.
     specs = (previous if previous is not None else product.get("specs")) or {}
     if specs.get("product_type") != "tiles_chemicals":
         if item.quantity_unit == "Bag" or item.price_basis == "bag" or item.product_type == "tiles_chemicals":
@@ -470,7 +470,7 @@ def _apply_chemical_line_snapshot(item: QuotationLineItem, product: dict, doc_ty
     if previous is None and (specs.get("price_unit") != "bag" or product.get("price") is None
                              or product.get("price_unknown") or product.get("price_status") in {"unspecified", "unknown"}):
         raise HTTPException(409, f"Verify the per-bag supplier rate for {item.name} before quoting.")
-    if not item.qty.is_integer():
+    if not isfinite(item.qty) or item.qty <= 0 or not item.qty.is_integer():
         raise HTTPException(422, f"Enter a whole number of bags for {item.name}.")
     item.product_type = "tiles_chemicals"
     item.quantity_unit = "Bag"
@@ -478,12 +478,24 @@ def _apply_chemical_line_snapshot(item: QuotationLineItem, product: dict, doc_ty
     item.size = item.dimension = item.finish = None
     item.package_weight_kg = specs.get("package_weight_kg")
     item.packaging_unit = specs.get("packaging_unit") or "Bag"
-    item.minimum_purchase_quantity = specs.get("minimum_purchase_quantity")
+    if item.base_rate_per_bag is None:
+        item.base_rate_per_bag = chemical_base_rate(previous) if previous is not None else product.get("price")
     if item.offer_rate is None:
         rate = specs.get("offer_rate")
         item.offer_rate = rate if rate is not None else (
             previous.get("unit_price") if previous is not None else product.get("price")
         )
+    prior_offer = previous.get("offer_rate") if previous is not None else None
+    if previous is not None and prior_offer is None:
+        prior_offer = previous.get("unit_price")
+    # Price new or revised quantities at the explicit per-bag offer. Leave
+    # older snapshots' discount terms intact when unrelated details change.
+    if (previous is None or item.offer_rate != prior_offer
+            or item.base_rate_per_bag != chemical_base_rate(previous) or item.qty != previous.get("qty")):
+        item.discount_pct = 0
+    else:
+        item.discount_pct = previous.get("discount_pct")
+
 
 
 def _require_new_tile_line(item: QuotationLineItem, product: dict) -> None:
@@ -1229,10 +1241,12 @@ async def update_quotation(
             })
     elif "referrer_type" in body.model_fields_set:
         raise HTTPException(status_code=422, detail="Select an architect or interior designer from the directory")
-    if body.attended_by is not None:
-        update["attended_by"] = body.attended_by
-    if body.prepared_by is not None:
-        update["prepared_by"] = body.prepared_by
+    for field in ("attended_by", "prepared_by"):
+        name = getattr(body, field)
+        if is_ground_tiles_doc and field in body.model_fields_set:
+            update[field] = (name or "").strip() or None
+        elif name is not None:
+            update[field] = name
     if body.address_snapshot is not None:
         update["address_snapshot"] = body.address_snapshot
     if body.doc_date is not None:
@@ -1317,6 +1331,10 @@ async def update_quotation(
                 "category_discounts", "room_discounts", "customer_id", "customer_name", "transportation_fee", "transportation",
             )},
         )
+        if is_ground_tiles_doc:
+            for key in ("attended_by", "prepared_by", "address_snapshot", "phone_snapshot",
+                        "doc_date", "doc_number", "reference_source", "referrer_name", "referrer_company", "referrer_type"):
+                rev.snapshot[key] = doc.get(key)
         update["revisions"] = revisions + [rev.model_dump()]
 
     update["updated_at"] = datetime.now(timezone.utc).isoformat()
@@ -1892,18 +1910,21 @@ async def quotation_pptx(quotation_id: str, user: UserPublic = Depends(get_curre
     )
 
 
-async def _build_quotation_file(doc: dict, customer: dict, include_dimensions: bool = False) -> tuple[bytes, str]:
+async def _build_quotation_file(
+    doc: dict, customer: dict, include_dimensions: bool = False, *, validate_tile_document: bool = True,
+) -> tuple[bytes, str]:
     """Use the same PDF render contract for downloads and customer snapshots."""
     doc_type = doc.get("doc_type") or "standard"
-    _require_tiles_quotation_address(
-        doc_type, doc.get("address_snapshot"),
-        historical_source=bool((doc.get("quotation_import") or {}).get("source_type") == "provided_pdf"),
-    )
+    if validate_tile_document:
+        _require_tiles_quotation_address(
+            doc_type, doc.get("address_snapshot"),
+            historical_source=bool((doc.get("quotation_import") or {}).get("source_type") == "provided_pdf"),
+        )
     branding = await _pdf_branding()
     pdf_items = await _pdf_items(doc)
     if doc_type not in TILES_DOC_TYPES:
         pdf_items = await _diagram_items(pdf_items, doc.get("floor_id"))
-    if doc_type == "tiles_selection":
+    if doc_type == "tiles_selection" and validate_tile_document:
         _require_tile_item_images(pdf_items)
     if doc_type == "tiles_selection":
         pdf_bytes = await _render_pdf(build_tiles_selection_pdf, {**doc, "items": pdf_items}, customer, branding)
@@ -2033,9 +2054,7 @@ async def portal_pdf(quotation_id: str, cust: CustomerPublic = Depends(get_curre
     doc = await db.quotations.find_one({"id": quotation_id, "customer_id": cust.id}, {"_id": 0})
     if not doc:
         raise HTTPException(status_code=404, detail="Quotation not found")
-    pdf_doc = {**doc, "items": await _pdf_items(doc)}
-    pdf_bytes = await _render_pdf(build_quotation_pdf, pdf_doc, cust.model_dump(), await _pdf_branding())
-    filename = quotation_pdf_filename(doc.get("customer_name") or cust.name, doc)
+    pdf_bytes, filename = await _build_quotation_file(doc, cust.model_dump(), validate_tile_document=False)
     return StreamingResponse(iter([pdf_bytes]), media_type="application/pdf", headers={"Content-Disposition": _pdf_content_disposition(filename)})
 
 
@@ -2064,9 +2083,9 @@ async def portal_pdf_revision(
         merged.get("category_discounts", {}) or {},
         room_discs,
     )
-    pdf_doc = {**merged, **totals, "items": await _pdf_items(merged)}
-    pdf_bytes = await _render_pdf(build_quotation_pdf, pdf_doc, cust.model_dump(), await _pdf_branding())
-    filename = quotation_pdf_filename(doc.get("customer_name") or cust.name, doc)
+    if merged.get("doc_type") in TILES_DOC_TYPES:
+        totals = _tile_totals(totals, merged.get("transportation_fee") or 0, merged["doc_type"])
+    pdf_bytes, filename = await _build_quotation_file({**merged, **totals}, cust.model_dump(), validate_tile_document=False)
     return StreamingResponse(iter([pdf_bytes]), media_type="application/pdf", headers={"Content-Disposition": _pdf_content_disposition(filename)})
 
 
@@ -2102,10 +2121,10 @@ async def portal_pdf_brand(
         doc.get("category_discounts", {}) or {},
         room_discs,
     )
-    filtered_doc = {**doc, "items": filtered}
-    pdf_doc = {**filtered_doc, **totals, "items": await _pdf_items(filtered_doc)}
-    pdf_bytes = await _render_pdf(build_quotation_pdf, pdf_doc, cust.model_dump(), await _pdf_branding())
-    filename = quotation_pdf_filename(doc.get("customer_name") or cust.name, doc)
+    filtered_doc = {**doc, **totals, "items": filtered}
+    if doc.get("doc_type") in TILES_DOC_TYPES:
+        filtered_doc.update(transportation_fee=None, transportation=None)
+    pdf_bytes, filename = await _build_quotation_file(filtered_doc, cust.model_dump(), validate_tile_document=False)
     return StreamingResponse(iter([pdf_bytes]), media_type="application/pdf", headers={"Content-Disposition": _pdf_content_disposition(filename)})
 
 

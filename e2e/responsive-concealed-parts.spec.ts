@@ -16,6 +16,9 @@ async function concealedFixture(page: Page, customActions?: ("view" | "create" |
   await page.route('**/api/brands**', route => route.fulfill({ json: [{ id: 'brand', name: 'Fixture brand' }] }));
   await page.route('**/api/referrers', route => route.fulfill({ json: [] }));
   await page.route('**/api/quotations/recent?**', route => route.fulfill({ json: [] }));
+  await page.route('**/api/customers/client/quotation-profile', route => route.fulfill({ json: {
+    customer: { id: 'client', name: 'Fixture customer' }, addresses: [], default_address: null,
+  } }));
   await page.route('**/api/customers', route => route.fulfill({ json: [{ id: 'client', name: 'Fixture customer' }] }));
   await page.route('**/api/products/families?**', route => route.fulfill({ json: { total: 1, items: [{ family_key: 'trim-family', family_name: product.name, brand_id: 'brand', category_id: 'mixers', min_price: product.price, sample_product_id: product.id, variants: [product] }] } }));
   await page.route('**/api/products?**', route => route.fulfill({ json: { total: 1, items: [body] } }));
@@ -38,14 +41,12 @@ async function concealedFixture(page: Page, customActions?: ("view" | "create" |
     const url = new URL(request.url());
     if (['/api/products/families', '/api/customers', '/api/brands', '/api/categories'].includes(url.pathname)) builderReads++;
   });
-  // Saved builders ask for the customer's completion snapshot. Match the
-  // endpoint independently of that query; otherwise the generic session
-  // fixture rejects the restore and silently leaves an empty document.
+  // Return the saved editor projection and record its floor and view.
   await page.route(/\/api\/quotations(?:\/conceal-quote)?(?:\?.*)?$/, route => {
     if (route.request().method() === 'GET') {
       const url = new URL(route.request().url());
       expect(url.pathname).toBe('/api/quotations/conceal-quote');
-      expect(url.searchParams.get('with_completion')).toBe('true');
+      expect(url.searchParams.get('view')).toBe('editor');
       expect(route.request().headers()['x-floor-id']).toBe('first-floor');
       savedQuotationReads++;
       return route.fulfill({ json: {

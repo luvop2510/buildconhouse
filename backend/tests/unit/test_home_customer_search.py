@@ -27,6 +27,7 @@ def matches(row, query):
                 if operation == "$ne" and actual == expected: return False
                 if operation == "$in" and actual not in expected: return False
                 if operation == "$nin" and actual in expected: return False
+                if operation == "$type" and expected == "string" and not isinstance(actual, str): return False
                 if operation == "$exists" and (actual is not None) != expected: return False
                 if operation == "$regex" and (actual is None or not re.search(expected, str(actual), re.I if rule.get("$options") == "i" else 0)): return False
         elif value(row, key) != rule:

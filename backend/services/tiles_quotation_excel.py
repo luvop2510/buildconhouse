@@ -7,7 +7,7 @@ from openpyxl.utils import get_column_letter
 
 from pdf_generator import prefetch_product_images
 from services.export import add_spreadsheet_photo
-from services.pricing import is_bag_quote_item, quote_packaging_name, saved_tile_unit_price, tile_quotation_rates
+from services.pricing import chemical_base_rate, is_bag_quote_item, quote_packaging_name, saved_tile_unit_price, tile_quotation_rates
 from services.product_display import tile_product_name
 from services.tile_transportation import transportation_details
 
@@ -149,7 +149,7 @@ def build_tiles_quotation_excel(doc: dict, customer: dict) -> bytes:
             if packaging.lower() not in {"bag", "bags"}:
                 name = f"{name} · {packaging}"
             row = _write_row(sheet, offset, (
-                index, None, name, item.get("package_weight_kg"), item.get("catalog_price"),
+                index, None, name, item.get("package_weight_kg"), chemical_base_rate(item),
                 offer if offer is not None else unit_price, item.get("qty"), _amount(item, unit_price),
             ))
             row[2].alignment = Alignment(wrap_text=True, vertical="center")

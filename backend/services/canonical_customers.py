@@ -11,7 +11,8 @@ from models import now_iso
 
 REVIEW_KEY = "canonical-customer-review"
 LIVE_CUSTOMER = {"is_deleted": {"$ne": True}, "deleted_at": {"$in": [None, ""]}}
-ORIGIN_FIELDS = ("imported_from_customer_id", "identity_source_customer_id")
+MERGE_FIELD = "merged_into_customer_id"
+ORIGIN_FIELDS = ("imported_from_customer_id", "identity_source_customer_id", MERGE_FIELD)
 MAX_RECORDS = 50_000
 MAX_REVIEW_EVENTS = 5_000
 
@@ -28,12 +29,13 @@ def identity_group_token(identity):
     return sha256(f"customer-group:{identity}".encode()).hexdigest()
 
 
-async def identity_documents(db, ids, *, state=None):
+async def identity_documents(db, ids, *, state=None, session=None):
     """Follow both directions of confirmed relationships. Never read contact fields."""
     if not ids:
         return {}, ()
+    options = {"session": session} if session is not None else {}
     if state is None:
-        state = await db.settings.find_one({"_id": REVIEW_KEY}, {"decisions": 1}) or {}
+        state = await db.settings.find_one({"_id": REVIEW_KEY}, {"decisions": 1}, **options) or {}
     decisions = state.get("decisions", {}).values()
     paired = defaultdict(set)
     for decision in decisions:
@@ -45,10 +47,10 @@ async def identity_documents(db, ids, *, state=None):
     visited, pending = set(), set(ids)
     while pending:
         visited.update(pending)
-        rows = await db.customers.find({**LIVE_CUSTOMER, "$or": [
-            {"id": {"$in": sorted(pending)}},
-            *({field: {"$in": sorted(pending)}} for field in ORIGIN_FIELDS),
-        ]}, {"_id": 0, "id": 1, **{field: 1 for field in ORIGIN_FIELDS}}).max_time_ms(5000).limit(MAX_RECORDS + 1).to_list(MAX_RECORDS + 1)
+        rows = await db.customers.find({"$and": [
+            {"$or": [LIVE_CUSTOMER, {MERGE_FIELD: {"$type": "string"}}]},
+            {"$or": [{"id": {"$in": sorted(pending)}}, *({field: {"$in": sorted(pending)}} for field in ORIGIN_FIELDS)]},
+        ]}, {"_id": 0, "id": 1, **{field: 1 for field in ORIGIN_FIELDS}}, **options).max_time_ms(5000).limit(MAX_RECORDS + 1).to_list(MAX_RECORDS + 1)
         documents.update((row["id"], row) for row in rows)
         pending = set(documents) - visited
         for row in rows:
@@ -91,7 +93,9 @@ def canonical_mapping(documents, decisions):
     # Preserve the original identity as the group representative when possible.
     mapping = {}
     for group in members.values():
-        canonical = min(group, key=lambda member: (member in origins, member))
+        preferred = {documents[member].get(MERGE_FIELD) for member in group} - {None}
+        canonical = min(group, key=lambda member: (bool(documents[member].get(MERGE_FIELD)),
+                                                   member not in preferred, member in origins, member))
         mapping.update(dict.fromkeys(group, canonical))
     return mapping
 
@@ -185,7 +189,7 @@ async def save_identity_decision(db, user, ids, decision, note, expected_revisio
     if len(state["history"]) >= MAX_REVIEW_EVENTS:
         raise HTTPException(422, "Customer identity review has reached its supported audit capacity.")
     documents, _ = await identity_documents(db, ids, state=state)
-    if not set(ids).issubset(documents):
+    if not set(ids).issubset(documents) or any(documents[identity].get(MERGE_FIELD) for identity in ids):
         raise HTTPException(404, "One or more customer identities are unavailable")
     event = {"customer_ids": ids, "decision": decision, "note": note, "actor_id": user.id,
              "actor_name": user.full_name, "reviewed_at": now_iso(), "revision": expected_revision + 1}
@@ -246,7 +250,7 @@ async def reuse_customer_for_floor(database, user, source_id, source_floor, targ
         return await use_existing(target)
 
     target_id = str(uuid5(NAMESPACE_URL, f"customer-floor:{canonical}:{target_floor}"))
-    copied = {field: source.get(field) for field in ("name", "phone", "address", "alternate_phone") if source.get(field)}
+    copied = {field: source.get(field) for field in ("name", "phone", "address", "alternate_phone", "property_name", "referrer_id", "referrer_name", "referrer_type", "referrer_company") if source.get(field)}
     target = CustomerPublic(id=target_id, floor_id=target_floor, **copied).model_dump(exclude={"email"})
     target.update(identity_source_customer_id=source_id, identity_linked_by=user.id, identity_linked_at=now_iso())
     try:

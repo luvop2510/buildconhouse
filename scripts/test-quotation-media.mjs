@@ -97,10 +97,10 @@ assert.match(lineRowSource, /line-move-up-\$\{line\.id\}/);
 assert.match(lineRowSource, /line-move-down-\$\{line\.id\}/);
 assert.match(tilesDocBuilderSource, /This product has no image\. Add a product image before including it in a tile selection\./);
 assert.match(tilesDocBuilderSource, /Every selected tile needs a product image before generating the PDF\./);
-// Phone and tablet both use MobileTilesEditor. Keep downloading explicit in
-// its persistent action bar rather than hiding it behind the overflow menu.
-assert.match(tilesDocBuilderSource, /label="Download PDF" icon="download" onPress=\{doc\.generatePdf\}/);
-assert.match(tilesDocBuilderSource, /testID="tiles-mobile-download-pdf"/);
+// Mobile and tablet use the same authorized download callback through the
+// primary action or the More menu, depending on the quotation stage.
+assert.match(tilesDocBuilderSource, /label: "Download PDF", icon: "download" as const, onPress: doc\.generatePdf/);
+assert.match(tilesDocBuilderSource, /testID: "tiles-mobile-download-pdf"/);
 const tilesStageSource = readFileSync(new URL("../src/components/tiles/tilesStage.ts", import.meta.url), "utf8");
 assert.match(tilesStageSource, /if \(docType === "tiles_selection"\) return false/);
 

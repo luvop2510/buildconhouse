@@ -19,7 +19,7 @@ from models import ActivityEvent, Notification, Payment, PurchaseOrder, Purchase
 from models_tile_orders import TileCustomerOrder, TileCustomerOrderBrand, TileCustomerOrderDashboardSummary
 from services.money import format_indian_money
 from services.notifications import notify
-from services.pricing import per_line_net_amounts
+from services.pricing import chemical_base_rate, is_bag_quote_item, per_line_net_amounts
 from services.sequence import next_number
 from services.tile_movement_log import record_movement
 from services.tile_order_status import rollup_status
@@ -378,7 +378,9 @@ async def _handle_order_placed(event: dict, session: Any) -> dict:
             po_items.append(PurchaseOrderItem(
                 product_id=raw["product_id"], sku=raw["sku"], name=raw["name"], image=raw.get("image"),
                 finish=raw.get("finish"), category_id=raw.get("category_id"), room=raw.get("room"),
-                qty=qty, unit_cost=unit_cost, quotation_line_id=raw.get("id"), stage="in_box" if group.get("is_godown") else "po_final",
+                qty=qty, unit_cost=unit_cost,
+                quotation_base_rate_per_bag=chemical_base_rate(raw) if is_bag_quote_item(raw) else None,
+                quotation_line_id=raw.get("id"), stage="in_box" if group.get("is_godown") else "po_final",
                 customer_id=quotation["customer_id"], customer_name=quotation.get("customer_name", ""),
                 brand_id=group["brand_id"], brand_name=group["brand_name"],
                 last_moved_at=now, last_moved_by=event["actor_id"], last_moved_by_name=event["actor_name"],

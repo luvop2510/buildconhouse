@@ -6,10 +6,10 @@ from uuid import UUID, NAMESPACE_URL, uuid5
 from pymongo.errors import DuplicateKeyError
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from starlette.concurrency import run_in_threadpool
 
-from services.canonical_customers import reuse_customer_for_floor
+from services.canonical_customers import LIVE_CUSTOMER, linked_customer_ids, reuse_customer_for_floor
 from services.referrer_identity import resolve_referrer, referrer_query
 from auth import (
     TILES_FLOOR_ID, accessible_floor_ids, authorize_staff_resource, floor_for_write, floor_inherit, floor_query, get_current_customer, get_current_user,
@@ -70,8 +70,8 @@ async def list_customers(
     if search and search.strip():
         if len(search) > 200:
             raise HTTPException(status_code=422, detail="Search must be 200 characters or fewer")
-        literal = re.escape(search.strip())
-        query = {"$and": [query, {"$or": [{field: {"$regex": literal, "$options": "i"}} for field in ("name", "phone", "company")]}]}
+        from services.customer_search import search_clause
+        query = {"$and": [query, search_clause(search.strip(), ("name", "company"), ("phone",))]}
     eligible_ids, complete_ids = await asyncio.gather(
         confirmed_customer_ids(db, user) if confirmed_only else asyncio.sleep(0, result=None),
         completed_customer_ids(db, user) if completion in ("active", "completed") else asyncio.sleep(0, result=None),
@@ -93,7 +93,7 @@ async def _replay_tile_customer(receipt_id: str) -> CustomerPublic | None:
         return None
     existing = await db.customers.find_one({"id": receipt["customer_id"], "floor_id": TILES_FLOOR_ID},
                                             {"_id": 0, "password_hash": 0})
-    if not existing:
+    if not existing or existing.get("deleted_at") or existing.get("is_deleted"):
         raise HTTPException(status_code=410, detail="This draft customer was deleted. Start a new quotation or selection.")
     return CustomerPublic(**existing)
 
@@ -228,7 +228,7 @@ async def list_ground_floor_import_sources(
     builder's "reuse bathroom details" chooser."""
     require_floor_access(TILES_FLOOR_ID, user)
     customers = await db.customers.find(
-        {"floor_id": TILES_FLOOR_ID, **VISIBLE_CUSTOMER}, {"_id": 0, "password_hash": 0},
+        {"floor_id": TILES_FLOOR_ID, **LIVE_CUSTOMER, **VISIBLE_CUSTOMER}, {"_id": 0, "password_hash": 0},
     ).sort("updated_at", -1).limit(limit).to_list(limit)
     results = []
     for customer in customers:
@@ -255,6 +255,13 @@ async def import_customer_from_floor(
     target, created = await reuse_customer_for_floor(db, user, body.source_customer_id, TILES_FLOOR_ID, body.target_floor_id)
     latest = await _latest_floor_quotation(body.source_customer_id, TILES_FLOOR_ID)
     return {"customer": CustomerPublic(**target).model_dump(), "defaults": _import_defaults(target, latest), "created": created}
+
+
+@router.get("/customers/{customer_id}/quotation-profile")
+async def get_quotation_customer(customer_id: str, response: Response, user: UserPublic = Depends(get_current_user)):
+    from services.quotation_customer_details import customer_details
+    response.headers["Cache-Control"] = "no-store"
+    return await customer_details(db, user, customer_id)
 
 
 @router.get("/customers/{customer_id}", response_model=CustomerPublic)
@@ -398,6 +405,32 @@ async def reset_sanitary_customers(body: FloorCustomerResetPayload, user: UserPu
     raise HTTPException(410, "Open Settings → Data Management → Reset Floor Data to review and back up this floor.")
 
 
+class CustomerMergePayload(BaseModel):
+    duplicate_id: str = Field(min_length=1, max_length=128)
+    confirmation: str = Field(min_length=64, max_length=64)
+
+
+@router.get("/customers/{customer_id}/merge-preview")
+async def preview_customer_merge(
+    customer_id: str, response: Response, duplicate_id: str = Query(min_length=1, max_length=128),
+    user: UserPublic = Depends(get_current_user),
+):
+    from services.customer_merge import preview_merge
+    response.headers["Cache-Control"] = "no-store"
+    return await preview_merge(db, user, customer_id, duplicate_id)
+
+
+@router.post("/customers/{customer_id}/merge")
+async def merge_customers(customer_id: str, body: CustomerMergePayload, user: UserPublic = Depends(get_current_user)):
+    from services.customer_merge import merge
+    if not user.active_floor_id:
+        raise HTTPException(403, "Select a department before managing customers")
+    require_floor_access(user.active_floor_id, user)
+    result = await merge(db, user, customer_id, body.duplicate_id, body.confirmation)
+    invalidate_principal_cache("customer", body.duplicate_id)
+    return result
+
+
 @router.get("/customers/{customer_id}/deletion-preview")
 async def preview_customer_deletion(
     customer_id: str, furniture_ids: str = "", user: UserPublic = Depends(get_current_user),
@@ -419,7 +452,10 @@ async def preview_customer_deletion(
     plan = await plan_deletion(db, customer_id=customer_id, furniture_ids=tuple(filter(None, furniture_ids.split(","))))
     from services.customer_deletion import check_deletion_floors
     check_deletion_floors(plan, {user.active_floor_id})
-    return public_plan(plan, user.id)
+    result = public_plan(plan, user.id)
+    if len(await linked_customer_ids(db, customer_id)) > 1:
+        result["has_business_history"] = True
+    return result
 
 
 @router.delete("/customers/{customer_id}")
@@ -453,7 +489,7 @@ async def delete_customer(
     async def authorize():
         await require_customer_delete(db, user, user.active_floor_id)
     result = await delete_customer_graph(db, db.client, customer_id, user.id, confirmation,
-        tuple(filter(None, furniture_ids.split(","))), allowed_floors=allowed_floors, authorize=authorize)
+        tuple(filter(None, furniture_ids.split(","))), allowed_floors=allowed_floors, authorize=authorize, unlinked_only=True)
     # Invalidate current-process principal reads immediately. Other processes
     # reload the now-missing identity under their normal short cache expiry.
     invalidate_principal_cache("customer", customer_id)

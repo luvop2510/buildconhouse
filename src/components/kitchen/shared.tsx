@@ -20,28 +20,29 @@ export function KitchenPage({ title, subtitle, overline, right, back, children, 
   title: string; subtitle?: string | null; overline?: string; right?: ReactNode; back?: () => void;
   children: ReactNode; scroll?: boolean; contentStyle?: ViewStyle; headerBorder?: boolean; compactHeader?: boolean; customerSearch?: boolean;
 }) {
-  const { isPhone } = useBp();
+  const { isPhone, isTablet, gutter } = useBp();
+  const small = isPhone || isTablet;
   return <View style={{ flex: 1, minHeight: 0, backgroundColor: colors.surface }}>
-    <ScrollView testID="kitchen-page-scroll" keyboardShouldPersistTaps="handled" showsVerticalScrollIndicator contentContainerStyle={{ flexGrow: 1, paddingHorizontal: isPhone ? 16 : 32, paddingTop: compactHeader ? 8 : isPhone ? 20 : 32, paddingBottom: isPhone ? 32 : 48 }}>
-      <View style={[{ width: "100%", maxWidth: 1560, alignSelf: "center", gap: compactHeader ? 12 : isPhone ? 24 : 32 }, contentStyle]}>
-        {compactHeader ? <View testID="kitchen-compact-header" style={{ flexDirection: isPhone ? "column" : "row", alignItems: isPhone ? "stretch" : "center", gap: 8, minHeight: 44 }}>
+    <ScrollView testID="kitchen-page-scroll" keyboardShouldPersistTaps="handled" showsVerticalScrollIndicator contentContainerStyle={{ flexGrow: 1, paddingHorizontal: isPhone ? 12 : isTablet ? gutter : 32, paddingTop: compactHeader ? 8 : isPhone ? 12 : isTablet ? 20 : 32, paddingBottom: isPhone ? 24 : 48 }}>
+      <View style={[{ width: "100%", maxWidth: 1560, alignSelf: "center", gap: compactHeader ? 12 : isPhone ? 12 : isTablet ? 20 : 32 }, contentStyle]}>
+        {compactHeader ? <View testID="kitchen-compact-header" style={{ flexDirection: isPhone ? "column" : "row", alignItems: isPhone ? "stretch" : "center", gap: isPhone ? 0 : 8, minHeight: 44 }}>
           <View style={{ flex: isPhone ? undefined : 1, minWidth: 0, flexDirection: "row", alignItems: "center", gap: 8 }}>
             {back ? <Pressable accessibilityRole="button" accessibilityLabel="Back" onPress={back} testID="kitchen-page-back" style={{ minWidth: 44, minHeight: 44, justifyContent: "center", alignItems: "center" }}><Feather name="arrow-left" size={20} color={colors.onSurface} /></Pressable> : null}
-            <Text accessibilityRole="header" aria-level={1} numberOfLines={1} style={[type.titleMd, { flex: 1, minWidth: 0 }]}>{title}</Text>
+            <Text accessibilityRole="header" aria-level={1} numberOfLines={isPhone ? undefined : 1} style={[type.titleMd, { flex: 1, minWidth: 0 }]}>{title}</Text>
           </View>
-          <View style={{ flexDirection: "row", alignItems: "center", justifyContent: isPhone ? "space-between" : "flex-end", gap: 8 }}>
+          <View style={{ flexDirection: "row", flexWrap: isPhone ? "wrap" : "nowrap", alignItems: "center", justifyContent: isPhone ? "space-between" : "flex-end", gap: isPhone ? 4 : 8 }}>
             {right}
             {customerSearch ? <KitchenCustomerSearch compact /> : null}
           </View>
-        </View> : <View style={{ gap: 16, borderBottomWidth: 1, borderBottomColor: colors.divider, paddingBottom: 24 }}>
+        </View> : <View style={{ gap: small ? 8 : 16, borderBottomWidth: 1, borderBottomColor: colors.divider, paddingBottom: small ? 10 : 24 }}>
           {back ? <Button label="Back" icon="arrow-left" variant="ghost" onPress={back} testID="kitchen-page-back" /> : null}
-          <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", justifyContent: "space-between", gap: 20 }}>
-            <View style={{ flexBasis: 400, flexGrow: 1, flexShrink: 1, minWidth: 0, maxWidth: "100%", gap: 6 }}>
+          <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", justifyContent: "space-between", gap: small ? 8 : 20 }}>
+            <View style={{ flexBasis: 400, flexGrow: 1, flexShrink: 1, minWidth: 0, maxWidth: "100%", gap: small ? 2 : 6 }}>
               {overline ? <Text style={type.overline}>{overline}</Text> : null}
-              <Text accessibilityRole="header" aria-level={1} style={[type.titleLg, { fontSize: isPhone ? 26 : 28 }]}>{title}</Text>
-              {subtitle ? <Text style={[type.bodyMuted, { maxWidth: 760 }]}>{subtitle}</Text> : null}
+              <Text accessibilityRole="header" aria-level={1} style={[type.titleLg, { fontSize: isPhone ? 23 : 28, lineHeight: isPhone ? 30 : 36 }]}>{title}</Text>
+              {subtitle ? <Text style={[small ? type.bodySm : type.bodyMuted, { maxWidth: 760, color: colors.onSurfaceMuted }]}>{subtitle}</Text> : null}
             </View>
-            <View style={{ maxWidth: "100%", flexShrink: 1, flexDirection: "row", flexWrap: "wrap", gap: 8 }}>{customerSearch ? <KitchenCustomerSearch /> : null}{right}</View>
+            <View style={{ maxWidth: "100%", flexShrink: 1, flexDirection: "row", flexWrap: "wrap", gap: 8 }}>{customerSearch ? <KitchenCustomerSearch compact={isPhone} /> : null}{right}</View>
           </View>
         </View>}
         {children}

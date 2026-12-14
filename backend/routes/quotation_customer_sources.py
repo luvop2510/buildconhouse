@@ -8,11 +8,13 @@ from typing import Literal
 from auth import accessible_floor_ids, authorize_staff_resource, get_current_user, require_floor_access
 from db import db
 from models import CustomerPublic, UserPublic
+from services.canonical_customers import LIVE_CUSTOMER, reuse_customer_for_floor
+from services.floor_data_reset import VISIBLE_CUSTOMER
 
 router = APIRouter(prefix="/quotations/customer-sources", tags=["quotations"])
 SOURCES = {"customer": ("customers", "name", "phone"), "walkin": ("walkins", "customer_name", "customer_phone"), "followup": ("followups", "customer_name", "customer_phone")}
-PROFILE_FIELDS = ("name", "phone", "address", "referrer_id", "referrer_name", "referrer_type", "referrer_company")
-FIELDS = {"_id": 0, **{k: 1 for k in ("id", "floor_id", "customer_id", "name", "customer_name", "phone", "customer_phone", "address", "referrer_id", "referrer_name", "referrer_type", "referrer_company", "reference_source", "assigned_to_name")}}
+PROFILE_FIELDS = ("name", "phone", "address", "property_name", "referrer_id", "referrer_name", "referrer_type", "referrer_company")
+FIELDS = {"_id": 0, **{k: 1 for k in ("id", "floor_id", "customer_id", "name", "customer_name", "phone", "customer_phone", "address", "property_name", "referrer_id", "referrer_name", "referrer_type", "referrer_company", "reference_source", "assigned_to_name")}}
 
 async def scopes(user):
     require_floor_access("ground-floor", user)
@@ -139,14 +141,17 @@ async def reuse_source(body: Reuse, user: UserPublic = Depends(get_current_user)
     await authorize_staff_resource(user, method="POST", path="/api/quotations", floor_id="ground-floor")
     allowed = await scopes(user)
     collection, _, _ = SOURCES[body.source_kind]
-    source = await getattr(db, collection).find_one({"id": body.source_id, "floor_id": {"$in": [f for k, f in allowed if k == body.source_kind]}, "is_deleted": {"$ne": True}, "exclude_from_tile_customer_lookup": {"$ne": True}}, FIELDS)
+    source = await getattr(db, collection).find_one({"id": body.source_id, "floor_id": {"$in": [f for k, f in allowed if k == body.source_kind]}, **LIVE_CUSTOMER, "exclude_from_tile_customer_lookup": {"$ne": True}}, FIELDS)
     if not source: raise HTTPException(404, "Selected person is unavailable")
     source_value = contact(body.source_kind, source)
     if body.source_kind == "followup" and source.get("floor_id") == "ground-floor":
         source_value["assigned_to_name"] = source.get("assigned_to_name")
+    if body.source_kind == "customer" and source["floor_id"] != "ground-floor":
+        target, created = await reuse_customer_for_floor(db, user, source["id"], source["floor_id"], "ground-floor")
+        return {"customer": CustomerPublic(**target), "source": source_value, "created": created}
     value = source_value
     linked = source.get("id") if body.source_kind == "customer" else source.get("customer_id")
-    target = await db.customers.find_one({"id": linked, "floor_id": "ground-floor"}, {"_id": 0, "password_hash": 0}) if linked else None
+    target = await db.customers.find_one({"id": linked, "floor_id": "ground-floor", **LIVE_CUSTOMER, **VISIBLE_CUSTOMER}, {"_id": 0, "password_hash": 0}) if linked else None
     if linked and source.get("floor_id") != "ground-floor":
         try:
             await authorize_staff_resource(user, method="GET", path="/api/customers", floor_id=source["floor_id"])
@@ -159,7 +164,7 @@ async def reuse_source(body: Reuse, user: UserPublic = Depends(get_current_user)
     if len(digits) == 12 and digits.startswith("91"): digits = digits[2:]
     if target is None and len(digits) == 10:
         phone_pattern = r"\D*".join(map(re.escape, digits))
-        target = await db.customers.find_one({"floor_id": "ground-floor", "phone": {"$regex": r"^(?:\+?91\D*)?" + phone_pattern + r"\D*$"}}, {"_id": 0, "password_hash": 0})
+        target = await db.customers.find_one({"floor_id": "ground-floor", **LIVE_CUSTOMER, **VISIBLE_CUSTOMER, "phone": {"$regex": r"^(?:\+?91\D*)?" + phone_pattern + r"\D*$"}}, {"_id": 0, "password_hash": 0})
     created = target is None
     if target is None:
         identity = digits if len(digits) == 10 else f"{body.source_kind}:{body.source_id}"

@@ -243,7 +243,7 @@ export type BuilderApi = {
   placeOrder: () => Promise<void>;
 
   // Mutations — customers/lines
-  setCustomer: (id: string) => void;
+  setCustomer: (id: string, selected?: Customer) => void;
   createCustomer: (data: QuotationCustomerInput) => Promise<string | null>;
   importCustomerFromGround: (sourceCustomerId: string) => Promise<boolean>;
   customerSwitcherOpen: boolean; setCustomerSwitcherOpen: (v: boolean) => void;
@@ -1228,6 +1228,7 @@ export function BuilderProvider({ onFinalize, onStartNew, onReturnToQuotations, 
         // A selected customer supplies the default, but the draft owns this
         // snapshot after that so customer-profile edits cannot rewrite a quote.
         address: customer?.address || "",
+        projectName: customer?.property_name || cur.header.projectName,
         referrerId: customer?.referrer_id || null,
         referrerName: customer?.referrer_name || "",
         referrerType: customer?.referrer_type || null,
@@ -1242,7 +1243,7 @@ export function BuilderProvider({ onFinalize, onStartNew, onReturnToQuotations, 
         if (generation !== documentGeneration.current) return null;
         try {
           const saved = await api.patch<{ updated_at?: string; status?: string }>(`/quotations/${quotationId}`, {
-            customer_id: id, address_snapshot: customer?.address || null, silent: false,
+            customer_id: id, address_snapshot: customer?.address || "", silent: false,
             expected_updated_at: serverSavedAtRef.current || undefined,
           }, { floorId: activeFloorId });
           if (generation !== documentGeneration.current) return null;

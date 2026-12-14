@@ -12,7 +12,7 @@ export default function Root({ children }: PropsWithChildren) {
         <meta httpEquiv="X-UA-Compatible" content="IE=edge" />
         <meta
           name="viewport"
-          content="width=device-width, initial-scale=1, shrink-to-fit=no"
+          content="width=device-width, initial-scale=1, viewport-fit=cover"
         />
         {/*
           Disable body scrolling on web to make ScrollView components work correctly.
@@ -34,7 +34,8 @@ export default function Root({ children }: PropsWithChildren) {
                   content: ""; position: fixed; width: 0; height: 100svh; visibility: hidden; pointer-events: none;
                 }
               }
-              html[data-keyboard-open] { --forge-overlay-bottom-inset: 0px; }
+              html { --forge-safe-bottom: env(safe-area-inset-bottom, 0px); }
+              html[data-keyboard-open] { --forge-safe-bottom: 0px; }
               html[data-keyboard-open] [data-keyboard-action-bar="true"] { display: none !important; }
               @media (any-pointer: coarse) {
                 html { --forge-input-font-floor: 16px; }

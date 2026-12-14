@@ -29,30 +29,39 @@ export function Overlay({ open, onClose, title, subtitle, children, footer, head
   const bottom = presentation === 'bottom' || (isPhone && presentation !== 'fullscreen');
   const drawer = !isPhone && presentation === 'drawer';
   const fullscreen = presentation === 'fullscreen';
-  const visibleHeight = Platform.OS === 'web' ? `calc(var(--forge-visible-height, 100%) * ${maxHeight})` as unknown as number : height * maxHeight;
-  const bottomInset = Platform.OS === 'web'
-    ? `var(--forge-overlay-bottom-inset, ${insets.bottom}px)` as unknown as number
-    : insets.bottom;
+  const web = Platform.OS === 'web';
+  const heightLimit = web ? `${maxHeight * 100}%` as const : Math.min(height * maxHeight, height);
+  const topInset = web ? 'env(safe-area-inset-top, 0px)' as unknown as number : insets.top;
+  const bottomInset = web ? 'var(--forge-safe-bottom, 0px)' as unknown as number : insets.bottom;
+  const leftInset = web ? 'env(safe-area-inset-left, 0px)' as unknown as number : insets.left;
+  const rightInset = web ? 'env(safe-area-inset-right, 0px)' as unknown as number : insets.right;
   const panelPadding = isPhone ? space.x4 : space.x5;
   const content = scroll ? <ScrollView testID={testID ? `${testID}-scroll` : undefined} keyboardShouldPersistTaps="handled"
-    style={{ flexShrink: 1, minHeight: 0 }} contentContainerStyle={{ padding: panelPadding, gap: space.x4 }}>{children}</ScrollView>
+    style={{ flexShrink: 1, minHeight: 0, minWidth: 0 }} contentContainerStyle={{ padding: panelPadding, gap: space.x4 }}>{children}</ScrollView>
     : <View style={{ flex: 1, minHeight: 0 }}>{children}</View>;
   return <Modal visible={open} transparent animationType={Platform.OS === 'web' || reducedMotion ? 'none' : 'fade'}
     onRequestClose={Platform.OS !== 'web' && dismissable ? onClose : undefined} statusBarTranslucent>
     <KeyboardAvoidingView enabled={Platform.OS !== 'web'} behavior={Platform.OS === 'ios' ? 'padding' : 'height'} style={{ flex: 1 }}>
       <View style={{ flex: 1, backgroundColor: color.scrim, justifyContent: bottom ? 'flex-end' : 'center',
-        alignItems: drawer ? 'flex-end' : 'center', padding: bottom || drawer || fullscreen ? 0 : space.x5 }}>
+        alignItems: drawer ? 'flex-end' : 'center',
+        padding: bottom || drawer || fullscreen ? 0 : space.x5,
+        paddingTop: bottom && !fullscreen ? topInset : undefined }}>
         {dismissable && dismissOnBackdrop ? <Pressable tabIndex={-1} accessibilityLabel="Dismiss dialog" onPress={onClose}
           style={{ position: 'absolute', inset: 0 }} /> : null}
         <View ref={panelRef} testID={testID} role="dialog" aria-modal={true} tabIndex={-1}
           accessibilityViewIsModal accessibilityLabel={title || 'Dialog'}
           style={{ backgroundColor: color.surface, ...shadow.overlay, overflow: 'hidden', flexShrink: 1,
             width: bottom || fullscreen ? '100%' : Math.min(width, viewportWidth - (drawer ? 0 : 40)),
-            height: fullscreen || drawer ? '100%' : !scroll ? visibleHeight : undefined,
-            maxHeight: fullscreen || drawer ? '100%' : visibleHeight, minHeight,
+            height: fullscreen || drawer ? '100%' : !scroll ? heightLimit : undefined,
+            maxHeight: fullscreen || drawer ? '100%' : heightLimit,
+            minHeight: typeof minHeight === 'number' && web
+              ? `min(${minHeight}px, ${fullscreen || drawer ? 100 : maxHeight * 100}%)` as unknown as number : minHeight,
             borderRadius: bottom || fullscreen ? 0 : radius.xl,
             borderTopLeftRadius: fullscreen ? 0 : radius.xl, borderTopRightRadius: drawer || fullscreen ? 0 : radius.xl,
-            paddingTop: fullscreen ? insets.top : 0, paddingBottom: bottom || fullscreen ? bottomInset : 0 }}>
+            paddingTop: fullscreen || drawer ? topInset : 0,
+            paddingBottom: bottom || fullscreen || drawer ? bottomInset : 0,
+            paddingLeft: bottom || fullscreen ? leftInset : 0,
+            paddingRight: bottom || fullscreen || drawer ? rightInset : 0 }}>
           {header ? <View style={{ flexDirection: 'row', flexShrink: 0, alignItems: 'flex-start', gap: space.x3,
             padding: panelPadding, borderBottomWidth: 1, borderBottomColor: color.line }}>
             <View style={{ flex: 1, minWidth: 0 }}>

@@ -1,4 +1,5 @@
 import { MarkQuotationSentSheet } from "@/src/components/MarkQuotationSentSheet";
+import { QuotationCustomerAddress } from "@/src/components/customer/QuotationCustomerAddress";
 import { ExistingTileCustomer, type TileCustomerSourceDetails } from "./ExistingTileCustomer";
 import { clearsManualTileTotal, savedTileUnitRate, tileAreaForBoxes, tileBoxesForArea, tileLineTotal, tileQuotationBoxRate, tileRateWithoutCoverage, tileUnitRate } from "./tilePriceEdits";
 import { formatDepartmentPhone } from "@/src/utils/phone";
@@ -51,7 +52,7 @@ import Feather from "@expo/vector-icons/Feather";
 import { randomUUID } from "expo-crypto";
 import { useLocalSearchParams, useRouter } from "expo-router";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ActivityIndicator, KeyboardAvoidingView, Modal, Platform, Pressable, ScrollView, StyleSheet, useWindowDimensions, View, type ViewStyle } from "react-native";
+import { ActivityIndicator, KeyboardAvoidingView, Platform, Pressable, ScrollView, StyleSheet, useWindowDimensions, View, type ViewStyle } from "react-native";
 import { Text, TextInput } from "@/src/components/AppText";
 import { SafeAreaView, useSafeAreaInsets } from "react-native-safe-area-context";
 
@@ -68,6 +69,7 @@ import type { Customer, Product } from "@/src/components/quotation/helpers/types
 import { Button, Card, ConfirmDialog, Dropdown, TextField } from "@/src/components/ds";
 import { Disclosure } from "@/src/design/Disclosure";
 import { Overlay } from "@/src/design/Overlay";
+import { Menu, type MenuItem } from "@/src/design/navigationControls";
 import { BuildConLogo } from "@/src/design/BrandLogo";
 import { useBp } from "@/src/design/responsive";
 import { colors, font, money, radius, spacing, type } from "@/src/theme/tokens";
@@ -142,7 +144,7 @@ type TileRow = {
   priceBasis?: "box" | "sqft" | "piece" | "bag";
   packageWeightKg?: number | null;
   packagingUnit?: string | null;
-  minimumBags?: number | null;
+  baseRatePerBag?: string;
   total: string;
   totalEdited: boolean;
   savedUnitRate?: number;
@@ -514,7 +516,8 @@ function useTilesDoc(docType: TilesDocType, initialProductId?: string | null, in
           catalogRate: it.catalog_price ?? (restoredQuantityUnit(it.quantity_unit) === "Pieces" ? it.rate_box ?? it.unit_price : null),
           packageWeightKg: it.package_weight_kg ?? null,
           packagingUnit: it.packaging_unit ?? null,
-          minimumBags: it.minimum_purchase_quantity ?? null,
+          baseRatePerBag: restoredQuantityUnit(it.quantity_unit) === "Bag"
+            ? String(it.base_rate_per_bag ?? it.catalog_price ?? it.offer_rate ?? it.unit_price ?? "") : undefined,
           area: it.room || "",
           size: it.size || "",
           rateSqft: it.rate_sqft != null ? String(it.rate_sqft) : "",
@@ -630,7 +633,11 @@ function useTilesDoc(docType: TilesDocType, initialProductId?: string | null, in
         next.savedLineTotal = undefined;
         if (Object.keys(patch).some((field) => field !== "totalBox" && clearsManualTileTotal({ [field]: true }))) next.savedUnitRate = undefined;
       }
-      if ("total" in patch) next.totalEdited = true;
+      if (next.quantityUnit === "Bag" && ("baseRatePerBag" in patch || "offerRate" in patch || "totalBox" in patch)) {
+        next.savedLineTotal = undefined;
+        next.savedDiscountPct = 0;
+      }
+      if ("total" in patch && next.quantityUnit !== "Bag") next.totalEdited = true;
       return next;
     }));
     markDirty(true);
@@ -731,7 +738,7 @@ function useTilesDoc(docType: TilesDocType, initialProductId?: string | null, in
         size: chemical ? "" : product.size || product.dimensions || prior?.size || (row.quantityUnit === "Bag" ? "" : row.size),
         packageWeightKg: chemical ? specs.package_weight_kg ?? null : null,
         packagingUnit: chemical ? specs.packaging_unit || "Bag" : null,
-        minimumBags: chemical ? specs.minimum_purchase_quantity ?? null : null,
+        baseRatePerBag: chemical ? String(sourceRate) : undefined,
         rateSqft,
         boxSqft,
         inferredCoverage: undefined,
@@ -820,7 +827,7 @@ function useTilesDoc(docType: TilesDocType, initialProductId?: string | null, in
         const qty = num(row.totalBox);
         const manualTotal = num(row.total);
         const baseRateBox = tileUnitRate(row);
-        const rateBox = row.totalEdited && manualTotal > 0 && qty > 0
+        const rateBox = row.quantityUnit !== "Bag" && row.totalEdited && manualTotal > 0 && qty > 0
           ? Math.round(manualTotal / qty * 100) / 100
           : baseRateBox;
         const unitPrice = rateBox;
@@ -848,7 +855,7 @@ function useTilesDoc(docType: TilesDocType, initialProductId?: string | null, in
           price_basis: priceBasis,
           ...(row.quantityUnit === "Bag" ? {
             product_type: "tiles_chemicals", package_weight_kg: row.packageWeightKg ?? null,
-            packaging_unit: row.packagingUnit ?? null, minimum_purchase_quantity: row.minimumBags ?? null,
+            packaging_unit: row.packagingUnit ?? null, base_rate_per_bag: num(chemicalBaseRate(row)),
           } : {}),
           finish: row.finish?.trim() || null,
           ...(docType === "tiles_quotation" ? { discount_pct: row.savedDiscountPct ?? null } : {}),
@@ -919,12 +926,18 @@ function useTilesDoc(docType: TilesDocType, initialProductId?: string | null, in
         if (!silent) toast.show("Enter a quantity greater than zero for every product.");
         return null;
       }
-      const invalidChemical = rows.find((row) => row.productId && row.quantityUnit === "Bag" && (
-        !Number.isInteger(Number(row.totalBox)) || (row.offerRate.trim() &&
-        (!Number.isFinite(Number(row.offerRate.replace(/,/g, ""))) || Number(row.offerRate.replace(/,/g, "")) < 0))
-      ));
+      const invalidChemical = rows.find((row) => {
+        if (!row.productId || row.quantityUnit !== "Bag") return false;
+        const count = Number(row.totalBox.replace(/,/g, ""));
+        const rates = [chemicalBaseRate(row), row.offerRate];
+        return !Number.isSafeInteger(count) || count < 1
+          || rates.some(rate => {
+            const value = Number(rate.replace(/,/g, ""));
+            return !rate.trim() || !Number.isFinite(value) || value < 0;
+          });
+      });
       if (invalidChemical) {
-        if (!silent) toast.show("Enter a whole number of bags and a valid offer rate.");
+        if (!silent) toast.show("Enter a valid rate and offer rate and at least one whole bag.");
         return null;
       }
       if (customerIdRef.current && customerIdRef.current !== customerId) return null;
@@ -959,7 +972,7 @@ function useTilesDoc(docType: TilesDocType, initialProductId?: string | null, in
         if (accountId) await writeTileDraft({ ...localSnapshotRef.current, customerIntent: intent }, draftEpoch.current);
         if (!current()) return null;
         const created = await api.post<Customer>("/customers", {
-          name: intent.name, phone: intent.phone || null, client_draft_id: clientDraftIdRef.current,
+          name: intent.name, phone: intent.phone || null, address: address || null, client_draft_id: clientDraftIdRef.current,
           ...(intent.source ? { identity_source_customer_id: intent.source.id, identity_source_floor_id: intent.source.floor_id } : {}),
         }, { floorId: TILES_FLOOR_ID });
         if (!current()) return null;
@@ -1306,7 +1319,7 @@ function useTilesDoc(docType: TilesDocType, initialProductId?: string | null, in
 
   const pickCustomer = useCallback((customer: Customer, source?: TileCustomerSourceDetails) => {
     const phone = customer.phone || source?.phone || "";
-    const address = customer.address || source?.address || "";
+    const address = source?.chosenAddress ?? (customer.address || source?.address || "");
     const reference = customer.referrer_name || source?.referrer_name || source?.reference_source || "";
     setCustomerId(customer.id);
     customerIdRef.current = customer.id;
@@ -1397,15 +1410,19 @@ function useTilesDoc(docType: TilesDocType, initialProductId?: string | null, in
 // Small shared pieces
 // ---------------------------------------------------------------------------
 function CellInput({
-  value, onChangeText, style, placeholder, red, bold, serif, multiline, testID, keyboardType, align = "center",
+  value, onChangeText, style, placeholder, red, bold, serif, multiline, testID, keyboardType, inputMode, editable, accessibilityLabel, align = "center",
 }: {
   value: string; onChangeText: (t: string) => void;
   style?: any; placeholder?: string; red?: boolean; bold?: boolean; serif?: boolean;
-  multiline?: boolean; testID?: string; keyboardType?: "phone-pad" | "decimal-pad"; align?: "left" | "center" | "right";
+  multiline?: boolean; testID?: string; keyboardType?: "phone-pad" | "decimal-pad"; inputMode?: "numeric";
+  editable?: boolean; accessibilityLabel?: string; align?: "left" | "center" | "right";
 }) {
   return (
     <TextInput
       keyboardType={keyboardType}
+      inputMode={inputMode}
+      editable={editable}
+      accessibilityLabel={accessibilityLabel}
       value={value}
       onChangeText={onChangeText}
       placeholder={placeholder}
@@ -1456,33 +1473,29 @@ function TileSizeField({
         accessibilityRole="button"
         accessibilityLabel={`Change size. ${sizes.length} sizes available. Current size ${row.size || "not selected"}`}
       >
-        <Text style={mobile ? mobileStyles.sizeButtonText : sizeStyles.buttonText} numberOfLines={1}>{row.size || "Choose size"}</Text>
+        <Text style={mobile ? mobileStyles.sizeButtonText : sizeStyles.buttonText} numberOfLines={mobile ? undefined : 1}>{row.size || "Choose size"}</Text>
         <Feather name="chevron-down" size={mobile ? 15 : 11} color={mobile ? colors.brand : "#444"} />
       </Pressable>
-      <Modal visible={open} transparent animationType="fade" onRequestClose={() => setOpen(false)}>
-        <Pressable style={sizeStyles.backdrop} onPress={() => setOpen(false)}>
-          <Pressable style={sizeStyles.sheet} onPress={(event) => event.stopPropagation()} accessibilityViewIsModal>
-            <Text style={sizeStyles.sheetTitle}>Choose tile size</Text>
-            <Text style={sizeStyles.sheetHint}>{sizes.length} sizes available for this style</Text>
-            {sizes.map((size) => {
-              const selected = size === row.size;
-              return (
-                <Pressable
-                  key={size}
-                  onPress={() => { setOpen(false); onSelect(size); }}
-                  style={[sizeStyles.option, selected && sizeStyles.optionSelected]}
-                  accessibilityRole="button"
-                  accessibilityState={{ selected }}
-                  testID={`${testID}-${size}`}
-                >
-                  <Text style={[sizeStyles.optionText, selected && sizeStyles.optionTextSelected]}>{size}</Text>
-                  {selected ? <Feather name="check" size={16} color={colors.onBrand} /> : null}
-                </Pressable>
-              );
-            })}
-          </Pressable>
-        </Pressable>
-      </Modal>
+      <Overlay open={open} onClose={() => setOpen(false)} title="Choose tile size" subtitle={`${sizes.length} sizes available for this style`} width={360}>
+        <View style={{ gap: spacing.sm }}>
+          {sizes.map((size) => {
+            const selected = size === row.size;
+            return (
+              <Pressable
+                key={size}
+                onPress={() => { setOpen(false); onSelect(size); }}
+                style={[sizeStyles.option, selected && sizeStyles.optionSelected]}
+                accessibilityRole="button"
+                accessibilityState={{ selected }}
+                testID={`${testID}-${size}`}
+              >
+                <Text style={[sizeStyles.optionText, selected && sizeStyles.optionTextSelected]}>{size}</Text>
+                {selected ? <Feather name="check" size={16} color={colors.onBrand} /> : null}
+              </Pressable>
+            );
+          })}
+        </View>
+      </Overlay>
     </>
   );
 }
@@ -1495,41 +1508,40 @@ function TileFinishField({ row, onSelect, testID, mobile = false }: {
   const attempt = useRef(0);
   useEffect(() => { attempt.current++; setPending(null); }, [row.productId]);
   const variants = row.finishVariants || [];
-  if (!row.productId || variants.length < 2) return row.finish ? <Text style={mobile ? mobileStyles.sizeValue : sizeStyles.value}>{row.finish}</Text> : null;
+  if (!row.productId || variants.length < 2) return row.finish ? <>
+    {mobile ? <Text style={type.label}>Finish</Text> : null}
+    <Text style={mobile ? mobileStyles.sizeValue : sizeStyles.value}>{row.finish}</Text>
+  </> : null;
   const selectedId = pending?.id || row.productId;
   const finish = pending?.finish || row.finish || "Choose finish";
   return <>
     {mobile ? <Text style={type.label}>Finish</Text> : null}
     <Pressable onPress={() => setOpen(true)} style={mobile ? mobileStyles.sizeButton : sizeStyles.button}
       testID={testID} accessibilityRole="button" accessibilityLabel={`Change finish. Current finish ${finish}`}>
-      <Text style={mobile ? mobileStyles.sizeButtonText : sizeStyles.buttonText} numberOfLines={1}>{finish}</Text>
+      <Text style={mobile ? mobileStyles.sizeButtonText : sizeStyles.buttonText} numberOfLines={mobile ? undefined : 1}>{finish}</Text>
       <Feather name="chevron-down" size={mobile ? 15 : 11} color={mobile ? colors.brand : "#444"} />
     </Pressable>
     {pending ? <Text accessibilityLiveRegion="polite" style={sizeStyles.loading}>Updating rate…</Text> : null}
-    <Modal visible={open} transparent animationType="fade" onRequestClose={() => setOpen(false)}>
-      <Pressable style={sizeStyles.backdrop} onPress={() => setOpen(false)}>
-        <Pressable style={sizeStyles.sheet} onPress={(event) => event.stopPropagation()} accessibilityViewIsModal>
-          <Text style={sizeStyles.sheetTitle}>Choose tile finish</Text>
-          <Text style={sizeStyles.sheetHint}>{variants.length} finishes available for this size</Text>
-          {variants.map(variant => {
-            const selected = variant.id === selectedId;
-            const ambiguous = variants.some(other => other.id !== variant.id && other.finish === variant.finish);
-            return <Pressable key={variant.id} accessibilityRole="button" accessibilityState={{ selected }}
-              testID={`${testID}-${variant.id}`} style={[sizeStyles.option, selected && sizeStyles.optionSelected]}
-              onPress={() => {
-                setOpen(false);
-                if (selected) return;
-                const current = ++attempt.current;
-                setPending(variant);
-                void onSelect(variant.id).then(() => { if (attempt.current === current) setPending(null); });
-              }}>
-              <Text style={[sizeStyles.optionText, selected && sizeStyles.optionTextSelected]}>{ambiguous ? `${variant.finish} · ${variant.sku}` : variant.finish}</Text>
-              {selected ? <Feather name="check" size={16} color={colors.onBrand} /> : null}
-            </Pressable>;
-          })}
-        </Pressable>
-      </Pressable>
-    </Modal>
+    <Overlay open={open} onClose={() => setOpen(false)} title="Choose tile finish" subtitle={`${variants.length} finishes available for this size`} width={360}>
+      <View style={{ gap: spacing.sm }}>
+        {variants.map(variant => {
+          const selected = variant.id === selectedId;
+          const ambiguous = variants.some(other => other.id !== variant.id && other.finish === variant.finish);
+          return <Pressable key={variant.id} accessibilityRole="button" accessibilityState={{ selected }}
+            testID={`${testID}-${variant.id}`} style={[sizeStyles.option, selected && sizeStyles.optionSelected]}
+            onPress={() => {
+              setOpen(false);
+              if (selected) return;
+              const current = ++attempt.current;
+              setPending(variant);
+              void onSelect(variant.id).then(() => { if (attempt.current === current) setPending(null); });
+            }}>
+            <Text style={[sizeStyles.optionText, selected && sizeStyles.optionTextSelected]}>{ambiguous ? `${variant.finish} · ${variant.sku}` : variant.finish}</Text>
+            {selected ? <Feather name="check" size={16} color={colors.onBrand} /> : null}
+          </Pressable>;
+        })}
+      </View>
+    </Overlay>
   </>;
 }
 
@@ -1538,10 +1550,6 @@ const sizeStyles = StyleSheet.create({
   value: { fontSize: 12, color: "#111", textAlign: "center" },
   button: { flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 2, maxWidth: "100%", minHeight: 44, paddingVertical: 3 },
   buttonText: { flexShrink: 1, fontSize: 11, color: "#111", fontWeight: "700", textAlign: "center" },
-  backdrop: { flex: 1, alignItems: "center", justifyContent: "center", padding: spacing.lg, backgroundColor: "rgba(0,0,0,0.4)" },
-  sheet: { width: "100%", maxWidth: 360, borderRadius: radius.lg, padding: spacing.lg, gap: spacing.sm, backgroundColor: colors.surface },
-  sheetTitle: { fontSize: 17, fontWeight: "700", color: colors.onSurface },
-  sheetHint: { fontSize: 12, color: colors.onSurfaceSecondary, marginBottom: spacing.xs },
   option: { minHeight: 44, flexDirection: "row", alignItems: "center", justifyContent: "space-between", paddingHorizontal: spacing.md, borderRadius: radius.md, backgroundColor: colors.surfaceSecondary },
   optionSelected: { backgroundColor: colors.brand },
   optionText: { fontSize: 14, fontWeight: "600", color: colors.onSurface },
@@ -1564,7 +1572,6 @@ const customerNameStyles = StyleSheet.create({
   wrap: { flexWrap: "wrap" },
   name: { flex: 1, minWidth: 0, gap: spacing.xs },
   compactName: { minWidth: 144 },
-  label: { textAlign: "center" },
   input: { minHeight: 44, textAlign: "center" },
 });
 
@@ -1578,6 +1585,14 @@ function CustomerNameField({
   inputStyle?: any; testID?: string; paper?: boolean;
 }) {
   const [focused, setFocused] = useState(false);
+  const [addressFor, setAddressFor] = useState<Customer | null>(null);
+  const addressOwner = useRef<object>({}).current;
+  const choosingAddress = Boolean(addressFor);
+  useEffect(() => {
+    if (!choosingAddress) return;
+    onLookupActive(true, addressOwner);
+    return () => onLookupActive(false, addressOwner);
+  }, [choosingAddress, onLookupActive, addressOwner]);
   const lookupOwner = useRef<object>({}).current;
   const blurTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const cancelBlur = useCallback(() => {
@@ -1617,12 +1632,13 @@ function CustomerNameField({
   const matches = query.length >= 2 && results?.scope === generation ? results.rows : [];
   const exactPicked = customerId && matches.length === 1 && matches[0].id === customerId;
   const show = focused && query.length >= 2 && !exactPicked;
+  const existingCustomer = <View><ExistingTileCustomer onPick={onPickCustomer} onLookupActive={onLookupActive} /></View>;
   return (
     <View style={customerNameStyles.field}>
       <View style={[customerNameStyles.inline, !paper && customerNameStyles.wrap]}>
-        <View><ExistingTileCustomer onPick={onPickCustomer} onLookupActive={onLookupActive} /></View>
+        {paper ? existingCustomer : null}
         <View style={[customerNameStyles.name, !paper && customerNameStyles.compactName]}>
-          <Text style={paper ? metaStyles.label : [type.bodyStrong, customerNameStyles.label]}>
+          <Text style={paper ? metaStyles.label : type.label}>
             {paper ? "CUSTOMER NAME" : "Customer name"}
           </Text>
           <TextInput
@@ -1634,10 +1650,14 @@ function CustomerNameField({
             placeholder="Name"
             placeholderTextColor={colors.onSurfaceSecondary}
             testID={testID}
-            style={[cellStyles.input, customerNameStyles.input, inputStyle]}
+            style={[cellStyles.input, customerNameStyles.input, inputStyle, !paper && { textAlign: "left" }]}
           />
         </View>
+        {!paper ? existingCustomer : null}
       </View>
+      {addressFor ? <QuotationCustomerAddress customer={addressFor} floorId={TILES_FLOOR_ID}
+        onClose={() => setAddressFor(null)}
+        onApply={customer => { onPickCustomer(customer, { chosenAddress: customer.address || "" }); setAddressFor(null); }} /> : null}
       {show ? (
         <View style={suggestStyles.panel}>
           {searching ? <Text role="status" style={suggestStyles.hint}>Finding customers…</Text> : null}
@@ -1652,9 +1672,9 @@ function CustomerNameField({
               // Both handlers on purpose: onPressIn beats the TextInput's
               // delayed blur-hide for real pointers, while web click events
               // (keyboard, assistive tech, automation) arrive as onPress.
-              // Picking twice is idempotent.
-              onPressIn={() => { cancelBlur(); onPickCustomer(c); setFocused(false); onLookupActive(false, lookupOwner); }}
-              onPress={() => { cancelBlur(); onPickCustomer(c); setFocused(false); onLookupActive(false, lookupOwner); }}
+              // Only onPress selects a profile.
+              onPressIn={cancelBlur}
+              onPress={() => { cancelBlur(); setAddressFor(c); setFocused(false); onLookupActive(true, addressOwner); }}
               style={({ hovered }: any) => [suggestStyles.row, hovered && { backgroundColor: colors.brandTint }]}
             >
               <Text style={suggestStyles.name}>{c.name}</Text>
@@ -1829,28 +1849,33 @@ function StaffNameFields({ doc }: { doc: ReturnType<typeof useTilesDoc> }) {
   const [target, setTarget] = useState<"attendedBy" | "preparedBy" | null>(null);
   const [error, setError] = useState(false);
   const [loading, setLoading] = useState(false);
-  const open = (field: "attendedBy" | "preparedBy") => {
-    setTarget(field); setError(false); setLoading(true);
-    api.get<{ id: string; full_name: string }[]>("/quotations/staff-names", { floorId: TILES_FLOOR_ID })
-      .then(setNames).catch(() => setError(true)).finally(() => setLoading(false));
-  };
+  const [retry, setRetry] = useState(0);
+  const pickerOpen = target !== null;
+  useEffect(() => {
+    if (!pickerOpen) return;
+    const controller = new AbortController();
+    setError(false); setLoading(true);
+    void api.get<{ id: string; full_name: string }[]>("/quotations/staff-names", { floorId: TILES_FLOOR_ID, signal: controller.signal })
+      .then(value => { if (!controller.signal.aborted) setNames(value); })
+      .catch(() => { if (!controller.signal.aborted) setError(true); })
+      .finally(() => { if (!controller.signal.aborted) setLoading(false); });
+    return () => controller.abort();
+  }, [pickerOpen, retry]);
   return <View style={{ gap: spacing.sm }}>
-    <Text style={type.label}>Prepared and attended by</Text>
     {([ ["attendedBy", "Attended by"], ["preparedBy", "Prepared by"] ] as const).map(([field, label]) =>
-      <View key={field} style={{ gap: spacing.sm }}>
-        <TextField label={label} value={doc.header[field]} onChangeText={(value: string) => doc.setHeaderField(field, value)} />
-        <Button label={`Choose ${label.toLowerCase()}`} variant="secondary" onPress={() => open(field)} />
+      <View key={field} style={{ flexDirection: "row", alignItems: "flex-end", gap: spacing.sm }}>
+        <TextField label={label} value={doc.header[field]} containerStyle={{ flex: 1, minWidth: 0 }}
+          onChangeText={(value: string) => doc.setHeaderField(field, value)} />
+        <Pressable accessibilityRole="button" accessibilityLabel={`Choose ${label.toLowerCase()}`}
+          onPress={() => setTarget(field)} style={mobileStyles.menuTrigger}>
+          <Feather name="users" size={17} color={colors.onSurface} />
+        </Pressable>
       </View>)}
-    <Modal visible={target !== null} transparent animationType="slide" onRequestClose={() => setTarget(null)}>
-      <View style={{ flex: 1, backgroundColor: "rgba(0,0,0,0.4)", justifyContent: "flex-end" }}>
-        <View style={{ backgroundColor: "white", padding: spacing.lg, maxHeight: "75%", gap: spacing.sm }}>
-          <Text style={type.titleSm}>Choose a staff member</Text>
-          {loading ? <ActivityIndicator /> : error ? <Button label="Retry staff list" onPress={() => target && open(target)} /> :
-            <ScrollView keyboardShouldPersistTaps="handled">{names.map(person => <Pressable key={person.id} accessibilityRole="button" onPress={() => { if (target) doc.setHeaderField(target, person.full_name); setTarget(null); }} style={{ minHeight: 44, justifyContent: "center" }}><Text style={type.body}>{person.full_name}</Text></Pressable>)}</ScrollView>}
-          <Button label="Close" variant="secondary" onPress={() => setTarget(null)} />
-        </View>
-      </View>
-    </Modal>
+    <Overlay open={pickerOpen} title={target === "attendedBy" ? "Choose who attended" : "Choose who prepared"} onClose={() => setTarget(null)}>
+      {loading ? <ActivityIndicator /> : error ? <Button label="Retry staff list" onPress={() => setRetry(value => value + 1)} /> :
+        names.length ? names.map(person => <Button key={person.id} label={person.full_name} variant="secondary"
+          onPress={() => { if (target) doc.setHeaderField(target, person.full_name); setTarget(null); }} />) : <Text style={type.caption}>No staff listed.</Text>}
+    </Overlay>
   </View>;
 }
 
@@ -1958,7 +1983,7 @@ function quoteTypeSummary(rows: TileRow[]) {
   for (const row of rows) {
     if (!row.productId) continue;
     const qty = num(row.totalBox);
-    const gross = row.totalEdited ? resolvedLineTotal(row) : qty * tileUnitRate(row);
+    const gross = row.quantityUnit === "Bag" || row.totalEdited ? resolvedLineTotal(row) : qty * tileUnitRate(row);
     if (row.quantityUnit === "Bag") {
       hasChemicals = true;
       if (isBagPackaging(row)) {
@@ -1978,11 +2003,8 @@ function quoteTypeSummary(rows: TileRow[]) {
   return { tilesSubtotal, chemicalsSubtotal, boxes, bags, packages, hasBagPackaging, weight, hasTiles, hasChemicals };
 }
 
-function ChemicalMinimumNotice({ row }: { row: TileRow }) {
-  if (!row.minimumBags || num(row.totalBox) >= row.minimumBags) return null;
-  return <Text style={[type.caption, { color: colors.error }]} accessibilityLiveRegion="polite">
-    Supplier minimum: {row.minimumBags} {isBagPackaging(row) ? "bags" : "packages"}
-  </Text>;
+function chemicalBaseRate(row: TileRow) {
+  return row.baseRatePerBag ?? String(row.catalogRate ?? row.savedUnitRate ?? "");
 }
 
 function PriceSummary({ totals }: { totals: ReturnType<typeof quoteTypeSummary> & { subtotal: number; grandTotal: number } }) {
@@ -2248,7 +2270,7 @@ function TileQuoteUnitAction({ row, onApply }: { row: TileRow; onApply: (patch: 
   );
 }
 
-function QuotationPaper(doc: ReturnType<typeof useTilesDoc>) {
+function QuotationPaper({ canEditPricing, ...doc }: ReturnType<typeof useTilesDoc> & { canEditPricing: boolean }) {
   const [pickerRow, setPickerRow] = useState<string | null>(null);
   // Rows are separate flex containers, so the tracks must be explicit rather
   // than inferred from each row's content. This preserves exact divider
@@ -2356,7 +2378,7 @@ function QuotationPaper(doc: ReturnType<typeof useTilesDoc>) {
       {totals.hasChemicals ? (
         <>
           <Text style={[sectionStyles.title, { marginTop: spacing.md }]}>TILES CHEMICALS</Text>
-          <ChemicalQuotationRows rows={chemicalRows} doc={doc} openPicker={setPickerRow} />
+          <ChemicalQuotationRows rows={chemicalRows} doc={doc} openPicker={setPickerRow} canEditPricing={canEditPricing} />
           {tiles.filter(({ row }) => !row.productId).map(({ row, index }) => (
             <View key={row.key} style={{ paddingVertical: spacing.md }}>
               <ProductCell row={row} onOpenPicker={() => setPickerRow(row.key)} onChangeName={() => {}} testID={`tiles-product-${index}`} />
@@ -2401,10 +2423,10 @@ const CHEMICAL_COLUMNS = [
   ["RATE", "10%"], ["OFFER RATE", "11%"], ["BAGS", "9%"], ["TOTAL (₹)", "13%"],
 ] as const;
 
-function ChemicalQuotationRows({ rows, doc, openPicker }: {
+function ChemicalQuotationRows({ rows, doc, openPicker, canEditPricing }: {
   rows: { row: TileRow; index: number }[];
   doc: ReturnType<typeof useTilesDoc>;
-  openPicker: (key: string) => void;
+  openPicker: (key: string) => void; canEditPricing: boolean;
 }) {
   const hasOtherPackaging = rows.some(({ row }) => !isBagPackaging(row));
   return (
@@ -2418,21 +2440,21 @@ function ChemicalQuotationRows({ rows, doc, openPicker }: {
       </View>
       {rows.map(({ row, index }, position) => {
         const cells = [
-          <Text style={quoStyles.cellText}>{index + 1}</Text>,
-          <TileImageCell uri={rowPhotoSources(row)} sku={row.sku} />,
-          <View style={{ alignSelf: "stretch", flex: 1 }}>
+          <Text key="index" style={quoStyles.cellText}>{index + 1}</Text>,
+          <TileImageCell key="image" uri={rowPhotoSources(row)} sku={row.sku} />,
+          <View key="product" style={{ alignSelf: "stretch", flex: 1 }}>
             <ProductCell row={row} bold onOpenPicker={() => openPicker(row.key)}
               onChangeName={(name) => doc.updateRow(row.key, { name })} testID={`tiles-product-${index}`} />
-            <ChemicalMinimumNotice row={row} />
           </View>,
-          <Text style={quoStyles.cellText}>{row.packageWeightKg ?? "—"}</Text>,
-          <Text style={quoStyles.cellText}>{row.catalogRate == null ? "—" : money(row.catalogRate)}</Text>,
-          <CellInput keyboardType="decimal-pad" value={row.offerRate} onChangeText={(offerRate) => doc.updateRow(row.key, { offerRate })} bold testID={`tiles-offer-rate-${index}`} />,
-          <View style={{ alignSelf: "stretch" }}>
-            <CellInput keyboardType="decimal-pad" value={row.totalBox} onChangeText={(totalBox) => doc.updateRow(row.key, { totalBox })} bold testID={`tiles-total-box-${index}`} />
+          <Text key="weight" style={quoStyles.cellText}>{row.packageWeightKg ?? "—"}</Text>,
+          <CellInput key="baseRate" accessibilityLabel="Base rate per bag" keyboardType="decimal-pad" editable={canEditPricing}
+            value={chemicalBaseRate(row)} onChangeText={(baseRatePerBag) => doc.updateRow(row.key, { baseRatePerBag })} testID={`tiles-base-rate-${index}`} />,
+          <CellInput key="offerRate" accessibilityLabel="Offer rate per bag" keyboardType="decimal-pad" editable={canEditPricing} value={row.offerRate} onChangeText={(offerRate) => doc.updateRow(row.key, { offerRate })} bold testID={`tiles-offer-rate-${index}`} />,
+          <View key="quantity" style={{ alignSelf: "stretch" }}>
+            <CellInput accessibilityLabel="Bag quantity" inputMode="numeric" editable={canEditPricing} value={row.totalBox} onChangeText={(totalBox) => doc.updateRow(row.key, { totalBox })} bold testID={`tiles-total-box-${index}`} />
             {hasOtherPackaging ? <Text style={type.caption}>{row.packagingUnit || "Bag"}</Text> : null}
           </View>,
-          <Text style={quoStyles.rateBox} testID={`tiles-total-${index}`}>{money(resolvedLineTotal(row))}</Text>,
+          <Text key="total" style={quoStyles.rateBox} testID={`tiles-total-${index}`}>{money(resolvedLineTotal(row))}</Text>,
         ];
         return (
           <View key={row.key} style={[quoStyles.tr, { minHeight: 96 }, position % 2 === 1 && { backgroundColor: ZEBRA }, position === rows.length - 1 && quoStyles.lastRow]}>
@@ -2532,8 +2554,8 @@ function TransportationFields({ doc, compact = false }: { doc: ReturnType<typeof
 // paper views call — one document model, one autosave path, one set of
 // backend calls.
 // ---------------------------------------------------------------------------
-type MobileFieldKey = "area" | "size" | "finish" | "rateSqft" | "pieceRate" | "offerRate" | "rateBox" | "totalBox" | "quantityUnit" | "total" | "weight" | "baseRate";
-type MobileFieldDef = { key: MobileFieldKey; label: string; numeric?: boolean; suffix?: string };
+type MobileFieldKey = "area" | "size" | "finish" | "rateSqft" | "pieceRate" | "offerRate" | "rateBox" | "totalBox" | "quantityUnit" | "total" | "weight" | "baseRate" | "baseRatePerBag";
+type MobileFieldDef = { key: MobileFieldKey; label: string; numeric?: boolean };
 
 // Mirrors SEL_COLS / QUO_COLS above — Selection intentionally carries only
 // the fields the printed selection sheet has (no pricing beyond rate/sqft);
@@ -2554,6 +2576,7 @@ const MOBILE_FIELDS: Record<TilesDocType, MobileFieldDef[]> = {
     { key: "finish", label: "Finish" },
     { key: "rateSqft", label: "Rate / Sq.Ft", numeric: true },
     { key: "pieceRate", label: "Rate / Piece" },
+    { key: "baseRate", label: "Base rate / box" },
     { key: "offerRate", label: "Offer Rate", numeric: true },
     { key: "rateBox", label: "Rate / Box" },
     { key: "totalBox", label: "Quantity", numeric: true },
@@ -2591,66 +2614,80 @@ function SummaryLine({ label, value, bold }: { label: string; value: string; bol
 }
 
 function MobileRowCard({
-  doc, row, index, docType, onOpenPicker, fieldColumns, isPhone,
+  doc, row, index, docType, onOpenPicker, fieldColumns, isPhone, canEditPricing,
 }: {
-  doc: ReturnType<typeof useTilesDoc>; row: TileRow; index: number; docType: TilesDocType; onOpenPicker: () => void; fieldColumns: number; isPhone: boolean;
+  doc: ReturnType<typeof useTilesDoc>; row: TileRow; index: number; docType: TilesDocType; onOpenPicker: () => void; fieldColumns: number; isPhone: boolean; canEditPricing: boolean;
 }) {
   const chemical = row.quantityUnit === "Bag";
   const fields: MobileFieldDef[] = chemical
-    ? [{ key: "weight", label: "KG" }, { key: "baseRate", label: "Rate" },
-      { key: "offerRate", label: "Offer Rate", numeric: true },
+    ? [{ key: "weight", label: isBagPackaging(row) ? "KG per bag" : "KG per package" },
+      { key: "baseRatePerBag", label: "Rate", numeric: true }, { key: "offerRate", label: "Offer rate", numeric: true },
       { key: "totalBox", label: isBagPackaging(row) ? "Bags" : "Quantity", numeric: true },
-      { key: "total", label: "Total (₹)" }]
+      { key: "total", label: "Line total (₹)" }]
     : MOBILE_FIELDS[docType];
   const compact = fieldColumns > 1;
+  const productName = tileProductName(row.name, row.size);
   return (
     <View style={mobileStyles.rowCard} testID={`mobile-row-${index}`}>
       <View style={mobileStyles.productHeader}>
-      {row.productId ? (
-      <Pressable accessibilityRole="button" onPress={onOpenPicker} style={mobileStyles.productImage} testID={`mobile-thumb-${index}`} accessibilityLabel={row.productId ? "Change product image" : "Select product image"}>
-        <ProductImage source={rowPhotoSources(row)} contentFit="contain" frameInset={0} borderRadius={radius.md} disableSkeleton frameBackground={colors.surface} style={{ width: "100%", height: "100%" }} accessibilityLabel="Quotation product image" fallbackLabel={row.sku} />
-      </Pressable>
-      ) : null}
-      <View style={mobileStyles.rowHeading}>
-        <View style={{ flex: 1, minWidth: 0 }}>
-          <Text style={mobileStyles.rowIndex}>Item {index + 1}</Text>
-          {row.productId ? (
-            <>
-              <TextInput
-                value={tileProductName(row.name, row.size)}
-                onChangeText={(t) => doc.updateRow(row.key, { name: t })}
-                multiline
-                scrollEnabled={false}
-                accessibilityLabel={`Product name for item ${index + 1}`}
-                style={mobileStyles.rowTitleInput}
-                testID={`mobile-name-${index}`}
-              />
-              <Pressable accessibilityRole="button" accessibilityLabel={`Change product from ${row.name}`} onPress={onOpenPicker} style={mobileStyles.swapRow} testID={`mobile-swap-${index}`}>
-                <Feather name="refresh-cw" size={11} color={colors.brand} />
-                <Text style={mobileStyles.swapLabel}>Change product</Text>
-              </Pressable>
-            </>
-          ) : (
-            <Pressable accessibilityRole="button" accessibilityLabel="Select a product" onPress={onOpenPicker} style={mobileStyles.selectBtn} testID={`mobile-select-product-${index}`}>
-              <Feather name="search" size={14} color={colors.brand} />
-              <Text style={mobileStyles.selectLabel}>Select product…</Text>
-            </Pressable>
-          )}
-        </View>
-        {index > 0 || doc.rows.length > 1 ? (
-          <Pressable accessibilityRole="button" accessibilityLabel={`Remove ${row.name || `product row ${index + 1}`}`} onPress={() => doc.removeRow(row.key)} style={mobileStyles.deleteBtn} testID={`mobile-remove-row-${index}`}>
-            <Feather name="trash-2" size={15} color={colors.error} />
-          </Pressable>
+        {row.productId ? (
+        <Pressable accessibilityRole="button" onPress={onOpenPicker} style={mobileStyles.productImage} testID={`mobile-thumb-${index}`} accessibilityLabel={row.productId ? "Change product image" : "Select product image"}>
+          <ProductImage source={rowPhotoSources(row)} contentFit="contain" frameInset={0} borderRadius={radius.md} disableSkeleton frameBackground={colors.surface} style={{ width: "100%", height: "100%" }} accessibilityLabel="Quotation product image" fallbackLabel={row.sku} />
+        </Pressable>
         ) : null}
-      </View>
+        <View style={mobileStyles.rowHeading}>
+          <View style={{ flex: 1, minWidth: 0 }}>
+            {row.productId ? (
+              <>
+                <View>
+                  <Text
+                    aria-hidden accessibilityElementsHidden importantForAccessibility="no-hide-descendants"
+                    style={[mobileStyles.rowTitleText, mobileStyles.rowTitleMeasure]}
+                  >{productName || " "}</Text>
+                  <TextInput
+                    value={productName}
+                    onChangeText={(name) => doc.updateRow(row.key, { name })}
+                    multiline
+                    scrollEnabled={false}
+                    accessibilityLabel={`Product name for item ${index + 1}`}
+                    style={[mobileStyles.rowTitleText, mobileStyles.rowTitleInput]}
+                    testID={`mobile-name-${index}`}
+                  />
+                </View>
+                <Pressable accessibilityRole="button" accessibilityLabel={`Change product from ${row.name}`} onPress={onOpenPicker} style={mobileStyles.swapRow} testID={`mobile-swap-${index}`}>
+                  <Feather name="refresh-cw" size={11} color={colors.brand} />
+                  <Text style={mobileStyles.swapLabel}>Change product</Text>
+                </Pressable>
+              </>
+            ) : (
+              <Pressable accessibilityRole="button" accessibilityLabel="Select a product" onPress={onOpenPicker} style={mobileStyles.selectBtn} testID={`mobile-select-product-${index}`}>
+                <Feather name="search" size={14} color={colors.brand} />
+                <Text style={mobileStyles.selectLabel}>Select product…</Text>
+              </Pressable>
+            )}
+          </View>
+          {index > 0 || doc.rows.length > 1 ? (
+            <Pressable accessibilityRole="button" accessibilityLabel={`Remove ${row.name || `product row ${index + 1}`}`} onPress={() => doc.removeRow(row.key)} style={mobileStyles.deleteBtn} testID={`mobile-remove-row-${index}`}>
+              <Feather name="trash-2" size={15} color={colors.error} />
+            </Pressable>
+          ) : null}
+        </View>
       </View>
 
-      <View style={[mobileStyles.fieldStack, compact && mobileStyles.fieldGrid]}>
-        {fields.filter(f => !(f.key === "finish" && (docType === "tiles_selection" ? (row.finishVariants?.length || 0) < 2 : !row.finish)) && !(f.key === "rateSqft" && (row.quantityUnit === "Pieces" || row.priceBasis === "box")) && !(f.key === "pieceRate" && (row.quantityUnit !== "Pieces" || row.catalogRate == null)) && !(f.key === "rateBox" && !row.productId)).map((f) => (
+      {row.productId ? <View style={[mobileStyles.fieldStack, compact && mobileStyles.fieldGrid]}>
+        {fields.filter(f => {
+          if (f.key === "finish") return Boolean(row.finish || row.finishVariants?.length);
+          if (f.key === "rateSqft") return row.quantityUnit !== "Pieces" && row.priceBasis !== "box";
+          if (f.key === "pieceRate") return row.quantityUnit === "Pieces" && row.catalogRate != null;
+          if (f.key === "baseRate") return row.priceBasis === "box" && row.catalogRate != null;
+          return true;
+        }).map((f) => (
           <View key={f.key} style={compact && !(isPhone && f.key === "area") ? { width: fieldColumns === 3 ? "32%" : "49%", minWidth: 0 } : mobileStyles.fieldFull}>
-            {f.key === "size" ? (
+            {f.key === "area" ? (
+              <TextField label="Area / Room" value={row.area} onChangeText={(area) => doc.updateRow(row.key, { area })} testID={`mobile-area-${index}`} />
+            ) : f.key === "size" ? (
               <View style={{ gap: spacing.sm }}>
-                {row.productId ? <Text style={type.label}>Size</Text> : null}
+                <Text style={type.label}>Size</Text>
                 <TileSizeField
                   row={row}
                   onChangeText={(size) => doc.updateRow(row.key, { size })}
@@ -2662,7 +2699,7 @@ function MobileRowCard({
               </View>
             ) : f.key === "finish" ? (
               <View style={{ gap: spacing.sm }}><TileFinishField row={row} onSelect={(id) => doc.selectRowFinish(row.key, id)} testID={`mobile-tiles-finish-${index}`} mobile /></View>
-            ) : chemical && (f.key === "weight" || f.key === "baseRate" || f.key === "total") ? (
+            ) : f.key === "weight" || f.key === "baseRate" || (chemical && f.key === "total") ? (
               <>
                 <Text style={type.label}>{f.label}</Text>
                 <Text style={type.body} testID={`mobile-${f.key}-${index}`}>{f.key === "weight"
@@ -2681,38 +2718,36 @@ function MobileRowCard({
             ) : f.key === "quantityUnit" ? (
               <>
                 <Text style={type.label}>Unit</Text>
-                <Text style={type.body} testID={`mobile-quantity-unit-${index}`}>{row.productId ? quantityUnitLabel(row.quantityUnit) : "—"}</Text>
+                <Text style={type.body} testID={`mobile-quantity-unit-${index}`}>{quantityUnitLabel(row.quantityUnit)}</Text>
                 <TileQuoteUnitAction row={row} onApply={patch => doc.updateRow(row.key, patch)} />
               </>
             ) : (
               <TextField
                 label={f.label}
-                value={f.key === "total" ? lineTotalInputValue(row) : f.key === "rateSqft" && (row.quantityUnit === "Pieces" || row.priceBasis === "box") ? row.rateBox : (row as any)[f.key]}
-                onChangeText={(t: string) => doc.updateRow(row.key, f.key === "rateSqft" && (row.quantityUnit === "Pieces" || row.priceBasis === "box") ? { rateBox: t, offerRate: t } : { [f.key]: t } as Partial<TileRow>)}
+                value={f.key === "total" ? lineTotalInputValue(row) : f.key === "baseRatePerBag" ? chemicalBaseRate(row) : row[f.key]}
+                onChangeText={(value: string) => doc.updateRow(row.key, { [f.key]: value })}
                 keyboardType={f.numeric ? "decimal-pad" : "default"}
+                inputMode={chemical && f.key === "totalBox" ? "numeric" : undefined}
+                editable={!chemical || canEditPricing}
                 testID={`mobile-${f.key}-${index}`}
-                helper={chemical && f.key === "totalBox" && !isBagPackaging(row)
-                  ? row.packagingUnit || undefined
-                  : f.key === "rateSqft" && (row.quantityUnit === "Pieces" || row.priceBasis === "box")
-                    ? `per ${row.quantityUnit === "Pieces" ? "piece" : "box"}` : f.suffix}
+                helper={chemical && f.key === "totalBox" && !isBagPackaging(row) ? row.packagingUnit || undefined : undefined}
               />
             )}
           </View>
         ))}
-      </View>
-      {chemical ? <ChemicalMinimumNotice row={row} /> : null}
+      </View> : null}
     </View>
   );
 }
 
 function MobileTilesEditor({
-  docType, doc, router, onDelete, canDelete, canMarkSent, workspaceWidth,
-}: { docType: TilesDocType; doc: ReturnType<typeof useTilesDoc>; router: ReturnType<typeof useRouter>; onDelete: () => void; canDelete: boolean; canMarkSent: boolean; workspaceWidth: number }) {
+  docType, doc, router, onDelete, canDelete, canMarkSent, workspaceWidth, canEditPricing,
+}: { docType: TilesDocType; doc: ReturnType<typeof useTilesDoc>; router: ReturnType<typeof useRouter>; onDelete: () => void; canDelete: boolean; canMarkSent: boolean; workspaceWidth: number; canEditPricing: boolean }) {
   const { isPhone } = useBp();
   const { fontScale } = useWindowDimensions();
   // Pair short fields where they fit; larger accessibility text reclaims a column.
   const fieldWidth = workspaceWidth / Math.max(1, fontScale);
-  const fieldColumns = fieldWidth >= 720 ? 3 : fieldWidth >= 360 ? 2 : 1;
+  const fieldColumns = fieldWidth >= 720 ? 3 : fieldWidth >= 376 ? 2 : 1;
   const splitCustomerFields = !isPhone && fieldWidth >= 560;
   const insets = useSafeAreaInsets();
   const inputActive = useInputActive();
@@ -2721,49 +2756,61 @@ function MobileTilesEditor({
   const title = isSelection ? "Tiles Selection" : "Tiles Quotation";
   const itemCount = doc.rows.filter((r) => r.productId).length;
 
-  // Identical math to QuotationPaper's totals useMemo above — same inputs,
-  // same result, just computed again here since the paper components aren't
-  // mounted on phone. Kept deliberately tiny (a for-loop over `doc.rows`) so
-  // a future refactor that hoists this into useTilesDoc() has almost nothing
-  // to move.
   const totals = useMemo(() => ({ ...quoteTypeSummary(doc.rows), ...doc.previewTotals }), [doc.rows, doc.previewTotals]);
   const indexedRows = doc.rows.map((row, index) => ({ row, index }));
   const renderRow = ({ row, index }: { row: TileRow; index: number }) => (
-    <MobileRowCard key={row.key} doc={doc} row={row} index={index} docType={docType} fieldColumns={fieldColumns} isPhone={isPhone} onOpenPicker={() => setPickerRow(row.key)} />
+    <MobileRowCard key={row.key} doc={doc} row={row} index={index} docType={docType} fieldColumns={fieldColumns} isPhone={isPhone} canEditPricing={canEditPricing} onOpenPicker={() => setPickerRow(row.key)} />
   );
 
-  // Keep the workflow CTA in the sticky mobile action bar even when a saved
-  // quotation has reached the order step. This prevents the action from
-  // disappearing below the paper/editor on narrow screens.
+  const canOrder = Boolean(doc.docId && itemCount && canPlaceOrder(docType, doc.status));
+  const pdf = { label: "Download PDF", icon: "download" as const, onPress: doc.generatePdf, loading: doc.busy === "pdf", testID: "tiles-mobile-download-pdf" };
   const primaryAction = doc.workflowAction
-    ? { label: doc.workflowAction.label, onPress: doc.runWorkflowAction, loading: doc.busy === "workflow", icon: doc.workflowAction.kind === "move_to_quotation" ? "arrow-right-circle" as const : "check-circle" as const }
-    : !isSelection
-      ? { label: "Place Order", onPress: doc.placeOrder, loading: doc.busy === "order", icon: "shopping-cart" as const }
-      : null;
+    ? { label: doc.workflowAction.label, onPress: doc.runWorkflowAction, loading: doc.busy === "workflow", icon: "arrow-right-circle" as const, testID: "tiles-mobile-primary-action" }
+    : canOrder
+      ? { label: "Place Order", onPress: doc.placeOrder, loading: doc.busy === "order", icon: "shopping-cart" as const, testID: "tiles-mobile-primary-action" }
+      : !isSelection && !doc.docId
+        ? { label: "Save draft", onPress: doc.retrySave, loading: doc.saveState === "saving", icon: "save" as const, testID: "tiles-mobile-primary-action" }
+        : pdf;
+  const actionItems: MenuItem[] = [
+    { label: "Share PDF", icon: "message-circle", onPress: doc.prepareWhatsApp, disabled: !!doc.busy, testID: "tiles-mobile-whatsapp-draft" },
+  ];
+  if (primaryAction !== pdf) actionItems.push({ ...pdf, disabled: !!doc.busy });
+  if (!isSelection) actionItems.push({
+    label: "Download Excel", icon: "download", onPress: doc.generateExcel, disabled: !!doc.busy, testID: "tiles-mobile-download-excel",
+  });
+  if (canMarkSent) actionItems.push({
+    label: "Mark as sent", icon: "check", onPress: doc.openMarkSent, disabled: !!doc.busy, testID: "tiles-mobile-mark-sent",
+  });
+  if (doc.hasDraft && canDelete) actionItems.push({
+    label: doc.docId ? isSelection ? "Delete selection" : "Delete quotation" : "Discard draft",
+    icon: "trash-2", tone: "risk", onPress: onDelete, disabled: !!doc.busy,
+  });
+  const customerSummary = [
+    doc.header.customerName.trim(),
+    formatDepartmentPhone(doc.header.phone, TILES_FLOOR_ID),
+  ].filter(Boolean).join(" · ");
+  const statusLabel = tilesStageLabel(docType, doc.status).split(" — ").at(-1);
 
   return (
-    <SafeAreaView style={{ flex: 1, minHeight: 0, overflow: "hidden", backgroundColor: colors.surfaceSecondary }} edges={isPhone ? [] : ["top"]}>
+    <SafeAreaView style={{ flex: 1, minHeight: 0, overflow: "hidden", backgroundColor: colors.surfaceSecondary }} edges={isPhone ? ["left", "right"] : ["top", "left", "right"]}>
       <View style={mobileStyles.header}>
-        <Pressable accessibilityRole="button" accessibilityLabel="Back" onPress={() => router.replace("/(admin)/tiles" as any)} hitSlop={10} style={shellStyles.backBtn} testID="tiles-back">
+        <Pressable accessibilityRole="button" accessibilityLabel="Back" onPress={() => router.replace("/(admin)/tiles" as any)} style={shellStyles.backBtn} testID="tiles-back">
           <Feather name="chevron-left" size={20} color={colors.onSurface} />
         </Pressable>
-        <View style={{ flex: 1, minWidth: 0 }}>
-          <Text style={type.overline}>Ground Floor · Tiles</Text>
-          <Text style={[type.titleMd, { marginTop: 1 }]} numberOfLines={1}>
-            {title}{doc.docNumberServer ? `  ·  ${doc.docNumberServer}` : ""}
-          </Text>
-          {!isSelection ? <Text style={type.caption} testID="tiles-quotation-status">{tilesStageLabel(docType, doc.status)}</Text> : null}
-          {doc.customerCompleted ? <Text testID="quotation-customer-completed" style={[type.caption, { color: colors.success }]}>100% completed</Text> : null}
+        <View style={mobileStyles.grow}>
+          <Text style={type.titleSm} accessibilityRole="header" testID="tiles-mobile-document-number">{doc.docNumberServer || doc.header.docNumber || title}</Text>
+          <View style={mobileStyles.statusRow}>
+            <Text style={type.caption} testID={isSelection ? undefined : "tiles-quotation-status"}>{statusLabel}</Text>
+            {doc.customerCompleted ? <Text testID="quotation-customer-completed" style={[type.caption, { color: colors.success }]}>100% completed</Text> : null}
+          </View>
         </View>
-        {doc.hasDraft && canDelete ? <Dropdown
-          testID="tiles-mobile-menu"
-          label="More"
-          icon="more-vertical"
-          variant="ghost"
-          items={[
-            { label: doc.docId ? isSelection ? "Delete selection" : "Delete quotation" : "Discard draft", icon: "trash-2" as const, onPress: onDelete },
-          ]}
-        /> : null}
+        <Menu triggerLabel="More actions" triggerTestID="tiles-mobile-menu" items={actionItems}>
+          <View style={mobileStyles.menuTrigger}>
+            {doc.busy && !primaryAction.loading
+              ? <ActivityIndicator size="small" color={colors.brand} />
+              : <Feather name="more-horizontal" size={22} color={colors.onSurface} />}
+          </View>
+        </Menu>
       </View>
 
       {doc.loading ? (
@@ -2781,30 +2828,31 @@ function MobileTilesEditor({
             <SaveStatusPill state={doc.saveState} onRetry={() => void doc.retrySave()} />
             {doc.workflowError ? <Text role="alert" style={{ color: colors.error, fontSize: 13 }}>{doc.workflowError}</Text> : null}
 
-            <Card padding={spacing.md} style={{ gap: spacing.md }}>
-              <Text style={mobileStyles.sectionTitle}>CUSTOMER &amp; DETAILS</Text>
-              <View style={[mobileStyles.fieldStack, splitCustomerFields && mobileStyles.fieldGrid]}>
-                <View style={splitCustomerFields ? mobileStyles.halfField : mobileStyles.fieldFull}><FormFieldCustomerName doc={doc} /></View>
-                <View style={splitCustomerFields ? mobileStyles.halfField : mobileStyles.fieldFull}><TextField label="Contact no." value={doc.header.phone} onChangeText={(t: string) => doc.setHeaderField("phone", t)} keyboardType="phone-pad" testID="mobile-phone" /></View>
-              </View>
-              <Disclosure title="Document details">
-                <View style={mobileStyles.fieldFull}>
-                  <TextField label="Date" value={doc.header.docDate} onChangeText={(t: string) => doc.setHeaderField("docDate", t)} testID="mobile-date" />
+            <Card padding={spacing.md}>
+              <Disclosure title="Customer details" summary={customerSummary || undefined} defaultOpen summaryWhenCollapsed>
+                <View style={[mobileStyles.fieldStack, splitCustomerFields && mobileStyles.fieldGrid]}>
+                  <View style={splitCustomerFields ? mobileStyles.halfField : mobileStyles.fieldFull}><FormFieldCustomerName doc={doc} /></View>
+                  <View style={splitCustomerFields ? mobileStyles.halfField : mobileStyles.fieldFull}><TextField label="Contact no." value={doc.header.phone} onChangeText={(phone) => doc.setHeaderField("phone", phone)} keyboardType="phone-pad" testID="mobile-phone" /></View>
                 </View>
-                <View style={mobileStyles.fieldFull}>
-                  <TextField label={isSelection ? "Selection no." : "Quotation no."} value={doc.header.docNumber} onChangeText={(t: string) => doc.setHeaderField("docNumber", t)} testID="mobile-doc-number" />
-                </View>
-                <View style={mobileStyles.fieldFull}>
+                <TextField label={isSelection ? "Address" : "Address (required)"} value={doc.header.address} onChangeText={(address) => doc.setHeaderField("address", address)} multiline style={mobileStyles.addressInput} testID="mobile-address" />
+                <Disclosure title="Document details">
+                  <View style={[mobileStyles.fieldStack, splitCustomerFields && mobileStyles.fieldGrid]}>
+                    <View style={splitCustomerFields ? mobileStyles.halfField : mobileStyles.fieldFull}>
+                      <TextField label="Date" value={doc.header.docDate} onChangeText={(date) => doc.setHeaderField("docDate", date)} testID="mobile-date" />
+                    </View>
+                    <View style={splitCustomerFields ? mobileStyles.halfField : mobileStyles.fieldFull}>
+                      <TextField label={isSelection ? "Selection no." : "Quotation no."} value={doc.header.docNumber} onChangeText={(number) => doc.setHeaderField("docNumber", number)} testID="mobile-doc-number" />
+                    </View>
+                  </View>
                   {!doc.partner && doc.legacyPartnerLabel ? <Text style={type.caption}>Recorded reference: {documentReferenceText(doc.legacyPartnerLabel)}</Text> : null}
-      <ReferrerField key={doc.referenceScope} label="Architect / interior designer" floorId={TILES_FLOOR_ID} value={doc.partner} onChange={doc.pickPartner} showCode={false} />
-                </View>
+                  <ReferrerField key={doc.referenceScope} label="Architect / interior designer" floorId={TILES_FLOOR_ID} value={doc.partner} onChange={doc.pickPartner} showCode={false} />
+                  <StaffNameFields doc={doc} />
+                </Disclosure>
               </Disclosure>
-              <TextField label={isSelection ? "Address" : "Address (required)"} value={doc.header.address} onChangeText={(t: string) => doc.setHeaderField("address", t)} multiline scrollEnabled={false} style={Platform.OS === "web" ? { overflow: "hidden" } : undefined} testID="mobile-address" />
-              <StaffNameFields doc={doc} />
             </Card>
 
             <View style={{ gap: spacing.sm }}>
-              <Text style={mobileStyles.sectionTitle}>PRODUCTS{itemCount ? ` (${itemCount})` : ""}</Text>
+              <Text style={mobileStyles.sectionTitle}>Products{itemCount ? ` (${itemCount})` : ""}</Text>
               {totals.hasTiles && totals.hasChemicals ? <Text style={type.label}>Tiles</Text> : null}
               {indexedRows.filter(({ row }) => row.quantityUnit !== "Bag" && (!totals.hasChemicals || row.productId)).map(renderRow)}
               {totals.hasChemicals ? <Text style={type.label}>Tiles Chemicals</Text> : null}
@@ -2820,8 +2868,12 @@ function MobileTilesEditor({
             </View>
 
             {!isSelection ? (
-              <Card padding={spacing.md} style={{ gap: 2 }}>
+              <>
+              <Card padding={spacing.md}>
                 <TransportationFields doc={doc} compact />
+              </Card>
+              <Card padding={spacing.md} style={{ gap: spacing.sm }}>
+                <Text accessibilityRole="header" style={mobileStyles.sectionTitle}>Quotation summary</Text>
                 {!totals.hasChemicals || totals.hasTiles ? <SummaryLine label="Total boxes" value={totals.boxes ? String(Math.round(totals.boxes * 100) / 100) : "—"} /> : null}
                 {totals.hasBagPackaging ? <SummaryLine label="Total bags" value={String(totals.bags)} /> : null}
                 {totals.packages ? <SummaryLine label="Other packages" value={String(totals.packages)} /> : null}
@@ -2834,6 +2886,7 @@ function MobileTilesEditor({
                 {totals.discount ? <SummaryLine label="Discount" value={`−${money(totals.discount)}`} /> : null}
                 <SummaryLine label="Total quote" value={money(totals.grandTotal)} bold />
               </Card>
+              </>
             ) : null}
           </ScrollView>
         </KeyboardAvoidingView>
@@ -2845,32 +2898,22 @@ function MobileTilesEditor({
           adjustment or a measured absolute footer would shrink/cover the form. */}
       <View
         testID="tiles-mobile-workflow-dock"
+        {...(Platform.OS === "web" ? { dataSet: { keyboardActionBar: "true" } } : {})}
         pointerEvents={inputActive ? "none" : "auto"}
         accessibilityElementsHidden={inputActive}
         importantForAccessibility={inputActive ? "no-hide-descendants" : "auto"}
         aria-hidden={inputActive}
-        style={[mobileStyles.bottomBar, { paddingBottom: Math.max(spacing.md, insets.bottom + spacing.sm) }, inputActive && mobileStyles.bottomBarHidden]}
+        style={[mobileStyles.bottomBar, { paddingBottom: Math.max(spacing.sm, insets.bottom) }, inputActive && mobileStyles.bottomBarHidden]}
       >
-        <View style={{ flexDirection: "row", flexWrap: "wrap", gap: spacing.sm }}>
-          <Button label="Share PDF" icon="message-circle" onPress={doc.prepareWhatsApp} loading={doc.busy === "whatsapp"} disabled={!!doc.busy} variant="secondary" testID="tiles-mobile-whatsapp-draft" />
-          {!isSelection ? <Button label="Download Excel" icon="download" onPress={doc.generateExcel} loading={doc.busy === "excel"} disabled={!!doc.busy} variant="secondary" testID="tiles-mobile-download-excel" /> : null}
-          {canMarkSent ? <Button label="Mark as sent" icon="check" onPress={doc.openMarkSent}
-            disabled={!!doc.busy} variant="secondary" testID="tiles-mobile-mark-sent" /> : null}
+        <View style={mobileStyles.grow}>
+          <Text style={type.caption}>{isSelection ? "Selected products" : "Quotation total"}</Text>
+          <Text testID="tiles-mobile-total" style={mobileStyles.dockTotal}>{isSelection ? itemCount : money(totals.grandTotal)}</Text>
         </View>
-        <View style={{ flexDirection: "row", gap: spacing.sm }}>
-          <Button
-            label="Download PDF" icon="download" onPress={doc.generatePdf}
-            loading={doc.busy === "pdf"} variant={primaryAction ? "secondary" : "primary"} size="lg"
-            style={{ flex: 1 }} testID="tiles-mobile-download-pdf"
-          />
-          {primaryAction ? (
-            <Button
-              label={primaryAction.label} icon={primaryAction.icon} onPress={primaryAction.onPress}
-              loading={primaryAction.loading} variant="primary" size="lg"
-              style={{ flex: 1 }} testID="tiles-mobile-primary-action"
-            />
-          ) : null}
-        </View>
+        <Button
+          label={primaryAction.label} icon={primaryAction.icon} onPress={primaryAction.onPress}
+          loading={primaryAction.loading} disabled={!!doc.busy || (primaryAction.label === "Save draft" && !doc.header.customerName.trim())}
+          style={mobileStyles.primaryAction} testID={primaryAction.testID}
+        />
       </View>
 
       <TilesProductPicker
@@ -2899,11 +2942,18 @@ function FormFieldCustomerName({ doc }: { doc: ReturnType<typeof useTilesDoc> })
 const mobileStyles = StyleSheet.create({
   header: {
     flexDirection: "row", alignItems: "center", gap: spacing.sm,
-    paddingHorizontal: spacing.md, paddingVertical: 10,
+    paddingHorizontal: spacing.md, paddingVertical: spacing.xs,
     borderBottomWidth: StyleSheet.hairlineWidth, borderColor: colors.border,
     backgroundColor: colors.surface,
   },
-  sectionTitle: { ...type.overline, color: colors.onSurfaceMuted },
+  grow: { flex: 1, minWidth: 0 },
+  statusRow: { flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: spacing.sm },
+  menuTrigger: {
+    borderWidth: StyleSheet.hairlineWidth, borderColor: colors.border, borderRadius: radius.md,
+    minWidth: 44, minHeight: 44, alignItems: "center", justifyContent: "center",
+  },
+  addressInput: { minHeight: 48, textAlignVertical: "top" },
+  sectionTitle: type.titleSm,
   savePill: {
     flexDirection: "row", alignItems: "center", gap: 6, alignSelf: "flex-start",
     paddingHorizontal: 10, paddingVertical: 5, borderRadius: radius.pill,
@@ -2921,7 +2971,7 @@ const mobileStyles = StyleSheet.create({
   rowCard: {
     backgroundColor: colors.surface, borderRadius: radius.lg,
     borderWidth: StyleSheet.hairlineWidth, borderColor: colors.border,
-    padding: spacing.md, gap: spacing.md,
+    padding: spacing.md, gap: spacing.sm,
   },
   productHeader: { flexDirection: "row", alignItems: "flex-start", gap: spacing.md },
   productImage: {
@@ -2930,13 +2980,16 @@ const mobileStyles = StyleSheet.create({
     borderWidth: StyleSheet.hairlineWidth, borderColor: colors.border,
   },
   rowHeading: { flex: 1, minWidth: 0, flexDirection: "row", gap: spacing.sm, alignItems: "flex-start" },
-  rowIndex: { ...type.overline, color: colors.onSurfaceMuted, marginBottom: 2 },
-  rowTitleInput: {
-    fontSize: 16, fontFamily: type.titleMd.fontFamily, fontWeight: "600", color: colors.onSurface,
-    minHeight: 44, padding: 0, ...(Platform.OS === "web" ? { outlineStyle: "none", overflow: "hidden" } as any : {}),
+  rowTitleText: {
+    fontSize: 16, lineHeight: 22, fontFamily: type.titleMd.fontFamily, fontWeight: "600",
+    color: colors.onSurface, padding: 0,
   },
-  swapRow: { minHeight: 44, flexDirection: "row", alignItems: "center", gap: 4 },
-  swapLabel: { fontSize: 12, color: colors.brand, fontWeight: "600" },
+  rowTitleMeasure: { minHeight: 44, opacity: 0, ...(Platform.OS === "web" ? { overflowWrap: "anywhere" } : {}) },
+  rowTitleInput: { ...StyleSheet.absoluteFillObject, textAlignVertical: "top",
+    ...(Platform.OS === "web" ? { overflow: "hidden", overflowWrap: "anywhere", resize: "none" } : {}),
+  },
+  swapRow: { minHeight: 44, minWidth: 0, flexDirection: "row", alignItems: "center", gap: 4 },
+  swapLabel: { flexShrink: 1, fontSize: 12, color: colors.brand, fontWeight: "600" },
   selectBtn: {
     flexDirection: "row", alignItems: "center", gap: 6, alignSelf: "flex-start",
     paddingVertical: 10, paddingHorizontal: 12, borderRadius: radius.md,
@@ -2944,18 +2997,20 @@ const mobileStyles = StyleSheet.create({
   },
   selectLabel: { fontSize: 13, color: colors.brand, fontWeight: "600" },
   deleteBtn: {
-    width: 44, height: 44, borderRadius: radius.md, alignItems: "center", justifyContent: "center",
+    width: 44, height: 44, flexShrink: 0, borderRadius: radius.md, alignItems: "center", justifyContent: "center",
     backgroundColor: colors.surfaceSecondary,
   },
-  summaryLine: { flexDirection: "row", justifyContent: "space-between", paddingVertical: 5 },
-  summaryLabel: { fontSize: 13, color: colors.onSurfaceSecondary },
-  summaryValue: { fontSize: 13, color: colors.onSurface, fontVariant: ["tabular-nums"] },
+  summaryLine: { flexDirection: "row", justifyContent: "space-between", alignItems: "flex-start", gap: spacing.sm, paddingVertical: 5 },
+  summaryLabel: { flex: 1, minWidth: 0, fontSize: 13, color: colors.onSurfaceSecondary },
+  summaryValue: { flexShrink: 1, minWidth: 0, fontSize: 13, color: colors.onSurface, fontVariant: ["tabular-nums"], textAlign: "right" },
   summaryBold: { fontWeight: "700", color: colors.onSurface, fontSize: 14 },
   bottomBar: {
-    flexShrink: 0, gap: spacing.sm,
-    padding: spacing.md, paddingBottom: spacing.lg, backgroundColor: colors.surface,
+    flexShrink: 0, flexDirection: "row", alignItems: "center", gap: spacing.sm,
+    paddingHorizontal: spacing.md, paddingVertical: spacing.xs, backgroundColor: colors.surface,
     borderTopWidth: StyleSheet.hairlineWidth, borderColor: colors.border,
   },
+  dockTotal: { ...type.bodyStrong, fontVariant: ["tabular-nums"] },
+  primaryAction: { flexShrink: 1, maxWidth: "55%", minHeight: 44, paddingHorizontal: spacing.sm },
   bottomBarHidden: {
     opacity: 0, position: "absolute", top: "100%", left: 0, right: 0,
     ...(Platform.OS === "web" ? { visibility: "hidden" } as ViewStyle : {}),
@@ -2984,6 +3039,8 @@ export function TilesDocBuilder({ docType, initialProductId, initialQuotationId 
   const { staff } = useAuth();
   const canDelete = useActionAccess("tiles", "delete", canManageDestructiveData(staff?.role));
   const canUpdate = useActionAccess("tiles", "update", !!staff && !["worker", "warehouse"].includes(staff.role));
+  const canCreate = useActionAccess("tiles", "create", !!staff && !["worker", "warehouse"].includes(staff.role));
+  const canEditPricing = doc.docId ? canUpdate : canCreate;
   const canMarkSent = canUpdate && !isSelection && doc.status === "draft" && !!doc.docId && doc.rows.some(row => row.productId);
   const [deleteTargetId, setDeleteTargetId] = useState<string | null>(null);
   const currentDeleteId = doc.deleteIdentity;
@@ -3037,7 +3094,7 @@ export function TilesDocBuilder({ docType, initialProductId, initialQuotationId 
       {doc.customerReview ? <CustomerIdentityChoice name={doc.customerReview.name} phone={doc.customerReview.phone}
         prefetched={doc.customerReview.matches} onClose={doc.cancelCustomerReview}
         onSelect={doc.confirmCustomerReview} onSeparate={() => doc.confirmCustomerReview()} /> : null}
-      {useResponsiveEditor ? <MobileTilesEditor docType={docType} doc={doc} router={router} onDelete={confirmDelete} canDelete={canDelete} canMarkSent={canMarkSent} workspaceWidth={workspaceWidth} /> : (
+      {useResponsiveEditor ? <MobileTilesEditor docType={docType} doc={doc} router={router} onDelete={confirmDelete} canDelete={canDelete} canMarkSent={canMarkSent} workspaceWidth={workspaceWidth} canEditPricing={canEditPricing} /> : (
     <SafeAreaView style={{ flex: 1, backgroundColor: colors.surfaceSecondary }} edges={["top"]}>
       <View style={shellStyles.topbar}>
         <View style={{ flexDirection: "row", alignItems: "center", gap: 8, flex: 1, minWidth: 0 }}>
@@ -3090,7 +3147,7 @@ export function TilesDocBuilder({ docType, initialProductId, initialQuotationId 
         <ScrollView contentContainerStyle={{ flexGrow: 1, paddingHorizontal: spacing.lg, paddingVertical: spacing.lg, paddingBottom: 80 }}>
           <SaveStatusPill state={doc.saveState} onRetry={() => void doc.retrySave()} />
           {doc.workflowError ? <Text role="alert" style={{ color: colors.error }}>{doc.workflowError}</Text> : null}
-          {isSelection ? <SelectionPaper {...doc} /> : <QuotationPaper {...doc} />}
+          {isSelection ? <SelectionPaper {...doc} /> : <QuotationPaper {...doc} canEditPricing={canEditPricing} />}
         </ScrollView>
       )}
     </SafeAreaView>

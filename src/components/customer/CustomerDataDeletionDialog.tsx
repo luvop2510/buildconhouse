@@ -16,6 +16,7 @@ type Preview = {
   furniture_candidates?: { id: string; customer_name?: string; customer_phone?: string; selected: boolean }[];
   selected_furniture_ids?: string[];
   recoverable?: boolean;
+  has_business_history?: boolean;
 };
 
 const labels: Record<string, string> = {
@@ -69,7 +70,7 @@ export function CustomerDataDeletionDialog({ customer, onClose, onDeleted, waitF
   }, [load, waitForSave]);
 
   const remove = async () => {
-    if (!id || !preview || waitForSave || pending.current.has(deletionKey) || preview.customer_id !== id) return;
+    if (!id || !preview || preview.has_business_history || waitForSave || pending.current.has(deletionKey) || preview.customer_id !== id) return;
     const request = generation.current;
     const targetId = id;
     pending.current.add(deletionKey);
@@ -102,17 +103,17 @@ export function CustomerDataDeletionDialog({ customer, onClose, onDeleted, waitF
       <Button label="Cancel" variant="secondary" onPress={onClose} disabled={deleting} />
       <View style={{ flex: 1 }} />
       <Button label={outcomeUnknown ? "Retry confirmed deletion" : "Confirm delete customer"} variant="danger" onPress={remove} loading={deleting}
-        disabled={!preview || waitForSave || loading || deleting} testID="confirm-delete-customer-list-confirm" />
+        disabled={!preview || preview.has_business_history || waitForSave || loading || deleting} testID="confirm-delete-customer-list-confirm" />
     </>}>
     <View style={{ padding: spacing.lg, gap: spacing.md }}>
-      <Text style={type.body}>{preview?.recoverable ? "Remove this Kitchen customer and their Kitchen projects from active records. Saved history and documents remain available for controlled recovery. Other departments are preserved." : "Review the linked records below before deleting this customer from the selected department. The existing deletion process permanently removes these records and retains stock movement evidence. This cannot be undone. Customers with linked records on other departments need separate review."}</Text>
+      <Text style={type.body}>{preview?.recoverable ? "Remove this Kitchen customer and their Kitchen projects from active records. Saved history and documents remain available for controlled recovery. Other departments are preserved." : preview?.has_business_history ? "This customer has linked business history. Open the customer profile and choose More actions → Merge duplicate customers to keep that history." : "Confirm deletion of this customer profile from the selected department. This cannot be undone."}</Text>
       {waitForSave ? <Text accessibilityLiveRegion="polite" style={type.caption}>Waiting for the current save to finish…</Text> : loading ? <View accessibilityRole="progressbar" accessibilityLabel="Loading deletion summary" style={{ padding: spacing.lg }}><ActivityIndicator color={colors.brand} /></View> : null}
       {preview ? <View testID="customer-deletion-summary" style={{ gap: spacing.sm }}>
         {Object.entries(preview.counts).filter(([key]) => labels[key]).map(([key, count]) =>
           <View key={key} style={{ flexDirection: "row", justifyContent: "space-between", gap: spacing.md }}>
             <Text style={type.body}>{labels[key]}</Text><Text style={type.bodyStrong}>{count}</Text>
           </View>)}
-        {(preview.furniture_candidates || []).length ? <View style={{ gap: spacing.sm }}>
+        {!preview.has_business_history && (preview.furniture_candidates || []).length ? <View style={{ gap: spacing.sm }}>
           <Text style={type.bodyStrong}>Review older Furniture quotations</Text>
           <Text style={type.body}>These records share a phone number but have no profile link. Select only those belonging to this customer. Unselected records are kept.</Text>
           {(preview.furniture_candidates || []).map(candidate => <Pressable key={candidate.id} accessibilityRole="checkbox"
@@ -126,7 +127,7 @@ export function CustomerDataDeletionDialog({ customer, onClose, onDeleted, waitF
               <Text style={type.caption}>{formatDepartmentPhone(candidate.customer_phone, "third-floor")} · {candidate.id}</Text>
             </Pressable>)}
         </View> : null}
-        <Text style={type.caption}>Unrelated customers, catalog products and supplier stock remain. Shared inventory history is retained with this customer&apos;s identity removed. Reserved stock is released; delivered goods are not returned to stock.</Text>
+
       </View> : null}
       {error ? <View style={{ gap: spacing.sm }}>
         <Text accessibilityRole="alert" style={[type.body, { color: colors.error }]}>{error}</Text>

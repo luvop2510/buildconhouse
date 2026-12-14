@@ -7,6 +7,14 @@ import { useFloorAccess } from "@/src/hooks/use-floor-access";
 
 /** Never infer destructive permission from a role rank or cached page access. */
 export function useCustomerDeleteAccess(): boolean {
+  return useCustomerManagementAccess("deletion");
+}
+
+export function useCustomerMergeAccess(): boolean {
+  return useCustomerManagementAccess("merge");
+}
+
+function useCustomerManagementAccess(operation: "deletion" | "merge"): boolean {
   const { staff } = useAuth();
   const { selectedFloorId } = useFloorAccess();
   const scope = `${staff?.id}:${selectedFloorId}`;
@@ -18,7 +26,7 @@ export function useCustomerDeleteAccess(): boolean {
     const load = () => {
       if (!staff || staff.role === "owner") return;
       const current = ++generation;
-      void api.get<{ allowed: boolean }>("/settings/permission-matrix/customer-deletion-access", { floorId: selectedFloorId, signal: controller.signal })
+      void api.get<{ allowed: boolean }>(`/settings/permission-matrix/customer-${operation}-access`, { floorId: selectedFloorId, signal: controller.signal })
         .then(result => { if (active && current === generation) setAccess({ scope, allowed: result.allowed === true }); })
         .catch(() => { if (active && current === generation) setAccess({ scope, allowed: false }); });
     };
@@ -26,7 +34,7 @@ export function useCustomerDeleteAccess(): boolean {
     const interval = setInterval(load, 15000);
     const listener = AppState.addEventListener("change", state => { if (state === "active") load(); });
     return () => { active = false; controller.abort(); clearInterval(interval); listener.remove(); };
-  }, [staff, selectedFloorId, scope]);
+  }, [staff, selectedFloorId, scope, operation]);
   useFocusEffect(refreshOnFocus);
   useEffect(() => { if (!staff) setAccess({ scope: "", allowed: false }); }, [staff]);
   return staff?.role === "owner" || access.scope === scope && access.allowed;

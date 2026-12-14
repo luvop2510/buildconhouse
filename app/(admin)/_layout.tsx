@@ -225,7 +225,7 @@ function FloorSwitcher({ compact = false }: { compact?: boolean }) {
       triggerLabel={`Switch workspace. Current workspace: ${currentLabel}`}
       triggerTestID="floor-switcher"
     >
-      <View style={{ flexDirection: "row", alignItems: "center", gap: 8, paddingHorizontal: 12, height: 42, borderRadius: radius.lg, backgroundColor: color.surface, borderWidth: layout.hairline, borderColor: color.line }}>
+      <View style={{ flexDirection: "row", alignItems: "center", gap: 8, paddingHorizontal: 12, minHeight: 44, borderRadius: radius.lg, backgroundColor: color.surface, borderWidth: layout.hairline, borderColor: color.line }}>
         <Feather name="layers" size={15} color={color.brass} />
         {!compact ? <Text numberOfLines={1} style={{ flex: 1, fontFamily: font.medium, fontWeight: "500", fontSize: 12.5, color: color.ink }}>{currentLabel}</Text> : null}
         <Feather name="chevron-down" size={14} color={color.inkSoft} />
@@ -602,12 +602,13 @@ function CustomAccessRouteGate({ children }: { children: React.ReactNode }) {
 const pageScreenLayout = ({ children }: { children: React.ReactNode }) => <StartupScreen><WorkspacePageBoundary>{children}</WorkspacePageBoundary></StartupScreen>;
 
 export default function AdminLayout() {
-  const { isPhone } = useBp();
+  const { isPhone, isTabletPortrait } = useBp();
   const inputActive = useInputActive();
   const hidePhoneHeader = inputActive && Platform.OS !== "web";
   const builderSegments = useResolvedFloorSegments();
   const salesWorkspace = builderSegments.includes("sales-data");
   const focusedQuotation = builderSegments.includes("quotations") && builderSegments.includes("new");
+  const groundQuotation = builderSegments.includes("tiles") && builderSegments.includes("quotation");
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
 
   useEffect(() => {
@@ -631,7 +632,7 @@ export default function AdminLayout() {
     <PaletteProvider>
       <View style={{ flex: 1, flexDirection: "row", backgroundColor: color.canvas }}>
         {!isPhone ? <View key="sidebar" role="navigation" accessibilityLabel="Primary" style={{
-          width: sidebarCollapsed ? layout.rail : layout.sidebar,
+          width: sidebarCollapsed ? layout.rail : isTabletPortrait ? layout.sidebarTablet : layout.sidebar,
           borderRightWidth: layout.hairline, borderRightColor: color.line,
           ...(Platform.OS === "web" ? ({ transition: "width 200ms cubic-bezier(0.2, 0, 0, 1)" } as any) : {}),
         }}>
@@ -642,7 +643,7 @@ export default function AdminLayout() {
           testID={isPhone ? "admin-mobile-shell" : "admin-desktop-shell"}
           phoneSafeArea={isPhone}
           style={{ backgroundColor: color.canvas, minHeight: 0 }}
-          bottomNavigation={isPhone && !focusedQuotation ? <PhoneBar /> : null}
+          bottomNavigation={isPhone && !focusedQuotation && !groundQuotation ? <PhoneBar /> : null}
           bottomNavigationHidden={inputActive}
         >
           <ConnectionStatus />

@@ -5,6 +5,8 @@ import { useFocusEffect, useLocalSearchParams, useRouter } from "expo-router";
 import { Alert as NativeAlert, Platform, View } from "react-native";
 import { Text } from "@/src/components/AppText";
 import { Alert, EmptyState, ErrorState, LoadingState, SearchField, Sheet } from "@/src/components/ds";
+import { useBp } from "@/src/design/responsive";
+import { useKitchenCRMRevision } from "@/src/api/kitchenCRMOverview";
 import { useActionAccess } from "@/src/hooks/use-permissions";
 import { NavigationLink } from "@/src/design/NavigationLink";
 import { KITCHEN_STAGES, KITCHEN_VISIBLE_STAGES, kitchenDisplayStage, STAGE_LABELS, kitchenProjectsApi, type KitchenAssignee, type KitchenCustomer, type KitchenInterest, type KitchenLead, type KitchenVisit, type KitchenPage, type KitchenProject, type KitchenStage, type KitchenPolicy } from "@/src/api/kitchenProjects";
@@ -12,7 +14,7 @@ import { ErrorNotice, errorText, KitchenFloor, KitchenPage as KitchenPageFrame, 
 import { AssigneeChoice } from "./KitchenAssignment";
 import { LeadFields } from "./KitchenLeadFields";
 import { spacing } from "@/src/theme/tokens";
-import { KitchenButton as Button, KitchenTextField as TextField, kitchenColors as colors, kitchenType as type } from "./KitchenPrimitives";
+import { KitchenButton as Button, KitchenFieldRow, KitchenTextField as TextField, kitchenColors as colors, kitchenType as type } from "./KitchenPrimitives";
 import { useAuth } from "@/src/state/auth";
 import { KitchenDateField, KitchenOption } from "./KitchenFilters";
 import { kitchenToday } from "./KitchenDates";
@@ -28,6 +30,7 @@ import { CustomerIdentityChoice } from "@/src/components/customer/CustomerIdenti
 import { listKitchenCRMProjects, type KitchenCRMProjectFilters, type KitchenCRMProjectPage, type KitchenCRMProjectRow } from "@/src/api/kitchenCRMProjects";
 import { NavigationTabs } from "@/src/design/NavigationTabs";
 import { defaultCRMTableValues, KitchenCRMTable, KitchenCRMTableFilters, kitchenFollowupTabs, type KitchenCRMTableValues } from "./KitchenCRMTable";
+import { KitchenCRMProjectDrawer } from "./KitchenCRMProjectDrawer";
 import { KitchenRestoreProject } from "./KitchenRestoreProject";
 import { KITCHEN_INTERESTS } from "./KitchenInterestSelect";
 export { LeadFields } from "./KitchenLeadFields";
@@ -42,6 +45,7 @@ export function KitchenWorkspace(props: WorkspaceProps) { return <KitchenFloor><
 
 function Workspace({ stage = "lead", page: requestedPage }: WorkspaceProps) {
   const router = useRouter();
+  const { isPhone, isTablet } = useBp();
   const params = useLocalSearchParams<Record<string, string | string[]>>();
   const { staff } = useAuth();
   const visitIntake = stage === "visit";
@@ -74,10 +78,11 @@ function Workspace({ stage = "lead", page: requestedPage }: WorkspaceProps) {
   useEffect(() => { setSearch(values.search); }, [values.search]);
   useEffect(() => { if (search === values.search) return; const timer = setTimeout(() => router.setParams({ search, page: "1" }), 250); return () => clearTimeout(timer); }, [search, values.search, router]);
   useEffect(() => {
+    if (!(createOpen && createAccess) && !(settingsOpen && owner)) return;
     const controller = new AbortController();
     kitchenProjectsApi.configuration(controller.signal).then(value => { if (!controller.signal.aborted) { setPolicy(value); setPolicyError(null); } }).catch(error => { if (!controller.signal.aborted) setPolicyError(errorText(error)); });
     return () => controller.abort();
-  }, [retry]);
+  }, [createOpen, createAccess, settingsOpen, owner, retry]);
   useEffect(() => {
     if (!settingsOpen || !owner) return;
     const controller = new AbortController();
@@ -95,12 +100,12 @@ function Workspace({ stage = "lead", page: requestedPage }: WorkspaceProps) {
   const closeSettings = () => { setSettingsOpen(false); router.setParams({ settings: "" }); };
   return <KitchenPageFrame title={page === "lost" ? "Lost Customers" : page === "projects" ? "Customer projects" : STAGE_LABELS[stage]} subtitle={page === "lost" ? "Customers marked lost across Kitchen stages." : page === "projects" ? "View customer projects across all eight stages." : stageDescriptions[stage]} overline={page === "lost" || page === "projects" ? "Kitchen · All stages" : `Kitchen · Stage ${KITCHEN_VISIBLE_STAGES.indexOf(kitchenDisplayStage(stage)) + 1} of 8`}
     right={<View style={{ flexDirection: "row", flexWrap: "wrap", minWidth: 0, maxWidth: "100%", flexShrink: 1, gap: spacing.sm }}>{owner ? <Button label="Department settings" icon="settings" variant="ghost" onPress={() => setSettingsOpen(true)} testID="kitchen-settings-open" /> : null}{canCreate ? <Button label={`Add ${intakeStage}`} icon="plus" onPress={() => setCreateOpen(true)} testID={visitIntake ? "kitchen-create-visit" : "kitchen-create"} /> : null}</View>}>
-    <View style={{ width: "100%", minWidth: 0, gap: 28 }}>
+    <View style={{ width: "100%", minWidth: 0, gap: isPhone ? 10 : isTablet ? 16 : 28 }}>
       <NavigationLink href={"/kitchen" as any} testID="kitchen-dashboard-link" style={{ minHeight: 44, justifyContent: "center" }}><Text style={[type.bodyStrong, { color: colors.brand }]}>← Kitchen dashboard</Text></NavigationLink>
       {intakeNotice ? <Alert tone="info" title={visitIntake ? "Visit saved" : "Lead saved"} description={intakeNotice} /> : null}
       <ProjectList key={path} page={reviewPending ? "review" : page} stage={stage} values={values} setValues={setValues} returnTo={returnTo} search={search} setSearch={setSearch} retry={retry} onRetry={() => setRetry(value => value + 1)} canExport={canExport} />
     </View>
-    {page === "stage" && (stage === "lead" || visitIntake) ? <Sheet scroll visible={createOpen} onClose={() => requestCreateClose.current ? requestCreateClose.current() : closeCreate()} title={`Add ${intakeStage}`} testID={visitIntake ? "kitchen-create-visit-sheet" : "kitchen-create-sheet"}>
+    {page === "stage" && (stage === "lead" || visitIntake) ? <Sheet scroll visible={createOpen} width={isTablet ? 640 : undefined} onClose={() => requestCreateClose.current ? requestCreateClose.current() : closeCreate()} title={`Add ${intakeStage}`} testID={visitIntake ? "kitchen-create-visit-sheet" : "kitchen-create-sheet"}>
       {!createAccess ? <ErrorState title={`${STAGE_LABELS[intakeStage]} creation access required`} /> : policyError ? <ErrorState title="Kitchen setup unavailable" subtitle={policyError} onRetry={() => setRetry(value => value + 1)} /> : !policy ? <LoadingState label="Checking Kitchen setup…" /> : createOpen ? <CreateProjectForm key={`${staff?.id || "signed-out"}:${intakeStage}`} stage={intakeStage} onRegisterClose={handler => { requestCreateClose.current = handler; }} onClose={() => closeCreate()} onCreated={project => {
         if (project.access_handoff || visitIntake) {
           setIntakeNotice(project.access_handoff
@@ -131,6 +136,9 @@ function ProjectList({ page, stage, values, setValues, returnTo, search, setSear
   onRetry: () => void;
   canExport: boolean;
 }) {
+  const { isPhone, isTablet } = useBp();
+  const revision = useKitchenCRMRevision();
+  const [previewProjectId, setPreviewProjectId] = useState<string | null>(null);
   const [lostProject, setLostProject] = useState<KitchenCRMProjectRow | null>(null);
   const [restoreProject, setRestoreProject] = useState<KitchenCRMProjectRow | null>(null);
   const [lostReason, setLostReason] = useState("");
@@ -177,13 +185,15 @@ function ProjectList({ page, stage, values, setValues, returnTo, search, setSear
     return () => controller.abort();
     // A confirmed mutation refreshes the existing query without changing its filters.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [queryKey, retry, setValues]));
+  }, [queryKey, retry, revision, setValues]));
   const result = snapshot?.key === queryKey ? snapshot.data : null;
   const rows = result ? Array.from(new Map(result.rows.map(project => [project.id, project])).values()) : [];
   const projectHref = (project: KitchenCRMProjectRow) => url(`/kitchen/${encodeURIComponent(project.id)}/stages/${kitchenDisplayStage(project.stage)}`, { details: "1", returnTo });
   const change = (patch: Partial<KitchenCRMTableValues>) => setValues({ ...patch, page: "1" });
   const reset = () => { setSearch(""); setValues(defaultCRMTableValues); };
 
+  const compact = isPhone || isTablet || contentWidth < 740;
+  const wideCards = isTablet && contentWidth >= 600;
   return <View onLayout={event => setContentWidth(event.nativeEvent.layout.width)} style={{ gap: 12, minWidth: 0 }}>
     {page === "review" ? <Text style={type.bodyMuted}>Confirm a distinct project or mark a duplicate lead Lost. The original record and customer stay intact.</Text> : null}
     {query.stages_to_confirm ? <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: spacing.sm }}><Text style={type.bodyStrong}>Stages to confirm</Text><Button label="Clear stage confirmation filter" variant="ghost" size="sm" onPress={() => change({ stages_to_confirm: "" })} /></View> : null}
@@ -196,18 +206,17 @@ function ProjectList({ page, stage, values, setValues, returnTo, search, setSear
       }} testID="kitchen-completed-export" /> : null}
     </View> : null}
     {exportError ? <Alert tone="error" title="Export unavailable" description={`${exportError} Try Export again.`} /> : null}
-    <KitchenCRMTableFilters values={values} search={search} onSearch={setSearch} onChange={change} result={snapshot?.data || null} dateLabel={snapshot?.data.date_label || "Date / Date Range"} onReset={reset} />
+    <KitchenCRMTableFilters values={values} search={search} onSearch={setSearch} onChange={change} result={snapshot?.data || null} dateLabel={snapshot?.data.date_label || "Date / Date Range"} onReset={reset} compact={isPhone} />
     {page === "projects" ? <NavigationTabs value={activeFollowup} onChange={followup => change({ followup })} accessibilityLabel="Follow-up status" testID="kitchen-project-followups" options={kitchenFollowupTabs.map(tab => ({ ...tab, count: snapshot?.data.followup_counts?.[tab.value] }))} /> : null}
     {failure ? <ErrorState title="Projects unavailable" subtitle={failure} onRetry={onRetry} /> : null}
     {loading && !result ? <LoadingState label="Loading Kitchen projects…" /> : null}
     {result ? <>
-      {rows.length ? <KitchenCRMTable rows={rows} compact={contentWidth < 740} getHref={projectHref} onRestore={setRestoreProject}
+      {rows.length ? <KitchenCRMTable rows={rows} compact={compact} wideCards={wideCards} getHref={projectHref} onRestore={setRestoreProject} onPreview={project => setPreviewProjectId(project.id)}
         markLostAllowed={page === "stage" && (stage === "visit" || stage === "quotation")}
         onMarkLost={project => { lostSubmission.clearFeedback(); setLostReason(""); setLostProject(project); }}
         onInterest={project => {
           setSnapshot(previous => previous && { ...previous, data: { ...previous.data, rows: previous.data.rows.map(row =>
             row.id === project.id && row.version <= project.version ? { ...row, version: project.version, interest_status: project.interest_status } : row) } });
-          onRetry();
         }} /> : <EmptyState title={page === "review" ? "No duplicate reviews waiting" : "No matching projects"} subtitle="Adjust the filters or check another Kitchen stage." />}
       <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", justifyContent: "space-between", gap: spacing.sm }}>
         <Text accessibilityLiveRegion="polite" style={type.caption}>Showing {rows.length ? (result.page - 1) * result.limit + 1 : 0}–{rows.length ? (result.page - 1) * result.limit + rows.length : 0} of {result.total} projects</Text>
@@ -217,6 +226,7 @@ function ProjectList({ page, stage, values, setValues, returnTo, search, setSear
         </View> : null}
       </View>
     </> : null}
+    <KitchenCRMProjectDrawer projectId={previewProjectId} returnTo={returnTo} onClose={() => setPreviewProjectId(null)} />
     <Sheet scroll visible={Boolean(lostProject)} onClose={() => { if (!lostSubmission.busy) setLostProject(null); }} title="Mark customer as lost" testID="kitchen-list-lost-sheet">
       <View style={{ gap: spacing.md }}>
         <Text style={type.body}>{lostProject?.customer.name}</Text>
@@ -239,6 +249,7 @@ const newVisit = (): KitchenVisit => ({ status: "Visited", visit_date: kitchenTo
 function CreateProjectForm({ stage, onClose, onRegisterClose, onCreated }: { stage: KitchenIntakeStage; onClose: () => void; onRegisterClose: (handler: () => void) => void; onCreated: (project: KitchenProject) => void }) {
   const { staff } = useAuth();
   const visitIntake = stage === "visit";
+  const { isPhone, isTablet } = useBp();
   const canCreateReferrer = useActionAccess("kitchen_lead", "create");
   const restrictedVisit = visitIntake && staff?.role !== "owner" && hasGrantAccess(staff?.access_grants, KITCHEN_FLOOR_ID, "kitchen_restricted");
   const [initialVisit] = useState(newVisit);
@@ -334,11 +345,20 @@ function CreateProjectForm({ stage, onClose, onRegisterClose, onCreated }: { sta
     else if (name.trim() && phone.trim() && address.trim()) setIdentitySearch(true);
   };
   return <View testID="kitchen-create-page" style={{ width: "100%", maxWidth: 760 }}>
-    <View style={{ gap: 24 }}>
+    <View style={{ gap: isPhone ? 14 : isTablet ? 16 : 24 }}>
       {visitIntake ? null : <Text style={type.bodyMuted}>Enter the customer once. Their details follow this project through all eight stages.</Text>}
       {!submission.ready ? <View style={{ gap: spacing.sm }}>{submission.error ? <Button label={`Retry ${stage} recovery`} variant="secondary" onPress={submission.retryRecovery} testID="kitchen-create-recovery-retry" /> : <LoadingState label={`Checking previous ${stage} submission…`} />}</View> : null}
       {!visitIntake ? <View style={{ flexDirection: "row", flexWrap: "wrap", gap: spacing.sm }}><KitchenOption label="New customer" active={!existingMode} disabled={locked} onPress={() => { if (existingMode) { setExistingMode(false); setCustomer(null); setCustomerAddress(""); } }} testID="kitchen-new-customer" /><KitchenOption label="Existing customer" active={existingMode} disabled={locked} onPress={() => { if (!existingMode) { setExistingMode(true); setCustomerAddress(""); } }} testID="kitchen-existing-customer" /></View> : null}
-      {!existingMode ? <><TextField label="Customer name (required)" value={customerName} onChangeText={setCustomerName} editable={!locked} testID="kitchen-customer-name" /><TextField label="Phone number (required)" value={customerPhone} onChangeText={setCustomerPhone} keyboardType="phone-pad" editable={!locked} testID="kitchen-customer-phone" /><TextField label="Address (required)" value={customerAddress} onChangeText={setCustomerAddress} editable={!locked} multiline testID="kitchen-customer-address" />{visitIntake ? <TextField label="City" value={city} onChangeText={setCity} editable={!locked} testID="kitchen-customer-city" /> : null}</> : null}
+      {!existingMode ? <>
+        <KitchenFieldRow stack={!isTablet} gap={isPhone ? 14 : isTablet ? 16 : 24}>
+          <TextField containerStyle={isTablet ? { flex: 1 } : undefined} label="Customer name (required)" value={customerName} onChangeText={setCustomerName} editable={!locked} testID="kitchen-customer-name" />
+          <TextField containerStyle={isTablet ? { flex: 1 } : undefined} label="Phone number (required)" value={customerPhone} onChangeText={setCustomerPhone} keyboardType="phone-pad" editable={!locked} testID="kitchen-customer-phone" />
+        </KitchenFieldRow>
+        <KitchenFieldRow stack={!isTablet || !visitIntake} gap={isPhone ? 14 : isTablet ? 16 : 24}>
+          <TextField containerStyle={isTablet && visitIntake ? { flex: 1 } : undefined} label="Address (required)" value={customerAddress} onChangeText={setCustomerAddress} editable={!locked} multiline testID="kitchen-customer-address" />
+          {visitIntake ? <TextField containerStyle={isTablet ? { flex: 1 } : undefined} label="City" value={city} onChangeText={setCity} editable={!locked} testID="kitchen-customer-city" /> : null}
+        </KitchenFieldRow>
+      </> : null}
       {existingMode ? customer ? <KitchenPanel title={customer.name}><Text style={type.body}>{formatPhone(customer.phone) || "No phone recorded"}</Text>{customer.address?.trim() ? <Text style={type.body}>Address: {customer.address}</Text> : <TextField label="Address (required)" value={customerAddress} onChangeText={setCustomerAddress} editable={!locked} multiline helper="Saved to this customer's missing address when the lead is created." testID="kitchen-existing-customer-address" />}{customer.referrer_id ? <Text style={type.body}>Architect / Interior: {referrerLabel(customer)}</Text> : null}<Button label="Choose another customer" variant="secondary" disabled={locked} onPress={() => { setCustomer(null); setCustomerAddress(""); }} /></KitchenPanel> : <>
         <SearchField placeholder="Search customer name or phone" accessibilityLabel="Choose customer" value={query} onChangeText={value => { setQuery(value); setCustomerPage(1); }} testID="kitchen-customer" />
         {loading ? <LoadingState label="Loading customers…" /> : customerError ? <ErrorState title="Customer directory unavailable" subtitle={customerError} onRetry={() => setRetry(value => value + 1)} /> : !customers?.rows.length ? <Text style={type.bodyMuted}>No customers match. Choose New customer to record this enquiry here.</Text> : <>
@@ -361,9 +381,11 @@ function CreateProjectForm({ stage, onClose, onRegisterClose, onCreated }: { sta
       </> : null}
       <ErrorNotice error={submission.error} />
       {submission.uncertain ? <Alert tone="info" title={`Confirm the previous ${stage}`} description="Retry checks the original submission. Your entries are kept until its outcome is confirmed." /> : null}
+      <View style={{ flexDirection: isPhone || isTablet ? "row" : "column", flexWrap: "wrap", gap: isPhone || isTablet ? spacing.sm : 24 }}>
       <Button label={submission.confirmed ? `Open saved ${stage}` : submission.uncertain ? `Retry previous ${stage}` : visitIntake ? "Save visit" : "Create lead"} onPress={save} loading={submission.busy} disabled={!name.trim() || !phone.trim() || !address.trim() || (existingMode && !customer) || (visitIntake && !visit.visit_date) || !submission.ready || submission.busy} testID="kitchen-create-submit" />
-      </>
       <Button label="Cancel" variant="secondary" disabled={locked} onPress={close} />
+      </View>
+      </>
       {identitySearch ? <CustomerIdentityChoice name={name.trim()} phone={phone.trim()} autoContinueIfNoMatches
         onClose={() => setIdentitySearch(false)} onSeparate={hasMatches => submit(undefined, visitIntake && hasMatches)}
         onSelect={match => submit({ id: match.id, floor: match.floor_id })} /> : null}

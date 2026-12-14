@@ -5,6 +5,7 @@ import { Pressable, View } from "react-native";
 import Feather from "@expo/vector-icons/Feather";
 import { Text } from "@/src/components/AppText";
 import { ErrorState, LoadingState } from "@/src/components/ds";
+import { useBp } from "@/src/design/responsive";
 import { NavigationLink } from "@/src/design/NavigationLink";
 import { useActionAccess, useModuleAccess } from "@/src/hooks/use-permissions";
 import { kitchenCRMOverviewApi, useKitchenCRMRevision, type KitchenCRMOverview, type KitchenInterestCounts } from "@/src/api/kitchenCRMOverview";
@@ -34,6 +35,7 @@ export function KitchenDashboard() {
 
 function DashboardContent() {
   const router = useRouter();
+  const { isPhone, isTablet } = useBp();
   const focused = useIsFocused();
   const canAccess = useModuleAccess();
   const canCreateLead = useActionAccess("kitchen_lead", "create");
@@ -51,7 +53,10 @@ function DashboardContent() {
   const leadAccess = canAccess("kitchen-lead") && (overview?.allowed_stages?.includes("lead") ?? true);
   const visitAccess = canAccess("kitchen-visit") && (overview?.allowed_stages?.includes("visit") ?? true);
   const wide = width >= 840;
-  const kpiWidth = width ? (width - (wide ? 36 : 12)) / (wide ? 4 : 2) : "48%";
+  const compact = isPhone || isTablet;
+  const kpiColumns = wide || isTablet && width >= 690 ? 4 : 2;
+  const kpiGap = compact ? 8 : 12;
+  const kpiWidth = width ? (width - kpiGap * (kpiColumns - 1)) / kpiColumns : "48%";
 
   useEffect(() => {
     if (!focused) return;
@@ -77,33 +82,35 @@ function DashboardContent() {
     .sort((first, second) => (second.at || "").localeCompare(first.at || ""))
     .filter((entry, index, entries) => entries.findIndex(item => item.id === entry.id) === index)
     .slice(0, 5);
-  return <KitchenPage title="Kitchen overview" overline="KITCHEN WORKSPACE" subtitle="Every enquiry, every visit, every next step."
+  const importSummary = overview ? <View style={{ ...card, backgroundColor: "#EFF8F2", borderColor: "#CFE5D8", paddingHorizontal: 14, paddingVertical: 10, flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: 10 }} testID="kitchen-import-summary">
+    <Feather name="check-circle" color="#166534" size={18} accessible={false} />
+    <Text style={[type.bodySm, { flex: 1, color: "#14532D", minWidth: 150 }]}>
+      {overview.import_summary ? `${overview.import_summary.customers} customer records · ${overview.import_summary.interiors} architect / interior contacts · ${overview.import_summary.combined} repeat rows combined`
+        : "No Kitchen spreadsheet import history is available."}
+    </Text>
+    {overview.stages_to_confirm != null ? <LinkLabel href="/kitchen/projects?stages_to_confirm=1" label={`${overview.stages_to_confirm} stages to confirm`} /> : null}
+  </View> : null;
+  return <KitchenPage title="Kitchen overview" overline="KITCHEN WORKSPACE" subtitle={isPhone ? undefined : "Every enquiry, every visit, every next step."}
     customerSearch={false} contentStyle={{ gap: 16 }}
     right={<>
+      {isPhone ? <KitchenCustomerSearch compact onProject={project => setProjectId(project.id)} /> : null}
       {leadAccess && canCreateLead ? <Button label="Add lead" variant="outline" icon="plus" testID="kitchen-overview-add-lead" onPress={() => router.push("/kitchen/stages/lead?create=1" as any)} /> : null}
       {visitAccess && canCreateVisit ? <Button label="Add visit" icon="plus" testID="kitchen-overview-add-visit" onPress={() => router.push("/kitchen/stages/visit?create=1" as any)} /> : null}
     </>}>
-    <View testID="kitchen-dashboard" onLayout={event => setWidth(Math.round(event.nativeEvent.layout.width))} style={{ minWidth: 0, gap: 14 }}>
+    <View testID="kitchen-dashboard" onLayout={event => setWidth(Math.floor(event.nativeEvent.layout.width))} style={{ minWidth: 0, gap: compact ? 10 : 14 }}>
       {!overview && !overviewError ? <LoadingState label="Loading Kitchen overview…" /> : null}
       {overviewError ? <ErrorState title="Kitchen overview unavailable" subtitle={overviewError} onRetry={refresh} /> : null}
       {reminderError ? <ErrorState title="Follow-up totals unavailable" subtitle={reminderError} onRetry={refresh} /> : null}
-      {overview ? <View style={{ ...card, backgroundColor: "#EFF8F2", borderColor: "#CFE5D8", paddingHorizontal: 14, paddingVertical: 10, flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: 10 }} testID="kitchen-import-summary">
-        <Feather name="check-circle" color="#166534" size={18} accessible={false} />
-        <Text style={[type.bodySm, { flex: 1, color: "#14532D", minWidth: 150 }]}>
-          {overview.import_summary ? `${overview.import_summary.customers} customer records · ${overview.import_summary.interiors} architect / interior contacts · ${overview.import_summary.combined} repeat rows combined`
-            : "No Kitchen spreadsheet import history is available."}
-        </Text>
-        {overview.stages_to_confirm != null ? <LinkLabel href="/kitchen/projects?stages_to_confirm=1" label={`${overview.stages_to_confirm} stages to confirm`} /> : null}
-      </View> : null}
-      <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 12 }}>
-        {leadAccess ? <Kpi width={kpiWidth} title="Open leads" detail="Before a showroom visit" count={overviewError ? undefined : total(overview?.pipelines.lead)} icon="user-plus" ink="#1E40AF" tint="#DBEAFE" href="/kitchen/stages/lead" /> : null}
-        {visitAccess ? <Kpi width={kpiWidth} title="Showroom visits" detail="Clients in the Visit stage" count={overviewError ? undefined : total(overview?.pipelines.visit)} icon="map-pin" ink="#166534" tint="#DCFCE7" href="/kitchen/stages/visit" /> : null}
-        <Kpi width={kpiWidth} title="Due today" detail="Conversations to move forward" count={reminderError ? undefined : summary?.counts.today} icon="calendar" ink="#92400E" tint="#FEF3C7" href="/kitchen/follow-ups?tab=today" />
-        <Kpi width={kpiWidth} title="Overdue" detail="Next steps that need attention" count={reminderError ? undefined : summary?.counts.overdue} icon="alert-circle" ink="#991B1B" tint="#FEE2E2" href="/kitchen/follow-ups?tab=overdue" />
+      {!compact ? importSummary : null}
+      <View style={{ flexDirection: "row", flexWrap: "wrap", gap: kpiGap }}>
+        {leadAccess ? <Kpi compact={compact} width={kpiWidth} title="Open leads" detail="Before a showroom visit" count={overviewError ? undefined : total(overview?.pipelines.lead)} icon="user-plus" ink="#1E40AF" tint="#DBEAFE" href="/kitchen/stages/lead" /> : null}
+        {visitAccess ? <Kpi compact={compact} width={kpiWidth} title="Showroom visits" detail="Clients in the Visit stage" count={overviewError ? undefined : total(overview?.pipelines.visit)} icon="map-pin" ink="#166534" tint="#DCFCE7" href="/kitchen/stages/visit" /> : null}
+        <Kpi compact={compact} width={kpiWidth} title="Due today" detail="Conversations to move forward" count={reminderError ? undefined : summary?.counts.today} icon="calendar" ink="#92400E" tint="#FEF3C7" href="/kitchen/follow-ups?tab=today" />
+        <Kpi compact={compact} width={kpiWidth} title="Overdue" detail="Next steps that need attention" count={reminderError ? undefined : summary?.counts.overdue} icon="alert-circle" ink="#991B1B" tint="#FEE2E2" href="/kitchen/follow-ups?tab=overdue" />
       </View>
       {overview && !overviewError ? <View style={{ flexDirection: width >= 680 ? "row" : "column", gap: 12 }}>
-        {leadAccess ? <Pipeline stage="lead" values={overview.pipelines.lead} /> : null}
-        {visitAccess ? <Pipeline stage="visit" values={overview.pipelines.visit} /> : null}
+        {leadAccess ? <Pipeline compact={compact} stage="lead" values={overview.pipelines.lead} /> : null}
+        {visitAccess ? <Pipeline compact={compact} stage="visit" values={overview.pipelines.visit} /> : null}
       </View> : null}
       <View style={{ flexDirection: wide ? "row" : "column", gap: 12 }}>
         <View style={{ ...card, flex: 1.8, paddingHorizontal: 14, paddingVertical: 8, gap: 2 }} testID="kitchen-crm-needs-attention">
@@ -122,10 +129,11 @@ function DashboardContent() {
         </View>
       </View>
       <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 12, alignItems: "center" }}>
-        <KitchenCustomerSearch onProject={project => setProjectId(project.id)} />
+        {!isPhone ? <KitchenCustomerSearch onProject={project => setProjectId(project.id)} /> : null}
         <LinkLabel href="/kitchen/projects" label="View all customer projects" />
         <NavigationLink href="/kitchen/lost" testID="kitchen-dashboard-lost" style={{ minHeight: 44, justifyContent: "center" }}><Text style={[type.captionStrong, { color: colors.brand }]}>Lost Customers</Text></NavigationLink>
       </View>
+      {compact ? importSummary : null}
     </View>
     <KitchenCRMProjectDrawer projectId={projectId} onClose={() => setProjectId(null)} />
   </KitchenPage>;
@@ -137,31 +145,31 @@ function Badge({ icon, tint, ink }: { icon: Icon; tint: string; ink: string }) {
   </View>;
 }
 
-function Kpi({ width, href, title, count, detail, icon, tint, ink }: {
-  width: number | "48%"; href: string; title: string; detail: string; count?: number; icon: Icon; tint: string; ink: string;
+function Kpi({ compact, width, href, title, count, detail, icon, tint, ink }: {
+  compact: boolean; width: number | "48%"; href: string; title: string; detail: string; count?: number; icon: Icon; tint: string; ink: string;
 }) {
   return <NavigationLink href={href as any} accessibilityLabel={`${title}, ${count ?? "count unavailable"}. ${detail}`}
     testID={`kitchen-kpi-${title.toLowerCase().replaceAll(" ", "-")}`}
-    style={({ hovered, pressed }) => ({ ...card, width, padding: 13, minHeight: 118, borderColor: hovered || pressed ? colors.brand : colors.border, gap: 5 })}>
+    style={({ hovered, pressed }) => ({ ...card, width, padding: compact ? 9 : 13, minHeight: compact ? 72 : 118, borderColor: hovered || pressed ? colors.brand : colors.border, gap: 5 })}>
     <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", justifyContent: "space-between", gap: 5 }}>
-      <Text style={[type.captionStrong, { flexShrink: 1 }]}>{title}</Text><Badge icon={icon} tint={tint} ink={ink} />
+      <Text style={[type.captionStrong, { flexShrink: 1 }]}>{title}</Text>{!compact ? <Badge icon={icon} tint={tint} ink={ink} /> : <Feather name="arrow-right" size={15} color={colors.onSurfaceMuted} accessible={false} />}
     </View>
-    <Text style={[type.titleLg, { fontVariant: ["tabular-nums"] }]}>{count ?? "—"}</Text>
-    <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 6 }}>
+    <Text style={[compact ? type.titleMd : type.titleLg, { fontVariant: ["tabular-nums"] }]}>{count ?? "—"}</Text>
+    {compact ? null : <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 6 }}>
       <Text style={[type.caption, { flex: 1 }]}>{detail}</Text><Feather name="arrow-right" size={15} color={colors.onSurfaceMuted} accessible={false} />
-    </View>
+    </View>}
   </NavigationLink>;
 }
 
-function Pipeline({ stage, values }: { stage: "lead" | "visit"; values?: KitchenInterestCounts }) {
+function Pipeline({ compact, stage, values }: { compact: boolean; stage: "lead" | "visit"; values?: KitchenInterestCounts }) {
   const isLead = stage === "lead";
   const count = total(values);
   const categories = interest.filter(key => key !== "Unrated" || Boolean(values?.Unrated));
-  return <View style={{ ...card, flex: 1, padding: 14, gap: 12 }} testID={`kitchen-crm-pipeline-${stage}`}>
+  return <View style={{ ...card, flex: 1, padding: compact ? 10 : 14, gap: compact ? 8 : 12 }} testID={`kitchen-crm-pipeline-${stage}`}>
     <View style={{ flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: 9 }}>
-      <Badge icon={isLead ? "user-plus" : "map-pin"} tint={isLead ? "#DBEAFE" : "#DCFCE7"} ink={isLead ? "#1E40AF" : "#166534"} />
+      {compact ? null : <Badge icon={isLead ? "user-plus" : "map-pin"} tint={isLead ? "#DBEAFE" : "#DCFCE7"} ink={isLead ? "#1E40AF" : "#166534"} />}
       <View style={{ flex: 1, minWidth: 100 }}>
-        <Text style={type.overline}>{isLead ? "BEFORE THE SHOWROOM" : "AFTER THE CONVERSATION"}</Text>
+        {compact ? null : <Text style={type.overline}>{isLead ? "BEFORE THE SHOWROOM" : "AFTER THE CONVERSATION"}</Text>}
         <Text accessibilityRole="header" aria-level={2} style={titleStyle}>{isLead ? "Leads" : "Showroom visits"}</Text>
       </View>
       <Text style={type.caption}><Text style={type.titleSm}>{count ?? "—"}</Text> projects</Text>
@@ -176,7 +184,7 @@ function Pipeline({ stage, values }: { stage: "lead" | "visit"; values?: Kitchen
       </View>)}
     </View>
     <View style={{ borderTopWidth: 1, borderColor: colors.divider, flexDirection: "row", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 4 }}>
-      <Text style={[type.caption, { flexShrink: 1 }]}>{isLead ? "Enquiries awaiting the next conversation." : "Projects in the showroom Visit stage."}</Text>
+      {compact ? null : <Text style={[type.caption, { flexShrink: 1 }]}>{isLead ? "Enquiries awaiting the next conversation." : "Projects in the showroom Visit stage."}</Text>}
       <LinkLabel href={`/kitchen/stages/${stage}`} label={isLead ? "View leads" : "View visits"} />
     </View>
   </View>;
