@@ -81,6 +81,8 @@ def test_kitchen_reset_preview_permissions_backup_replay_and_cross_floor_isolati
             await db.customers.insert_many([
                 {"id": "shared", "name": "Shared Customer", "floor_id": floor, "portal_enabled": True},
                 {"id": "tiles", "name": "Shared Customer", "floor_id": other, "imported_from_customer_id": "shared"},
+                {"id": "old-archived", "name": "Archived Kitchen Customer", "floor_id": floor, "is_deleted": True},
+                {"id": "old-deleted", "name": "Deleted Kitchen Customer", "floor_id": floor, "deleted_at": "2026-01-01"},
             ])
             await db.kitchen_projects.insert_many([{"id": stage, "stage": stage, "customer_id": "shared",
                 "floor_id": floor, "version": 7, **({"orders": [{"advance": {"amount": 10},
@@ -160,7 +162,8 @@ def test_kitchen_reset_preview_permissions_backup_replay_and_cross_floor_isolati
             assert archived["version"] == 8 and archived["orders"][0]["advance"]["amount"] == 10
             assert archived["attachments"][0]["storage_key"] == "shared/file.pdf"
             assert await db.kitchen_projects.count_documents({"deleted_at": {"$exists": True}}) == 9
-            assert await db.customers.count_documents({"floor_id": floor, **VISIBLE_CUSTOMER}) == 0
+            assert (await KitchenProjectService(db).customers(actor))["total"] == 0
+            assert await db.customers.count_documents({"id": {"$in": ["old-archived", "old-deleted"]}, **VISIBLE_CUSTOMER}) == 2
             assert (await db.customers.find_one({"id": "shared"}))["portal_enabled"]
             assert (await db.customers.find_one({"id": "tiles"}))["imported_from_customer_id"] == "shared"
             assert await db.followups.count_documents({"floor_id": floor}) == 0
