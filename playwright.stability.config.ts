@@ -1,6 +1,7 @@
 import { defineConfig, devices } from '@playwright/test';
 const shard = process.env.PERFORMANCE_STABILITY_SHARD;
 const baseURL = `http://127.0.0.1:${process.env.FORGE_STABILITY_PORT || '8099'}`;
+const phoneOnlyWorkspaceTest = /critical mobile controls collapse together and preserve page state/;
 
 // The push gate covers every discovered page, populated-data crash regressions,
 // update recovery and session navigation on real browser engines.
@@ -28,7 +29,9 @@ export default defineConfig({
   projects: [
     { name: 'android-chrome', use: { ...devices['Pixel 7'], browserName: 'chromium' } },
     { name: 'iphone-safari', use: { ...devices['iPhone 13'], browserName: 'webkit' } },
-    { name: 'ipad-safari', use: { ...devices['iPad Pro 11'], browserName: 'webkit' } },
-    { name: 'desktop-chrome', use: { ...devices['Desktop Chrome'], viewport: { width: 1440, height: 900 } } },
+    // This scenario is intentionally phone-only. Exclude it during collection
+    // on wider profiles so the zero-skip stability gate only sees applicable cases.
+    { name: 'ipad-safari', grepInvert: phoneOnlyWorkspaceTest, use: { ...devices['iPad Pro 11'], browserName: 'webkit' } },
+    { name: 'desktop-chrome', grepInvert: phoneOnlyWorkspaceTest, use: { ...devices['Desktop Chrome'], viewport: { width: 1440, height: 900 } } },
   ],
 });
