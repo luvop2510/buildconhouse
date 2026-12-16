@@ -9,9 +9,10 @@
 import type { Line, Product, ProductVariant } from "./types";
 
 export function productImageList(
-  p: Pick<Product, "images" | "hero_image_url" | "gallery" | "family_key"> | null | undefined,
+  p: Pick<Product, "images" | "hero_image_url" | "gallery" | "family_key" | "product_image_urls"> | null | undefined,
 ): string[] {
   if (!p) return [];
+  if (Array.isArray(p.product_image_urls)) return p.product_image_urls;
   type Candidate = {
     url: string;
     quality: number;
@@ -59,7 +60,7 @@ export function productImageList(
 }
 
 export function quotationProductImages(
-  product: Pick<Product, "id" | "sku" | "images" | "hero_image_url" | "gallery" | "family_key">,
+  product: Pick<Product, "id" | "sku" | "images" | "hero_image_url" | "gallery" | "family_key" | "product_image_urls">,
   variant?: Pick<ProductVariant, "id" | "sku" | "image" | "image_candidates"> | null,
 ): string[] {
   const variantPhotos = variant?.image ? [variant.image, ...(variant.image_candidates ?? [])] : [];
@@ -83,10 +84,13 @@ export function quotationLineImages(line: Pick<Line, "image" | "image_candidates
 // the displayed photo is a stand-in for a different finish, so the UI can say
 // so rather than silently implying it's the exact selected finish's own photo.
 export function resolveVariantImages(
-  product: Pick<Product, "id" | "images" | "hero_image_url" | "gallery" | "variants" | "sku">,
-  selectedVariant?: Pick<ProductVariant, "id" | "sku" | "image" | "image_candidates"> | null,
+  product: Pick<Product, "id" | "images" | "hero_image_url" | "gallery" | "variants" | "sku" | "product_image_urls" | "product_image_is_fallback">,
+  selectedVariant?: Pick<ProductVariant, "id" | "sku" | "image" | "image_candidates" | "product_image_is_fallback"> | null,
 ): { images: string[]; isFallback: boolean } {
   const ownImages = quotationProductImages(product, selectedVariant);
+  if (Array.isArray(product.product_image_urls)) {
+    return { images: ownImages, isFallback: Boolean(selectedVariant ? selectedVariant.product_image_is_fallback : product.product_image_is_fallback) };
+  }
   if (ownImages.length) return { images: ownImages, isFallback: false };
 
   // Only variants without an image use a representative photo. Keep this

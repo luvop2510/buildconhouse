@@ -451,8 +451,9 @@ async def _quotation_catalog_products(items: list[QuotationLineItem], user: User
         if floor_id:
             query["floor_id"] = floor_id
         products = await db.products.find(floor_query(user, query),
-            {"_id": 0, "id": 1, "category_id": 1, "floor_id": 1, "specs": 1, "price": 1, "mrp": 1,
-             "price_status": 1, "price_unknown": 1, "catalog_version": 1, "active": 1, "catalog_archived_variants.sku": 1}).to_list(len(batch))
+            {"_id": 0, "id": 1, "sku": 1, "category_id": 1, "floor_id": 1, "specs": 1, "price": 1, "mrp": 1,
+             "price_status": 1, "price_unknown": 1, "catalog_version": 1, "active": 1,
+             "variants.sku": 1, "catalog_archived_variants.sku": 1}).to_list(len(batch))
         products_by_id.update((product["id"], product) for product in products)
     return [products_by_id.get(item.product_id) for item in items]
 
@@ -503,6 +504,10 @@ def _require_new_tile_line(item: QuotationLineItem, product: dict) -> None:
         variant.get("sku") == item.sku for variant in product.get("catalog_archived_variants") or []
     ):
         raise HTTPException(409, f"{item.name} is discontinued. Choose an active tile.")
+    if product.get("sku") and item.sku != product["sku"] and not any(
+        variant.get("sku") == item.sku for variant in product.get("variants") or []
+    ):
+        raise HTTPException(422, "The selected tile and SKU do not match. Choose the tile again.")
     _require_verified_tile_price(item, product)
     _require_tile_box_coverage(item)
 
@@ -863,7 +868,7 @@ async def quotation_completion(quotation_id: str, user: UserPublic = Depends(get
 async def quotation_media(quotation_id: str, user: UserPublic = Depends(get_current_user)):
     doc = await get_floor_scoped_or_404(db.quotations, quotation_id, user, not_found="Quotation not found",
         projection={"_id": 0, "floor_id": 1, "deleted_at": 1, "updated_at": 1, "items.id": 1, "items.product_id": 1,
-                    "items.sku": 1, "items.image": 1})
+                    "items.sku": 1, "items.image": 1, "items.size": 1, "items.finish": 1})
     items = await _canonicalize_item_images(doc.get("items", []), floor_inherit(doc), include_candidates=True)
     return {"updated_at": doc.get("updated_at"), "items": [
         {"id": item["id"], "image": item.get("image"), "image_candidates": item.get("image_candidates", [])}
@@ -1183,10 +1188,11 @@ async def update_quotation(
             for key in ("catalog_price", "catalog_mrp", "catalog_version"):
                 setattr(it, key, snapshot.get(key))
         canonical_items = await _canonicalize_item_images(items_typed, floor_inherit(doc))
-        for item in canonical_items:
-            old = previous_by_id.get(item["id"])
-            if old and old.get("image") and (item.get("image") or is_ground_tiles_doc) and old.get("product_id") == item.get("product_id") and old.get("sku") == item.get("sku"):
-                item["image"] = old["image"]
+        if not is_ground_tiles_doc:
+            for item in canonical_items:
+                old = previous_by_id.get(item["id"])
+                if old and old.get("image") and item.get("image") and old.get("product_id") == item.get("product_id") and old.get("sku") == item.get("sku"):
+                    item["image"] = old["image"]
         update["items"] = canonical_items if is_ground_tiles_doc else [i.model_dump() for i in _normalize_tile_items(
             [QuotationLineItem(**item) for item in canonical_items], doc.get("doc_type", "standard")
         )]

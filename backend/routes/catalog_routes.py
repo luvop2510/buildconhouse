@@ -599,6 +599,11 @@ async def get_product(product_id: str, user: UserPublic = Depends(get_current_us
         if not source.get("is_custom") or catalog_entry_id:
             raise HTTPException(status_code=404, detail="Product not found")
         doc = Product(**source).model_dump()
+        if source["floor_id"] == "ground-floor":
+            snapshot = await catalog_service.snapshot_for_product_ids([product_id], ["ground-floor"], include_inactive=True)
+            return catalog_service.hydrate_product(source, snapshot)
+    if doc.get("floor_id") == "ground-floor":
+        return doc
     # Exact detail reads reflect a just-saved/replaced/deleted photo before
     # the background snapshot refresh completes. Catalog list reads retain
     # their bounded, batch-hydrated warm snapshot path.

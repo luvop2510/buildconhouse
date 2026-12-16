@@ -48,7 +48,7 @@ test('an already closed picker never starts history', async () => {
 const pickerSource = readFileSync(new URL('../src/components/tiles/TilesProductPicker.tsx', import.meta.url), 'utf8');
 const start = pickerSource.indexOf('  const pick = useCallback(');
 const end = pickerSource.indexOf('\n  const loadMore =', start);
-function picker({ history = new Promise(() => {}), sizeRead = history, acceptsProduct = true } = {}) {
+function picker({ history = new Promise(() => {}), sizeRead = history, detailRead, acceptsProduct = true } = {}) {
   const selection = { current: null }, mounted = { current: true }, queryContext = { current: { open: true, customerId: 'customer' } };
   const calls = [], reads = [], exports = {};
   vm.runInNewContext(ts.transpileModule(pickerSource.slice(start, end) + '\nexport { pick };', {
@@ -57,9 +57,14 @@ function picker({ history = new Promise(() => {}), sizeRead = history, acceptsPr
     exports, selection, mounted, queryContext, customerId: 'customer',
     setChoosing() {}, useCallback: callback => callback, AbortController,
     Haptics: { selectionAsync: async () => {} }, toast: { error: message => calls.push(['error', message]) },
+    isTileChemical: specs => specs?.product_type === 'tiles_chemicals',
     onPick: product => { calls.push(['pick', product.id]); return acceptsProduct; }, onClose: () => calls.push(['close']),
     tilePickerHistory: (read, signal) => tilePickerHistory(read, signal, 10),
-    api: { get: (url, options) => { reads.push({ url, options }); return url.includes('size-variants') ? sizeRead : history; } },
+    catalogProductDetailPath: (id, listingId) => `/products/${id}${listingId ? `?catalog_entry_id=${listingId}` : ''}`,
+    api: { get: (url, options) => {
+      reads.push({ url, options });
+      return url.includes('size-variants') ? sizeRead : url.startsWith('/products/') ? detailRead : history;
+    } },
   });
   return { ...exports, calls, reads, changeCustomer() { queryContext.current.customerId = 'other-customer'; }, close() { queryContext.current.open = false; selection.current?.abort(); selection.current = null; } };
 }
@@ -73,6 +78,12 @@ test('a product rejected by the builder leaves the picker open', async () => {
   const fixture = picker({ history: Promise.resolve(undefined), acceptsProduct: false });
   await fixture.pick({ id: 'held' });
   assert.deepEqual(fixture.calls, [['pick', 'held']]);
+});
+test('a finish shortcut adds the authoritative variant even when its card summary has a stale image', async () => {
+  const fixture = picker({ detailRead: Promise.resolve({ id: 'glossy', finish: 'Glossy', product_image_urls: ['glossy-swatch'] }) });
+  await fixture.pick({ id: 'nova' }, undefined, { id: 'glossy', listing_id: 'entry', image: 'old-room' });
+  assert.equal(fixture.reads[0].url, '/products/glossy?catalog_entry_id=entry');
+  assert.deepEqual(fixture.calls, [['pick', 'glossy'], ['close']]);
 });
 test('closing the picker cancels a held selection and never changes the document', async () => {
   const fixture = picker();

@@ -60,6 +60,7 @@ type Product = {
   image_quality?: string | null;
   compatible_ids?: string[];
   variants?: ProductVariant[];
+  family_variants?: ProductVariant[];
   must_buy_concealed?: boolean;
   concealed_sku?: string | null;
   concealed_skus?: string[];
@@ -69,6 +70,8 @@ type Product = {
     image?: string | null; qty?: number | null;
   } | null;
   hero_image_url?: string | null;
+  product_image_urls?: string[] | null;
+  product_image_is_fallback?: boolean;
   gallery?: { url: string; role?: string; source_type?: string; quality?: string; family_key?: string | null; width?: number | null; height?: number | null; is_primary?: boolean }[];
   specs?: Record<string, any>;
 };
@@ -342,11 +345,17 @@ function ProductDetailWorkspace({ floorId }: { floorId: string }) {
       ]);
       if (requestId !== loadRequestRef.current) return;
       const siblingIds = new Set([prod.id]);
-      const tileVariants = prod.floor_id === TILES_FLOOR_ID ? (prod.variants || []).flatMap(variant => variant.id && variant.id !== prod.id ? [{
-        ...prod, ...variant, id: variant.id, name: variant.name || prod.name, stock: variant.stock ?? 0,
-        listing_id: variant.listing_id, specs: variant.specs ?? {},
-        hero_image_url: variant.image ?? null, images: [variant.image, ...(variant.image_candidates || [])].filter((url): url is string => !!url), gallery: [],
-      }] : []) : [];
+      const tileVariants = prod.floor_id === TILES_FLOOR_ID ? (prod.family_variants ?? prod.variants ?? []).flatMap(variant => {
+        if (!variant.id || variant.id === prod.id) return [];
+        const images = [variant.image, ...(variant.image_candidates || [])].filter((url): url is string => !!url);
+        return [{
+          ...prod, ...variant, id: variant.id, name: variant.name || prod.name, stock: variant.stock ?? 0,
+          listing_id: variant.listing_id, specs: variant.specs ?? {},
+          hero_image_url: variant.image ?? null, images, gallery: [],
+          product_image_urls: Array.isArray(prod.product_image_urls) ? images : undefined,
+          product_image_is_fallback: variant.product_image_is_fallback,
+        }];
+      }) : [];
       const siblings = [...tileVariants, ...(siblingsResult.status === "fulfilled" ? siblingsResult.value.items : [])];
       setSiblings(siblings.filter((x) => {
         if (siblingIds.has(x.id)) return false;
@@ -400,7 +409,7 @@ function ProductDetailWorkspace({ floorId }: { floorId: string }) {
     router.replace(`/(admin)/catalog/${variant.id}${variant.listing_id ? `?catalogEntryId=${encodeURIComponent(variant.listing_id)}` : ""}` as any);
   };
 
-  const ownImageUrls = (item: Pick<Product, "gallery" | "hero_image_url" | "images">): string[] => {
+  const ownImageUrls = (item: Product): string[] => {
     return productImageList(item);
   };
 
@@ -414,6 +423,7 @@ function ProductDetailWorkspace({ floorId }: { floorId: string }) {
   const { urls: galleryUrls, isFallbackGallery } = useMemo(() => {
     if (!p) return { urls: [] as string[], isFallbackGallery: false };
     const own = ownImageUrls(p);
+    if (Array.isArray(p.product_image_urls)) return { urls: own, isFallbackGallery: !!p.product_image_is_fallback };
     if (own.length > 0) return { urls: own, isFallbackGallery: false };
     const familySiblings = siblings.filter((s) => s.family_key === p.family_key);
     for (const s of familySiblings) {
@@ -459,6 +469,7 @@ function ProductDetailWorkspace({ floorId }: { floorId: string }) {
   const canSaveConcealPart = !!concealSku.trim() && !concealLookupLoading && (
     !!selectedConcealCandidate || (isSavedConcealPart && !!p.concealed_part?.product_id)
   );
+  const tilePhotoCandidates = Array.isArray(p.product_image_urls) ? galleryUrls : undefined;
 
   const Gallery = (
     <View
@@ -471,7 +482,7 @@ function ProductDetailWorkspace({ floorId }: { floorId: string }) {
           <View style={{ aspectRatio: PRODUCT_IMAGE_ASPECT_RATIO, backgroundColor: colors.surfaceTertiary, borderRadius: radius.lg, overflow: "hidden", alignItems: "center", justifyContent: "center" }}>
             <View style={{ width: "80%", aspectRatio: PRODUCT_IMAGE_ASPECT_RATIO }}>
               <ProductImage
-                source={galleryUrls[imageIdx] ? [galleryUrls[imageIdx]] : []}
+                source={imageIdx === 0 && tilePhotoCandidates ? tilePhotoCandidates : galleryUrls[imageIdx]}
                 style={StyleSheet.absoluteFill as any}
                 contentFit="contain"
                 fallbackLabel={p.sku}
@@ -521,11 +532,11 @@ function ProductDetailWorkspace({ floorId }: { floorId: string }) {
                 const i = Math.round(e.nativeEvent.contentOffset.x / (w || 1));
                 setImageIdx(i);
               }}
-              renderItem={({ item }) => (
+              renderItem={({ item, index }) => (
                 <View style={{ width: galleryW, aspectRatio: PRODUCT_IMAGE_ASPECT_RATIO, alignItems: "center", justifyContent: "center", backgroundColor: colors.surfaceTertiary }}>
                   <View style={{ width: "80%", aspectRatio: PRODUCT_IMAGE_ASPECT_RATIO }}>
                     <ProductImage
-                      source={item ? [item] : []}
+                      source={index === 0 && tilePhotoCandidates ? tilePhotoCandidates : item}
                       style={StyleSheet.absoluteFill as any}
                       contentFit="contain"
                       fallbackLabel={p.sku}

@@ -134,9 +134,9 @@ def test_cold_document_media_uses_the_exact_product_batch_and_existing_legacy_an
     assert [row["image"] for row in rows] == [legacy_url, legacy_url, cover_url]
 
 
-def _png(size):
+def _png(size, colour="#89a7c4"):
     output = BytesIO()
-    Image.new("RGB", size, "#89a7c4").save(output, format="PNG")
+    Image.new("RGB", size, colour).save(output, format="PNG")
     return output.getvalue()
 
 
@@ -180,9 +180,17 @@ def test_downloaded_pdf_embeds_available_photos_when_the_catalogue_hero_fails(mo
     }
     data, _ = asyncio.run(quotation_routes._build_quotation_file(doc, {"name": "Test"}))
     reader = PdfReader(BytesIO(data))
-    assert "Image unavailable" not in " ".join(page.extract_text() or "" for page in reader.pages)
-    assert {(37, 23), (31, 19), (40, 25)} <= {file.image.size for page in reader.pages for file in page.images}
-    assert sorted(requests) == sorted((hero, alternate, snapshot_url))
+    text = " ".join(page.extract_text() or "" for page in reader.pages)
+    embedded_sizes = {file.image.size for page in reader.pages for file in page.images}
+    assert {(37, 23), (31, 19)} <= embedded_sizes
+    if tile:
+        assert "Image unavailable" in text
+        assert (40, 25) not in embedded_sizes
+        assert sorted(requests) == sorted((hero, alternate))
+    else:
+        assert "Image unavailable" not in text
+        assert (40, 25) in embedded_sizes
+        assert sorted(requests) == sorted((hero, alternate, snapshot_url))
     assert "image" not in items[0] and items[2]["image"] == snapshot_url
 
 
@@ -200,7 +208,7 @@ def test_pdf_reports_a_genuinely_missing_exact_sku(caplog, monkeypatch):
 def test_tiles_pdf_prints_saved_and_legacy_exact_finish_below_the_name(monkeypatch, doc_type):
     image = f"data:image/png;base64,{b64encode(_png((30, 20))).decode()}"
     tile = _product("ivory", "IVORY", floor_id="ground-floor", finish="Glossy", images=[image])
-    sibling = _product("wrong-sku", "DIFFERENT", floor_id="ground-floor", finish="Unrelated finish")
+    sibling = _product("wrong-sku", "DIFFERENT", floor_id="ground-floor", finish="Unrelated finish", active=False)
     foreign = _product("foreign", "FOREIGN", finish="Foreign finish")
     _, lookup = _set_catalogue(monkeypatch, [tile, sibling, foreign], [])
     monkeypatch.setattr(quotation_routes, "_pdf_branding", AsyncMock(return_value={}))
@@ -230,3 +238,95 @@ def test_tiles_pdf_prints_saved_and_legacy_exact_finish_below_the_name(monkeypat
     assert "Unrelated finish" not in lines and "Foreign finish" not in lines
     assert document == original
     lookup.assert_awaited_once()
+
+
+def test_tiles_catalogue_uses_only_associated_product_and_shared_design_photos(monkeypatch):
+    family = dict(floor_id="ground-floor", brand_id="brand", category_id="cat", family_key="family",
+                  name="Travertine Beige", colour="Beige", price=100)
+    exact_url = "https://cdn.test/product.png"
+    room_url = "https://cdn.test/lifestyle.png"
+    shared_url = "https://cdn.test/shared-tile.png"
+    other_url = "https://cdn.test/other-colour.png"
+    exact = _product("exact", "N-1800", **family, finish="Nova", size="1200X1800", images=[room_url])
+    missing = _product("missing", "N-1200", **family, finish="Nova", size="600x1200")
+    foreign = _product("other", "GREY", **{**family, "colour": "Grey"})
+    scope = {"floor_id": "ground-floor", "brand_id": "brand", "family_key": "family"}
+    media = [
+        _media(exact, room_url, role="lifestyle", is_primary=True, quality="excellent"),
+        _media(exact, exact_url, role="gallery", quality="good"),
+        _media(foreign, other_url, role="hero", is_primary=True),
+        {**_media(missing, shared_url, role="hero"), **scope, "product_id": None},
+        {**_media(missing, "https://cdn.test/unrelated.png", role="hero"),
+         **scope, "product_id": None, "brand_id": "other-brand"},
+    ]
+    snapshot, _ = _set_catalogue(monkeypatch, [exact, missing, foreign], media)
+    assert catalog_service.hydrate_product(exact, snapshot)["product_image_urls"] == [exact_url, shared_url]
+    viewed = catalog_service.hydrate_product(missing, snapshot)
+    assert viewed["product_image_urls"] == [shared_url]
+    assert viewed["product_image_is_fallback"] is True
+    assert {variant["sku"]: variant["image"] for variant in viewed["family_variants"]} == {
+        "N-1800": exact_url, "N-1200": shared_url, "GREY": other_url,
+    }
+    saved = [{"product_id": exact["id"], "sku": exact["sku"], "image": room_url},
+             {"product_id": missing["id"], "sku": missing["sku"], "image": other_url}]
+    rows = asyncio.run(quotation_routes._canonicalize_item_images(saved, "ground-floor", include_candidates=True))
+    assert [row["image"] for row in rows] == [exact_url, shared_url]
+    assert rows[0]["image_candidates"] == [shared_url]
+    assert "image_candidates" not in rows[1]
+
+    snapshot, _ = _set_catalogue(monkeypatch, [exact, missing, foreign], media[:3])
+    assert catalog_service.resolve_tile_product_photos(missing, snapshot) == ([exact_url], True)
+    snapshot, _ = _set_catalogue(monkeypatch, [missing, foreign], media[2:3])
+    assert catalog_service.resolve_tile_product_photos(missing, snapshot) == ([], False)
+
+
+@pytest.mark.parametrize("doc_type", ["tiles_selection", "tiles_quotation"])
+@pytest.mark.parametrize("corrupt_exact", [False, True])
+def test_tiles_exports_use_legacy_selected_size_and_finish_without_old_photo(monkeypatch, doc_type, corrupt_exact):
+    from openpyxl import load_workbook
+    from services.tiles_quotation_excel import build_tiles_quotation_excel
+
+    family = dict(floor_id="ground-floor", brand_id="brand", category_id="cat", family_key="family",
+                  name="Travertine Beige", price=100)
+    variants = [
+        _product("normal", "N-1800", **family, finish="Normal", size="1200x1800"),
+        _product("glossy", "G-1800", **family, finish="Glossy", size="1200x1800"),
+        _product("glossy-small", "G-1200", **family, finish="Glossy", size="600x1200"),
+    ]
+    urls = [f"https://cdn.test/{variant['id']}.png" for variant in variants]
+    media = [_media(variant, url, role="hero", is_primary=True) for variant, url in zip(variants, urls, strict=True)]
+    snapshot, _ = _set_catalogue(monkeypatch, variants, media)
+    assert catalog_service.hydrate_product(variants[1], snapshot)["product_image_urls"] == urls[1:]
+
+    remote = {urls[0]: _png((48, 33), "red"), urls[1]: b"bad image" if corrupt_exact else _png((60, 36), "blue"),
+              urls[2]: _png((77, 39), "green")}
+    requests = []
+    def load(url):
+        requests.append(url)
+        return remote.get(url)
+    monkeypatch.setattr(pdf_generator, "_remote_image_bytes", load)
+    monkeypatch.setattr(quotation_routes, "_pdf_branding", AsyncMock(return_value={}))
+    raw = {"product_id": "normal", "sku": "N-1800", "image": urls[0], "finish": "glossy",
+           "name": family["name"], "size": "1200 × 1800", "qty": 2, "unit_price": 100, "net_amount": 200}
+    document = {"floor_id": "ground-floor", "doc_type": doc_type, "number": "TILES-2", "address_snapshot": "Address",
+                "items": [raw], "customer_name": "Test Customer", "subtotal": 200, "grand_total": 200}
+
+    pdf, _ = asyncio.run(quotation_routes._build_quotation_file(document, {"name": "Test Customer"}))
+    page = PdfReader(BytesIO(pdf)).pages[1]
+    product, = [image.image for image in page.images if image.image.size in {(48, 33), (60, 36), (77, 39)}]
+    expected_size = (77, 39) if corrupt_exact else (60, 36)
+    assert product.size == expected_size
+    assert product.convert("RGB").getpixel((0, 0)) == ((0, 128, 0) if corrupt_exact else (0, 0, 255))
+    # Only the correct finish is eligible. The same-design photo from another
+    # size appears solely when the exact selected photo cannot be decoded.
+    assert sorted(requests) == sorted(urls[1:])
+    assert raw["image"] == urls[0] and raw["product_id"] == "normal" and raw["unit_price"] == 100
+
+    if doc_type == "tiles_quotation":
+        rows = asyncio.run(quotation_routes._canonicalize_item_images([raw], "ground-floor", include_candidates=True))
+        data = build_tiles_quotation_excel({**document, "items": rows}, {"name": "Test Customer"})
+        sheet = load_workbook(BytesIO(data))["Tiles Quotation"]
+        image, = sheet._images
+        assert (image.width, image.height) == expected_size
+        assert sheet["L5"].value == 200
+        assert sorted(requests) == sorted(urls[1:] * 2)

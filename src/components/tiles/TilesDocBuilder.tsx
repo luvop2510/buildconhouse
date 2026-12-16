@@ -256,6 +256,15 @@ function validTileSizes(sizes: unknown): string[] {
   return [...new Set(Array.isArray(sizes) ? sizes.map((size) => String(size || "").trim()).filter(Boolean) : [])];
 }
 
+function tileFinishOptions(product: Product): NonNullable<TileRow["finishVariants"]> {
+  const sizeKey = (value: string | null | undefined) => (value || "").replace(/\s/g, "").replace(/×/g, "x").toLowerCase();
+  const size = sizeKey(product.size || product.dimensions);
+  const candidates = product.family_variants ?? [product, ...(product.variants || [])];
+  return candidates.flatMap(candidate => candidate.id && candidate.finish && sizeKey(candidate.size || candidate.dimensions) === size
+    ? [{ id: candidate.id, sku: candidate.sku, finish: candidate.finish }]
+    : []);
+}
+
 const num = (text: string): number => {
   const value = parseFloat(String(text).replace(/,/g, ""));
   return Number.isFinite(value) ? value : 0;
@@ -350,7 +359,9 @@ function useTilesDoc(docType: TilesDocType, initialProductId?: string | null, in
     if (lineMedia?.scope !== documentScope) return rows;
     return rows.map(row => {
       const resolved = row.lineId ? lineMedia.items.get(row.lineId) : undefined;
-      if (!resolved || resolved.row.productId !== row.productId || resolved.row.sku !== row.sku || resolved.row.image !== row.image) return row;
+      if (!resolved || resolved.row.productId !== row.productId || resolved.row.sku !== row.sku
+        || resolved.row.size !== row.size || (resolved.row.finish && resolved.row.finish !== row.finish)
+        || resolved.row.image !== row.image || resolved.row.imageCandidates !== row.imageCandidates) return row;
       return { ...row, image: resolved.media.image ?? null, imageCandidates: resolved.media.image_candidates };
     });
   }, [rows, lineMedia, documentScope]);
@@ -372,9 +383,8 @@ function useTilesDoc(docType: TilesDocType, initialProductId?: string | null, in
   const savedItemRevision = useRef(0);
   const persistRef = useRef<() => Promise<string | null>>(async () => null);
   const [mutations] = useState(() => new QuotationMutations());
-  const pendingFinishes = useRef(new Set<string>());
-  const [finishRevision, setFinishRevision] = useState(0);
-  const variantRequests = useRef<Record<string, number>>({});
+  const pendingVariants = useRef(new Map<string, symbol>());
+  const [variantRevision, setVariantRevision] = useState(0);
   const persistedIdRef = useRef<string | null>(null);
   const createdDocumentRef = useRef<{ id: string; docType: TilesDocType } | null>(null);
   const createdDraftDocumentId = useRef<string | null>(null);
@@ -428,6 +438,7 @@ function useTilesDoc(docType: TilesDocType, initialProductId?: string | null, in
     }
     let alive = true;
     const controller = new AbortController();
+    pendingVariants.current.clear();
     setLocalReady(false); setRecoveryDraft(null); setBusy(null);
     setCustomerReview(null); pausedCustomerReview.current = null; customerIntentRef.current = null;
     draftEpoch.current = builderDraftEpoch();
@@ -650,8 +661,7 @@ function useTilesDoc(docType: TilesDocType, initialProductId?: string | null, in
   }, [markDirty]);
 
   const removeRow = useCallback((key: string) => {
-    variantRequests.current[key] = (variantRequests.current[key] || 0) + 1;
-    if (pendingFinishes.current.delete(key)) setFinishRevision(value => value + 1);
+    if (pendingVariants.current.delete(key)) setVariantRevision(value => value + 1);
     setRows((cur) => {
       const next = cur.filter((row) => row.key !== key);
       return next.length ? next : [emptyRow()];
@@ -660,29 +670,29 @@ function useTilesDoc(docType: TilesDocType, initialProductId?: string | null, in
   }, [markDirty]);
 
   const loadRowSizes = useCallback(async (key: string, productId: string) => {
+    const generation = documentGenerationRef.current;
+    const currentDocument = () => mountedRef.current && documentGenerationRef.current === generation;
     try {
-      const result = await api.get<{ available_sizes?: string[]; product: Product }>(`/products/${productId}/size-variants`, { floorId: TILES_FLOOR_ID });
+      const result = await api.get<{ available_sizes?: string[]; product: Product }>(`/products/${encodeURIComponent(productId)}/size-variants`, { floorId: TILES_FLOOR_ID });
+      if (!currentDocument()) return;
       const availableSizes = validTileSizes(result.available_sizes);
       const product = result.product;
-      const currentSize = String(product.size || product.dimensions || "").replace(/\s/g, "").replace(/×/g, "x").toLowerCase();
-      const candidates = [product, ...(product.variants || [])];
-      const finishVariants = candidates.filter(v => v.id && v.finish && String(v.size || v.dimensions || "").replace(/\s/g, "").replace(/×/g, "x").toLowerCase() === currentSize)
-        .map(v => ({ id: v.id!, finish: v.finish!, sku: v.sku }));
+      const finishVariants = tileFinishOptions(product);
       setRows((current) => current.map((row) => {
-        if (row.key !== key || row.productId !== productId) return row;
+        if (row.key !== key || row.productId !== productId || row.availableSizes !== undefined) return row;
         return { ...row, availableSizes, finish: row.finish || product.finish || "", finishVariants };
       }));
     } catch {
       // A missing/legacy family endpoint means this is simply not a
       // size-switchable style. The row remains read-only until a real size
       // list is available; linked catalog sizes must not become free text.
-      setRows((current) => current.map((row) => row.key === key && row.productId === productId ? { ...row, availableSizes: [] } : row));
+      if (currentDocument()) setRows((current) => current.map((row) =>
+        row.key === key && row.productId === productId && row.availableSizes === undefined ? { ...row, availableSizes: [] } : row));
     }
   }, []);
 
   const applyProduct = useCallback((key: string, product: Product, history?: ProductHistory) => {
-    variantRequests.current[key] = (variantRequests.current[key] || 0) + 1;
-    if (pendingFinishes.current.delete(key)) setFinishRevision(value => value + 1);
+    if (pendingVariants.current.delete(key)) setVariantRevision(value => value + 1);
     if (product.price_unknown) {
       toast.error(`Verify the supplier rate for ${product.name} in the catalogue before adding this tile.`);
       return false;
@@ -757,19 +767,16 @@ function useTilesDoc(docType: TilesDocType, initialProductId?: string | null, in
         quantityUnit,
         priceBasis,
         totalEdited: false,
-        availableSizes: chemical ? [] : validTileSizes(product.available_sizes),
+        availableSizes: chemical ? [] : product.available_sizes && validTileSizes(product.available_sizes),
         finish: chemical ? "" : product.finish || "",
-        finishVariants: undefined,
+        finishVariants: chemical ? undefined : tileFinishOptions(product),
       };
       return next;
     }));
     if (priceBasis === "sqft" && prior?.rate_sqft != null) toast.show(`Used ${customerId ? "this customer's" : ""} last rate for ${product.name}`.replace("  ", " "));
     markDirty(true);
-    // The full product response may already include the metadata; querying
-    // this canonical endpoint also covers catalog pages that omit it.
-    if (!chemical) void loadRowSizes(key, product.id);
     return true;
-  }, [markDirty, customerId, loadRowSizes, docType]);
+  }, [markDirty, customerId, docType]);
 
   // Catalog's Ground Floor CTA deep-links here with a concrete product. Seed
   // only an unsaved document: an existing document URL always remains the
@@ -789,36 +796,33 @@ function useTilesDoc(docType: TilesDocType, initialProductId?: string | null, in
     return () => { alive = false; };
   }, [applyProduct, initialEmptyRowKey, initialProductId, routeId, localReady, recoveryDraft]);
 
-  const selectRowSize = useCallback(async (key: string, size: string) => {
-    const row = rows.find((item) => item.key === key);
-    if (!row?.productId || size === row.size) return;
-    if (pendingFinishes.current.delete(key)) setFinishRevision(value => value + 1);
-    const request = variantRequests.current[key] = (variantRequests.current[key] || 0) + 1;
+  const selectRowVariant = useCallback(async (key: string, productId: string, size?: string) => {
+    const request = Symbol();
+    pendingVariants.current.set(key, request);
+    setVariantRevision(value => value + 1);
+    const current = () => mountedRef.current && pendingVariants.current.get(key) === request;
     try {
-      // Resolve by size on the backend so the current style/finish rules are
-      // applied consistently. The returned sibling is a complete product.
-      const resolution = await api.get<{ product: Product }>(`/products/${row.productId}/size-variants?size=${encodeURIComponent(size)}`, { floorId: TILES_FLOOR_ID });
-      if (variantRequests.current[key] === request) applyProduct(key, resolution.product);
+      const path = `/products/${encodeURIComponent(productId)}`;
+      const options = { floorId: TILES_FLOOR_ID };
+      const product = size
+        ? (await api.get<{ product: Product }>(`${path}/size-variants?size=${encodeURIComponent(size)}`, options)).product
+        : await api.get<Product>(path, options);
+      return current() && applyProduct(key, product);
     } catch (e: any) {
-      toast.error(e?.detail || "Couldn't change tile size");
-    }
-  }, [applyProduct, rows]);
-
-  const selectRowFinish = useCallback(async (key: string, productId: string) => {
-    const request = variantRequests.current[key] = (variantRequests.current[key] || 0) + 1;
-    pendingFinishes.current.add(key);
-    setFinishRevision(value => value + 1);
-    try {
-      const product = await api.get<Product>(`/products/${encodeURIComponent(productId)}`, { floorId: TILES_FLOOR_ID });
-      if (variantRequests.current[key] !== request) return false;
-      return applyProduct(key, product);
-    } catch (e: any) {
-      if (variantRequests.current[key] === request) toast.error(e?.detail || "Couldn't change tile finish");
+      if (current()) toast.error(e?.detail || (size ? "Couldn't change tile size" : "Couldn't change tile finish"));
       return false;
     } finally {
-      if (variantRequests.current[key] === request && pendingFinishes.current.delete(key)) setFinishRevision(value => value + 1);
+      if (current()) {
+        pendingVariants.current.delete(key);
+        setVariantRevision(value => value + 1);
+      }
     }
   }, [applyProduct]);
+
+  const selectRowSize = (key: string, size: string) => {
+    const row = rows.find(item => item.key === key);
+    if (row?.productId && size !== row.size) void selectRowVariant(key, row.productId, size);
+  };
 
   // ---- Persistence -------------------------------------------------------
   const buildItems = useCallback(() => {
@@ -893,13 +897,13 @@ function useTilesDoc(docType: TilesDocType, initialProductId?: string | null, in
     };
   }, [rows, previewTransportation, docType, serverTotals, hasUnsavedItemEdits]);
 
+  const savingRevision = editRevisionRef.current;
+  const savingItemRevision = itemEditRevision.current;
   const persist = useCallback(async ({ silent = true, review = false }: { silent?: boolean; review?: boolean } = {}): Promise<string | null> => {
-    const savingRevision = editRevisionRef.current;
-    const savingItemRevision = itemEditRevision.current;
     const run = async (): Promise<string | null> => {
       const current = () => mountedRef.current && documentScopeRef.current === documentScope && documentGenerationRef.current === documentGeneration;
-      if (pendingFinishes.current.size) {
-        if (!silent) toast.show("Wait for the selected finish to finish loading.");
+      if (pendingVariants.current.size) {
+        if (!silent) toast.show("Wait for your tile changes to finish loading.");
         return null;
       }
       if (loading || !localReady || restoreError || recoveryDraft || !current() || (routeId && docId !== routeId)) return null;
@@ -1106,7 +1110,7 @@ function useTilesDoc(docType: TilesDocType, initialProductId?: string | null, in
       }
     };
     return mutations.save(documentScope, run);
-  }, [header, partner, partnerEditVersion, customerId, customerSnapshot, docId, docType, buildItems, router, rows, loading, localReady, recoveryDraft, restoreError, documentScope, documentGeneration, routeId, draftRouteId, accountId, mutations]);
+  }, [header, partner, partnerEditVersion, customerId, customerSnapshot, docId, docType, buildItems, router, rows, loading, localReady, recoveryDraft, restoreError, documentScope, documentGeneration, routeId, draftRouteId, accountId, mutations, savingRevision, savingItemRevision]);
   persistRef.current = () => persist({ silent: true });
 
   // Autosave: create the document on the first meaningful edit, then silently
@@ -1117,11 +1121,11 @@ function useTilesDoc(docType: TilesDocType, initialProductId?: string | null, in
     if (customerLookupActive || loading || !localReady || recoveryDraft || restoreError || (routeId && docId !== routeId) || !dirtyRef.current || !header.customerName.trim() || mutations.isDeleting(documentScope)) return;
     const timer = setTimeout(() => { void persistRef.current(); }, 400);
     return () => clearTimeout(timer);
-  }, [header, partner, partnerEditVersion, rows, docId, loading, localReady, recoveryDraft, restoreError, routeId, customerLookupActive, finishRevision, documentScope, mutations]);
+  }, [header, partner, partnerEditVersion, rows, docId, loading, localReady, recoveryDraft, restoreError, routeId, customerLookupActive, variantRevision, documentScope, mutations]);
 
   const documentForExport = useCallback(() => {
     if (docType === "tiles_quotation" && docId && (!routeId || routeId === docId) && !dirtyRef.current
-      && localReady && !loading && !restoreError && !recoveryDraft && !pendingFinishes.current.size) return Promise.resolve(docId);
+      && localReady && !loading && !restoreError && !recoveryDraft && !pendingVariants.current.size) return Promise.resolve(docId);
     return persist({ silent: false });
   }, [docType, docId, routeId, localReady, loading, restoreError, recoveryDraft, persist]);
 
@@ -1389,7 +1393,7 @@ function useTilesDoc(docType: TilesDocType, initialProductId?: string | null, in
     followupError, retryFollowup: () => setFollowupAttempt(value => value + 1),
     docId, docNumberServer, loading, restoreError, retryRestore: () => setRestoreAttempt((value) => value + 1), header, setHeaderField, setTransportationStatus, rows: rowsWithMedia,
     hasDraft: Boolean(docId || header.customerName || header.address || header.phone || rows.some(row => row.productId)),
-    updateRow, addRow, removeRow, applyProduct, selectRowSize, selectRowFinish, loadRowSizes,
+    updateRow, addRow, removeRow, applyProduct, selectRowSize, selectRowFinish: selectRowVariant, loadRowSizes,
     customers, customerId, pickCustomer, setCustomerId, setCustomerLookupActive, partner, legacyPartnerLabel, referenceScope: documentScope,
     pickPartner: (value: ReferrerValue) => { setPartner(value); setLegacyPartnerLabel(""); setPartnerEditVersion(version => version + 1); markDirty(); },
     saveState, retrySave: () => persist({ silent: true, review: true }), busy, generatePdf, generateExcel, placeOrder, serverTotals, previewTotals,
@@ -2172,7 +2176,7 @@ function SelectionPaper(doc: ReturnType<typeof useTilesDoc>) {
                 onLoad={() => void doc.loadRowSizes(row.key, row.productId!)}
                 testID={`tiles-size-${index}`}
               />
-              {(row.finishVariants?.length || 0) >= 2 ? <TileFinishField row={row} onSelect={(id) => doc.selectRowFinish(row.key, id)} testID={`tiles-finish-${index}`} /> : null}
+              <TileFinishField row={row} onSelect={(id) => doc.selectRowFinish(row.key, id)} testID={`tiles-finish-${index}`} />
             </View>
             <View style={[selStyles.td, flex(5), { borderRightWidth: 0 }]}>
               {row.quantityUnit !== "Pieces" && row.priceBasis !== "box" ? <><Text style={selStyles.th}>Rate / Sq.Ft</Text><CellInput value={row.rateSqft} onChangeText={(t) => doc.updateRow(row.key, { rateSqft: t })} testID={`tiles-rate-sqft-${index}`} /></> : null}

@@ -213,7 +213,7 @@ function builder({ drafts = new Map(), accountId = 'owner', docType = 'tiles_quo
     } },
     '@/src/components/Toast': { toast: { error() {}, show() {}, success() {} } },
     '@/src/components/quotation/helpers/autosave': autosaveExports,
-    '@/src/components/quotation/helpers/media': { productImageList: product => product.images || [] },
+    '@/src/components/quotation/helpers/media': { productImageList: product => product.product_image_urls ?? product.images ?? [] },
     '@/src/components/quotation/helpers/totals': { computeQuotationTotals: () => ({ subtotal: 0, grandTotal: 0, transportation: 0 }) },
     '@/src/theme/tokens': { font: {}, colors: {}, radius: {}, spacing: {}, type: new Proxy({}, { get: () => ({}) }) },
     '@/src/constants/floors': { TILES_FLOOR_ID: 'ground-floor' },
@@ -308,6 +308,45 @@ test('empty quotation result settles its own view while optional selections rema
   assert.equal(fixture.state.loading, true);
 });
 const restoredDoc = id => ({ id, updated_at: '2026-10-27T00:00:00Z', number: id, doc_type: 'tiles_quotation', customer_id: `customer-${id}`, customer_name: `Customer ${id}`, phone_snapshot: '123', address_snapshot: `Address ${id}`, items: [] });
+
+test('a late finish read cannot replace the chosen Glossy SKU or its persisted image', async () => {
+  const fixture = builder(); fixture.render(); fixture.navigate('finish-quote');
+  const original = restoredDoc('finish-quote');
+  fixture.requests[0].resolve({
+    ...original,
+    items: [{ id: 'line', product_id: 'normal', sku: 'NORMAL', name: 'Test Tile',
+      finish: 'Normal', image: 'normal-photo', size: '1200X1800', qty: 1, quantity_unit: 'Box' }],
+  });
+  await fixture.settle();
+  const nova = fixture.state.selectRowFinish('line', 'nova');
+  const glossy = fixture.state.selectRowFinish('line', 'glossy');
+  await fixture.state.retrySave();
+  assert.equal(fixture.requests.some(request => request.method === 'PATCH'), false);
+  const variant = (id, finish) => ({
+    id, sku: id.toUpperCase(), name: 'Test Tile', finish, size: '1200X1800',
+    images: ['normal-photo'], product_image_urls: [id + '-swatch'],
+    price: 135, available_sizes: ['1200X1800'],
+    specs: { price_unit: 'sqft', sqft_per_box: 23.25, pcs_per_box: 1 },
+  });
+  fixture.requests.find(request => request.url === '/products/glossy').resolve(variant('glossy', 'Glossy'));
+  await glossy; await fixture.settle();
+  fixture.requests.find(request => request.url === '/products/nova').resolve(variant('nova', 'Nova'));
+  assert.equal(await nova, false);
+  fixture.requests.find(request => request.url.endsWith('/media')).resolve({
+    updated_at: original.updated_at, items: [{ id: 'line', image: 'old-photo' }],
+  });
+  await fixture.settle();
+  assert.equal(fixture.state.rows[0].image, 'glossy-swatch');
+  fixture.fireAutosave(); await fixture.settle();
+  const saved = fixture.requests.find(request => request.method === 'PATCH');
+  const { id, product_id, sku, finish, image, size, qty, rate_sqft, box_sqft } = saved.payload.items[0];
+  assert.deepEqual(
+    { id, product_id, sku, finish, image, size, qty, rate_sqft, box_sqft },
+    { id: 'line', product_id: 'glossy', sku: 'GLOSSY', finish: 'Glossy', image: 'glossy-swatch', size: '1200X1800', qty: 1, rate_sqft: 135, box_sqft: 23.25 },
+  );
+  saved.resolve({ updated_at: '2026-10-27T01:00:00Z', subtotal: 0, grand_total: 0 }); await fixture.settle();
+  assert.equal(fixture.state.saveState, 'saved');
+});
 
 test('editing a legacy per-piece quantity does not save the old square-foot field as its offer', async () => {
   const fixture = builder(); fixture.render(); fixture.navigate('saved-per-piece');

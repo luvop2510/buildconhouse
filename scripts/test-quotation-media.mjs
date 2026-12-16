@@ -70,6 +70,16 @@ assert.deepEqual(quotationProductImages(chromeBase, { ...chromeBase.variants[0],
 assert.deepEqual(quotationProductImages(chromeBase, { ...chromeBase.variants[0], image_candidates: ["brown-red-gallery"] }), ["brown-red-hero", "brown-red-gallery"]);
 assert.deepEqual(quotationProductImages(chromeBase, { sku: "CHROME", image: null }), ["chrome-hero"]);
 
+const tile = {
+  id: "tile-nova", sku: "NOVA", images: ["legacy-room"], hero_image_url: "legacy-room",
+  product_image_urls: ["nova-swatch", "approved-alternate"],
+  variants: [{ id: "tile-glossy", sku: "GLOSSY", image: "glossy-swatch", product_image_is_fallback: true }],
+};
+assert.deepEqual(productImageList(tile), ["nova-swatch", "approved-alternate"]);
+assert.deepEqual(productImageList({ ...tile, product_image_urls: [] }), []);
+assert.deepEqual(resolveVariantImages(tile, tile.variants[0]), { images: ["glossy-swatch"], isFallback: true });
+assert.deepEqual(resolveVariantImages(tile, { ...tile.variants[0], image: null }), { images: [], isFallback: true });
+
 // Keep this zero-config Node contract free of app-runtime imports. Importing
 // tilePresentation used its @/ alias, which Node's strip-types runner cannot
 // resolve and caused the quotation-media release gate to fail before running

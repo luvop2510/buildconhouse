@@ -448,6 +448,8 @@ class ProductVariant(BaseModel):
     # the sibling product it represents.
     id: Optional[str] = None
     image: Optional[str] = None
+    image_candidates: Optional[list[str]] = None
+    product_image_is_fallback: Optional[bool] = None
     listing_id: Optional[str] = None
     price_unknown: Optional[bool] = None
     concealed_part: Optional["ConcealedPart"] = None
@@ -545,6 +547,8 @@ class Product(TimestampedModel):
     media_summary: Optional[dict] = None    # {"supplier": n, "manufacturer": n, "internal": n, "best_quality": "..."}
     hero_image_url: Optional[str] = None    # canonical public URL of the primary image
     gallery: list[dict] = []                # [{url, role, source_type, width, height, quality}]
+    product_image_urls: Optional[list[str]] = None  # Ordered product photos for Tiles
+    product_image_is_fallback: Optional[bool] = None
     specs: dict = {}                        # freeform key/value spec extras
     tags: list[str] = []
     variants: list[ProductVariant] = []

@@ -30,6 +30,7 @@ export type ProductVariant = {
   // lets a finish/colour chip switch the main image, not just the price.
   id?: string | null; image?: string | null;
   image_candidates?: string[];
+  product_image_is_fallback?: boolean;
   concealed_part?: ConcealedPart | null;
   configuration_options?: ProductConfigurationOption[];
 };
@@ -44,6 +45,7 @@ export type Product = {
   colour?: string | null; size?: string | null; material?: string | null;
   images: string[]; category_id: string; brand_id: string;
   variants?: ProductVariant[];
+  family_variants?: ProductVariant[];
   /** Server-derived, family-level tile sizing metadata. Unlike `variants`,
    * this is complete even when the compact sibling preview is capped. */
   available_sizes?: string[];
@@ -52,6 +54,8 @@ export type Product = {
   // sync with these server-side, but components should prefer
   // `productImageList()` which reads all three consistently.
   hero_image_url?: string | null;
+  product_image_urls?: string[] | null;
+  product_image_is_fallback?: boolean;
   gallery?: {
     url: string; role?: string; source_type?: string; quality?: string; family_key?: string | null;
     width?: number | null; height?: number | null; is_primary?: boolean; catalogue_image?: boolean;
