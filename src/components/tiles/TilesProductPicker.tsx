@@ -16,6 +16,7 @@ import { api } from "@/src/api/client";
 import { ProductImage } from "@/src/components/ProductImage";
 import { CHEMICAL_CATEGORY, isTileChemical } from "@/src/components/catalog/ChemicalFields";
 import { toast } from "@/src/components/Toast";
+import { catalogProductDetailPath } from "@/src/components/quotation/helpers/catalogSource";
 import { productImageList } from "@/src/components/quotation/helpers/media";
 import type { Product, ProductVariant } from "@/src/components/quotation/helpers/types";
 import { colors, money, radius, spacing } from "@/src/theme/tokens";
@@ -149,7 +150,7 @@ export function TilesProductPicker({
     return () => { clearTimeout(debounce); requestId.current += 1; pendingPage.current = null; };
   }, [query, open, search, chemicalsOnly]);
 
-  const pick = useCallback(async (product: Product, size?: string) => {
+  const pick = useCallback(async (product: Product, size?: string, variant?: ProductVariant & { id: string }) => {
     if (selection.current || !mounted.current || !queryContext.current.open) return;
     const controller = new AbortController();
     selection.current = controller;
@@ -157,11 +158,10 @@ export function TilesProductPicker({
     const current = () => mounted.current && queryContext.current.open && queryContext.current.customerId === customerId && !controller.signal.aborted && selection.current === controller;
     void Haptics.selectionAsync().catch(() => {});
     try {
-      let selected = product;
-      if (size) {
-        const resolution = await api.get<{ product: Product }>(`/products/${product.id}/size-variants?size=${encodeURIComponent(size)}`, { floorId: "ground-floor", signal: controller.signal });
-        selected = resolution.product;
-      }
+      const options = { floorId: "ground-floor", signal: controller.signal };
+      const selected = size
+        ? (await api.get<{ product: Product }>(`${catalogProductDetailPath(product.id)}/size-variants?size=${encodeURIComponent(size)}`, options)).product
+        : variant ? await api.get<Product>(catalogProductDetailPath(variant.id, variant.listing_id), options) : product;
       if (!current()) return;
       const history = customerId && !size && !isTileChemical(selected.specs)
         ? await tilePickerHistory(signal => api.get<{ found: boolean } & Partial<ProductHistory>>(
@@ -178,7 +178,7 @@ export function TilesProductPicker({
       } : undefined);
       if (added) onClose();
     } catch (error: any) {
-      if (current()) toast.error(error?.detail || "That tile size could not be loaded. Please try again.");
+      if (current()) toast.error(error?.detail || "That tile could not be loaded. Please try again.");
     } finally {
       if (selection.current === controller) {
         selection.current = null;
@@ -246,7 +246,7 @@ export function TilesProductPicker({
               cardWidth={cardWidth}
               onPress={() => void pick(item)}
               onPickSize={(size) => void pick(item, size)}
-              onPickVariant={(variant) => void pick(variant)}
+              onPickVariant={(variant) => void pick(item, undefined, variant)}
             />
           )}
           initialNumToRender={catalogGridRows(columns, 8)}
@@ -283,7 +283,7 @@ function TileCatalogCard({
   product, compact, cardWidth, onPress, onPickSize, onPickVariant,
 }: {
   product: Product; compact: boolean; cardWidth: number; onPress: () => void; onPickSize: (size: string) => void;
-  onPickVariant: (product: Product) => void;
+  onPickVariant: (variant: ProductVariant & { id: string }) => void;
 }) {
   const chemical = isTileChemical(product.specs);
   const sizes = chemical ? [] : tileSizes(product);
@@ -307,10 +307,6 @@ function TileCatalogCard({
     entry.specs?.packaging_unit,
   ].filter(Boolean).join(" · ");
   const packaging = chemical ? chemicalPack(product) : alternateRates.some(hasDifferentPackaging) ? product.variant_label : null;
-  const selectVariant = (variant: ProductVariant & { id: string }) => onPickVariant({
-    ...product, ...variant, name: variant.name || product.name, price_unknown: variant.price_unknown,
-    hero_image_url: variant.image || null, images: [...(variant.image ? [variant.image] : []), ...(variant.image_candidates || [])], gallery: [],
-  });
   return (
     <View style={[styles.card, { width: cardWidth }]}>
       <Pressable onPress={onPress} style={({ pressed }) => [compact && styles.phoneCard, pressed && styles.cardPressed]} testID={`tiles-picker-card-${product.id}`} accessibilityRole="button" accessibilityLabel={`Add ${[name, selectedSize, product.finish, packaging].filter(Boolean).join(" · ")}`}>
@@ -341,7 +337,7 @@ function TileCatalogCard({
           ) : null}
           {!chemical && alternateRates.filter(variant => !hasDifferentPackaging(variant)).map(variant => (
             <Pressable key={variant.id} accessibilityRole="button" testID={`tiles-picker-rate-${variant.id}`}
-              style={styles.sizeChoice} onPress={event => { event.stopPropagation(); selectVariant(variant); }}>
+              style={styles.sizeChoice} onPress={event => { event.stopPropagation(); onPickVariant(variant); }}>
               <Text style={styles.sizeChoiceText}>{variant.sku} · {money(variant.price)} {tilePriceUnit(tileSourcePriceUnit(variant.specs))}</Text>
             </Pressable>
           ))}
@@ -358,7 +354,7 @@ function TileCatalogCard({
         <View style={[styles.sizeChoices, styles.finishChoices]}>
           {chemicalVariants.map(variant => (
             <Pressable key={variant.id} accessibilityRole="button" testID={`tiles-picker-chemical-pack-${variant.id}`}
-              style={[styles.sizeChoice, styles.finishChoice]} onPress={() => selectVariant(variant)}>
+              style={[styles.sizeChoice, styles.finishChoice]} onPress={() => onPickVariant(variant)}>
               <Text style={styles.sizeChoiceText}>{chemicalPack(variant) || variant.sku} · {money(variant.price)}</Text>
             </Pressable>
           ))}
@@ -368,7 +364,7 @@ function TileCatalogCard({
         <View style={[styles.sizeChoices, styles.finishChoices]}>
           {alternateRates.filter(hasDifferentPackaging).map(variant => (
             <Pressable key={variant.id} accessibilityRole="button" testID={`tiles-picker-rate-${variant.id}`}
-              style={[styles.sizeChoice, styles.finishChoice]} onPress={() => selectVariant(variant)}>
+              style={[styles.sizeChoice, styles.finishChoice]} onPress={() => onPickVariant(variant)}>
               <Text style={styles.sizeChoiceText}>{variant.variant_label} · {money(variant.price)} {tilePriceUnit(tileSourcePriceUnit(variant.specs))}</Text>
             </Pressable>
           ))}
@@ -383,7 +379,7 @@ function TileCatalogCard({
             return (
               <Pressable key={variant.id} accessibilityRole="button" accessibilityLabel={`Add ${name} · ${label}`}
                 testID={`tiles-picker-finish-${variant.id}`} style={[styles.sizeChoice, styles.finishChoice]}
-                onPress={() => selectVariant(variant)}>
+                onPress={() => onPickVariant(variant)}>
                 <Text style={styles.sizeChoiceText}>{label}</Text>
               </Pressable>
             );

@@ -155,7 +155,7 @@ def test_quotation_list_proves_images_in_one_snapshot_read_per_floor(monkeypatch
             "foreign": {"id": "foreign", "floor_id": "ground-floor", "sku": "F"},
         }, media_rows_by_product={
             "own": [{"product_id": "own", "public_url": "https://cdn.test/own.png"}],
-            "foreign": [{"product_id": "foreign", "public_url": "https://cdn.test/foreign.png"}],
+            "foreign": [{"product_id": "foreign", "floor_id": "ground-floor", "public_url": "https://cdn.test/foreign.png"}],
         })
     monkeypatch.setattr(quotation_routes, "db", SimpleNamespace(quotations=Quotations()))
     monkeypatch.setattr(quotation_routes.catalog_service, "snapshot_for_product_ids", snapshot)

@@ -16,6 +16,40 @@ def _belongs_to_sibling(url: str, product: dict, catalogue: catalog_service.Cata
     )
 
 
+def _tile_line_attributes_match(row: dict, candidate: dict) -> bool:
+    finish = str(row.get("finish") or "").strip().casefold()
+    size = catalog_service._normalise_size(row.get("size"))
+    return (not finish or str(candidate.get("finish") or "").strip().casefold() == finish) and (
+        not size or catalog_service._normalise_size(catalog_service._product_size(candidate)) == size
+    )
+
+
+def _tile_line_photo_source(row: dict, product: dict, catalogue: catalog_service.CatalogSnapshot) -> dict | None:
+    """Find the recorded variant within its own catalogue family on legacy rows."""
+    sku = str(row.get("sku") or "").strip()
+
+    def sku_matches(candidate: dict) -> bool:
+        return str(candidate.get("sku") or "").strip() == sku
+
+    if sku_matches(product) and _tile_line_attributes_match(row, product):
+        return product
+
+    design = catalog_service._tile_design_identity(product)
+    siblings = [sibling for sibling in catalog_service._family_siblings(catalogue, product)
+                if sibling["id"] != product["id"] and design[0]
+                and catalog_service._tile_design_identity(sibling) == design]
+    by_sku = [sibling for sibling in siblings if sku_matches(sibling) and _tile_line_attributes_match(row, sibling)]
+    if len(by_sku) == 1:
+        return by_sku[0]
+    if (row.get("finish") or "").strip() and catalog_service._normalise_size(row.get("size")) and sku_matches(product):
+        selected = [sibling for sibling in siblings if _tile_line_attributes_match(row, sibling)]
+        if len(selected) == 1:
+            return selected[0]
+    # An exact SKU with an older printed label can retain its own product photo
+    # if no separate SKU matches both saved attributes.
+    return product if sku_matches(product) else None
+
+
 async def canonicalize_item_images(items, floor_id: str | None = None, *, include_candidates: bool = False,
                                    include_tile_finishes: bool = False) -> list[dict]:
     """Resolve the exact SKU, retaining the saved photo as a historical fallback."""
@@ -37,14 +71,48 @@ async def canonicalize_item_images(items, floor_id: str | None = None, *, includ
         if product.get("floor_id") != floor_id:
             row.update(image=None, seat_cover_image_urls=[], dimension_image_urls=[])
             continue
-        if str(product.get("sku") or "").strip() != str(row.get("sku") or "").strip():
+        if floor_id == "ground-floor":
+            selected = _tile_line_photo_source(row, product, catalogue)
+            if selected is None:
+                # Legacy embedded variants store their own explicit image.
+                variants = [variant for variant in product.get("variants") or []
+                            if variant.get("sku") == row.get("sku") and _tile_line_attributes_match(row, variant)]
+                if len(variants) == 1:
+                    variant = variants[0]
+                    if include_tile_finishes and not (row.get("finish") or "").strip() and variant.get("finish"):
+                        row["finish"] = variant["finish"]
+                    image = variant.get("image")
+                    if catalog_service._tile_photo_url(image):
+                        row["image"] = image
+                        continue
+                    variant_design = catalog_service._tile_design_identity({
+                        **product, **{key: variant[key] for key in ("name", "colour", "color") if variant.get(key)},
+                    })
+                    if variant_design != catalog_service._tile_design_identity(product):
+                        row["image"] = None
+                        continue
+                    selected = product
+                else:
+                    # No current variant can authorize a replacement. Keep a
+                    # historical photo only if its source SKU was retired.
+                    if product.get("active") is False or product.get("catalog_deleted_at"):
+                        continue
+                    row["image"] = None
+                    continue
+
+            if include_tile_finishes and not (row.get("finish") or "").strip() and selected.get("finish"):
+                row["finish"] = selected["finish"].strip()
+            selected_id = selected["id"]
+            if selected_id not in photos_by_product:
+                photos_by_product[selected_id] = catalog_service.product_photo_urls(selected, catalogue)
+            photos = photos_by_product[selected_id]
+            row["image"] = next(iter(photos), None)
+            if include_candidates and len(photos) > 1:
+                row["image_candidates"] = photos[1:]
             continue
 
-        if include_tile_finishes and floor_id == "ground-floor" and not (row.get("finish") or "").strip():
-            # Older selections did not save the finish; use only the exact SKU.
-            finish = (product.get("finish") or "").strip()
-            if finish:
-                row["finish"] = finish
+        if str(product.get("sku") or "").strip() != str(row.get("sku") or "").strip():
+            continue
 
         if product_id not in photos_by_product:
             photos_by_product[product_id] = catalog_service.product_photo_urls(product, catalogue)

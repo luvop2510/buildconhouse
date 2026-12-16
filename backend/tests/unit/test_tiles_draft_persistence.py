@@ -59,8 +59,10 @@ def test_tile_draft_create_and_update_accept_missing_address_and_retain_photo(mo
             if collection is database.customers:
                 return {"id": "c1", "name": "Draft Customer", "phone": "9900000000"}
             return await quotes.find_one({"id": record_id})
+        canonical_image = None
         async def canonical(lines, floor):
-            return [line.model_dump() if hasattr(line, "model_dump") else dict(line) for line in lines]
+            return [dict(line.model_dump() if hasattr(line, "model_dump") else line,
+                         **({"image": canonical_image} if canonical_image else {})) for line in lines]
         async def number():
             return "FQ-2026-001"
         monkeypatch.setattr(routes, "get_floor_scoped_or_404", scoped)
@@ -83,8 +85,11 @@ def test_tile_draft_create_and_update_accept_missing_address_and_retain_photo(mo
         if items:
             price_status = "unspecified"
             existing_lines = [line.model_dump() for line in edited.items]
+            canonical_image = "https://cdn.example.test/replaced-photo.png"
             saved = await routes.update_quotation(created.id, QuotationUpdate(items=existing_lines, silent=True), user=user())
             assert [line.unit_price for line in saved.items] == [line["unit_price"] for line in existing_lines]
+            assert all(line.image == canonical_image for line in saved.items)
+            assert all(line["image"] == canonical_image for line in quotes.documents[0]["items"])
             for doc_type in ("tiles_quotation", "tiles_selection", "standard"):
                 with pytest.raises(HTTPException, match="Verify the supplier rate") as exc:
                     await routes.create_quotation(QuotationCreate(customer_id="c1", doc_type=doc_type, items=lines), user=user())

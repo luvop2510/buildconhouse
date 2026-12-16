@@ -279,13 +279,15 @@ def _cover_header(title: str, styles: dict) -> list[Flowable]:
     ]
 
 
-def _cover_footer_sections(styles: dict, branding: dict, *, has_transport_terms: bool = False) -> list[list[Flowable]]:
+def _cover_footer_sections(styles: dict, branding: dict, *, has_transport_terms: bool = False,
+                           term_spacing: float = 5) -> list[list[Flowable]]:
     email = branding.get("footer_email") or DEFAULT_EMAIL
     mobile = format_department_phone(branding.get("footer_phone") or DEFAULT_MOBILE, "ground-floor")
     term_texts = TILES_TERMS.copy()
     if has_transport_terms:
         term_texts[3] = QUOTED_FREIGHT_TERMS
-    paragraphs = [Paragraph(f"{number}. {term}", styles["term"]) for number, term in enumerate(term_texts, 1)]
+    term_style = ParagraphStyle("coverTerms", parent=styles["term"], spaceAfter=term_spacing)
+    paragraphs = [Paragraph(f"{number}. {term}", term_style) for number, term in enumerate(term_texts, 1)]
     terms = Table([[paragraphs[:6], paragraphs[6:]]], colWidths=[PAGE_W_MM / 2 * mm] * 2)
     terms.setStyle(TableStyle([
         ("VALIGN", (0, 0), (-1, -1), "TOP"),
@@ -539,7 +541,9 @@ def build_tiles_quotation_pdf(quotation: dict, customer: dict, branding: dict | 
             )],
             [Paragraph("PRICE SUMMARY", styles["sectionTitle"]), Spacer(1, 2 * mm),
              _price_summary_table(total_quantity, item_subtotal, None, total_quote, styles, quantity_label=quantity_label)],
-            *_cover_footer_sections(styles, b, has_transport_terms=bool(transport_status or transport_note)),
+            # The quotation also contains prices. A smaller gap between terms
+            # keeps the complete signature section with long reference text.
+            *_cover_footer_sections(styles, b, has_transport_terms=bool(transport_status or transport_note), term_spacing=3),
         ]
     story = spaced_cover(cover_sections, doc.width - 12, doc.height - 12, max_gap=10 * mm)
 

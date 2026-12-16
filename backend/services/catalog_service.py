@@ -489,6 +489,9 @@ def _apply_media(product: dict, snapshot: CatalogSnapshot) -> None:
 
 
 def _primary_product_image(snapshot: CatalogSnapshot, product_id: str, family_key: Optional[str] = None) -> Optional[str]:
+    product = getattr(snapshot, "product_by_id", {}).get(product_id, {})
+    if product.get("floor_id") == _TILE_FLOOR_ID:
+        return product_hero_image(product, snapshot)
     # Product media is authoritative.  Do not fall back to family media here:
     # a family can contain visually different finish/size variants, and a
     # supplier ``family_key`` is not globally unique. Reapply the exact
@@ -500,7 +503,7 @@ def _primary_product_image(snapshot: CatalogSnapshot, product_id: str, family_ke
         from services.media_service import _apply_media_to_product
 
         media_rows = _dedup_media(list(media_by_product.get(product_id, ())))
-        preview = dict(getattr(snapshot, "product_by_id", {}).get(product_id, {}))
+        preview = dict(product)
         _apply_media_to_product(preview, media_rows)
         return preview["hero_image_url"]
 
@@ -643,7 +646,9 @@ def _variant_summary(product: dict, snapshot: CatalogSnapshot) -> dict:
     """
     product = _normalise_tile_price_unit(product)
     colour = product.get("colour") or product.get("color")
-    photos = product_photo_urls(product, snapshot)
+    is_tile = product.get("floor_id") == _TILE_FLOOR_ID
+    photos, is_fallback = (resolve_tile_product_photos(product, snapshot) if is_tile
+                           else (product_photo_urls(product, snapshot), False))
     summary = {
         "id": product["id"], "sku": product.get("sku"), "name": product.get("name"),
         "finish": product.get("finish"), "finish_code": product.get("finish_code"),
@@ -658,6 +663,8 @@ def _variant_summary(product: dict, snapshot: CatalogSnapshot) -> dict:
         "image": photos[0] if photos else None,
         "configuration_options": _configuration_options(product, snapshot),
     }
+    if is_tile:
+        summary["product_image_is_fallback"] = is_fallback
     if len(photos) > 1:
         summary["image_candidates"] = photos[1:]
     if product.get("catalog_mrp_override"):
@@ -747,16 +754,17 @@ def _hydrate_concealed_part(product: dict, snapshot: CatalogSnapshot) -> None:
     }
 
 
-def _hydrate_variants(product: dict, snapshot: CatalogSnapshot) -> None:
+def _hydrate_variants(product: dict, snapshot: CatalogSnapshot) -> dict[str, dict]:
     if not product.get("family_key") or (
         product.get("variants") and not product.get("catalog_entries") and product.get("floor_id") != "ground-floor"
     ):
-        return
+        return {}
     variants = []
     for sibling in _family_siblings(snapshot, product):
         if sibling["id"] == product["id"]:
             continue
         variants.append(_variant_summary(sibling, snapshot))
+    summaries = {variant["id"]: variant for variant in variants}
     if variants or product.get("catalog_entries"):
         # A colour/finish selector is only truthful if every sibling SKU can
         # be selected.  The former eight-item preview silently hid finishes in
@@ -765,6 +773,7 @@ def _hydrate_variants(product: dict, snapshot: CatalogSnapshot) -> None:
             sibling_skus = {variant["sku"] for variant in variants}
             variants.extend(row for row in product.get("variants") or [] if row.get("sku") not in sibling_skus)
         product["variants"] = variants
+    return summaries
 
 
 def _configuration_options(product: dict, snapshot: CatalogSnapshot) -> list[dict]:
@@ -801,7 +810,7 @@ def _configuration_options(product: dict, snapshot: CatalogSnapshot) -> list[dic
     return sorted(options, key=lambda option: (option["label"], option.get("sku") or "")) if len(options) > 1 else []
 
 
-def _family_variants(product: dict, snapshot: CatalogSnapshot) -> list[dict]:
+def _family_variants(product: dict, snapshot: CatalogSnapshot, summaries: dict[str, dict]) -> list[dict]:
     """Complete, same-floor family membership for size-aware clients.
 
     ``variants`` omits the current product for legacy callers. This separate
@@ -813,13 +822,16 @@ def _family_variants(product: dict, snapshot: CatalogSnapshot) -> list[dict]:
     else:
         rows = [product]
     return [
-        _variant_summary(row, snapshot)
+        summaries.get(row["id"]) or _variant_summary(row, snapshot)
         for row in (rows if product.get("catalog_entries") else sorted(rows, key=lambda item: (item.get("sku") or "", item.get("id") or "")))
     ]
 
 
 def product_hero_image(product: dict, snapshot: CatalogSnapshot) -> Optional[str]:
-    """Resolve an exact SKU preview without hydrating its family and variants."""
+    """Resolve a catalogue preview without hydrating its variants."""
+    if product.get("floor_id") == _TILE_FLOOR_ID:
+        photos, _ = resolve_tile_product_photos(product, snapshot)
+        return next(iter(photos), None)
     preview = dict(product)
     _apply_media(preview, snapshot)
     return preview.get("hero_image_url")
@@ -827,6 +839,8 @@ def product_hero_image(product: dict, snapshot: CatalogSnapshot) -> Optional[str
 
 def product_photo_urls(product: dict, snapshot: CatalogSnapshot) -> list[str]:
     """Use the catalogue's preview order and then any surviving legacy URLs."""
+    if product.get("floor_id") == _TILE_FLOOR_ID:
+        return resolve_tile_product_photos(product, snapshot)[0]
     hero = _primary_product_image(snapshot, product["id"])
     gallery: dict[str, dict] = {}
     for row in snapshot.media_rows_by_product.get(product["id"], ()):
@@ -857,16 +871,102 @@ def product_photo_urls(product: dict, snapshot: CatalogSnapshot) -> list[str]:
     return list(dict.fromkeys([*ordered, *(url for url in product.get("images") or [] if isinstance(url, str) and url.strip())]))
 
 
+_TILE_PRODUCT_PHOTO_ROLES = {"hero", "gallery", "swatch"}
+_PHOTO_QUALITY = {"excellent": 4, "good": 3, "acceptable": 2, "poor": 1}
+
+
+def _tile_photo_url(url: object) -> bool:
+    return isinstance(url, str) and url.startswith(("https://", "http://", "data:image/"))
+
+
+def _ordered_tile_photo_urls(product: dict, media: tuple[dict, ...], *, use_legacy: bool = True) -> list[str]:
+    """Rank owned tile photos. A known diagram or room photo can never re-enter via a legacy URL."""
+    rows = [row for row in media if row.get("floor_id") == product.get("floor_id")
+            and row.get("brand_id") in (None, product.get("brand_id")) and _tile_photo_url(row.get("public_url"))]
+    candidates = [row for row in rows if row.get("role", "gallery") in _TILE_PRODUCT_PHOTO_ROLES]
+    reviewed_key = product.get("catalogue_image_key")
+
+    def priority(row: dict):
+        pixels = max(0, row.get("width") or 0) * max(0, row.get("height") or 0)
+        return (
+            bool(reviewed_key and row.get("storage_key") == reviewed_key),
+            bool(row.get("is_primary") or row.get("role") == "hero"),
+            _PHOTO_QUALITY.get(row.get("quality", "acceptable"), 0),
+            pixels,
+        )
+
+    candidates.sort(key=priority, reverse=True)
+    photos = [row["public_url"] for row in candidates]
+    if use_legacy:
+        registered = {row.get("public_url") for row in media if _tile_photo_url(row.get("public_url"))}
+        photos.extend(url for url in product.get("images") or [] if _tile_photo_url(url) and url not in registered)
+    return list(dict.fromkeys(photos))
+
+
+def _tile_design_identity(product: dict) -> tuple[str, str]:
+    return (
+        " ".join(str(product.get("name") or "").casefold().split()),
+        " ".join(str(product.get("colour") or product.get("color") or "").casefold().split()),
+    )
+
+
+def resolve_tile_product_photos(product: dict, snapshot: CatalogSnapshot) -> tuple[list[str], bool]:
+    """Resolve a SKU's product photos, then approved photos shared by its tile design."""
+    # Catalogue placements may override the display name. Use the canonical
+    # product for comparing design identity with the rest of the family.
+    product = getattr(snapshot, "product_by_id", {}).get(product["id"], product)
+    exact_media = snapshot.media_rows_by_product.get(product["id"], ())
+    exact = _ordered_tile_photo_urls(product, exact_media)
+    if not product.get("family_key"):
+        return exact, False
+
+    def with_fallback(photos: list[str]) -> tuple[list[str], bool]:
+        distinct = [url for url in photos if url not in exact]
+        return ([*exact, *distinct[:1]], False) if exact else (distinct, bool(distinct))
+
+    shared_media = tuple(
+        row for row in getattr(snapshot, "media_rows_by_family", {}).get(product["family_key"], ())
+        if not row.get("product_id") and row.get("brand_id") == product.get("brand_id")
+    )
+    shared = _ordered_tile_photo_urls(product, shared_media, use_legacy=False)
+    if any(url not in exact for url in shared):
+        return with_fallback(shared)
+
+    design = _tile_design_identity(product)
+    if not design[0]:
+        return exact, False
+    finish = str(product.get("finish") or "").strip().casefold()
+    siblings = [sibling for sibling in _family_siblings(snapshot, product)
+                if sibling["id"] != product["id"] and sibling.get("active") is not False
+                and not sibling.get("catalog_deleted_at") and _tile_design_identity(sibling) == design
+                and (not exact or str(sibling.get("finish") or "").strip().casefold() == finish)]
+    # Prefer the same finish, then the same size, before another photograph of
+    # this verified design. Never borrow photos based on a family label alone.
+    siblings.sort(key=lambda sibling: (
+        str(sibling.get("finish") or "").strip().casefold() != finish,
+        _normalise_size(_product_size(sibling)) != _normalise_size(_product_size(product)),
+        sibling.get("sku") or "",
+    ))
+    for sibling in siblings:
+        photos = _ordered_tile_photo_urls(sibling, snapshot.media_rows_by_product.get(sibling["id"], ()))
+        if any(url not in exact for url in photos):
+            return with_fallback(photos)
+    return exact, False
+
+
 def hydrate_product(product: dict, snapshot: CatalogSnapshot) -> dict:
     product = _normalise_tile_price_unit(product)
     out = {key: copy.deepcopy(value) for key, value in product.items() if not key.startswith(("_", "custom_"))}
     out["price_unknown"] = product.get("price_status") == "unspecified"
     _apply_media(out, snapshot)
+    if product.get("floor_id") == _TILE_FLOOR_ID:
+        photos, is_fallback = resolve_tile_product_photos(product, snapshot)
+        out.update(product_image_urls=photos, product_image_is_fallback=is_fallback)
     _hydrate_concealed_part(out, snapshot)
-    _hydrate_variants(out, snapshot)
+    summaries = _hydrate_variants(out, snapshot)
     out["configuration_options"] = _configuration_options(product, snapshot)
     out.update(_size_metadata(product, snapshot))
-    out["family_variants"] = _family_variants(product, snapshot)
+    out["family_variants"] = _family_variants(product, snapshot, summaries)
     return out
 
 
@@ -1235,9 +1335,11 @@ async def resolve_size_variant(
     # size should retain the closest equivalent of the currently selected
     # finish when available, but must still resolve an existing SKU when that
     # finish is not offered in the requested size.
-    preference_fields = ("finish", "finish_code", "colour", "variant_label")
+    source_finish = str(source.get("finish") or "").strip().casefold()
+    preference_fields = ("finish_code", "colour", "variant_label")
     candidates.sort(key=lambda row: (
         row["id"] != source["id"],
+        bool(source_finish and str(row.get("finish") or "").strip().casefold() != source_finish),
         -sum(
             1 for field in preference_fields
             if source.get(field) not in (None, "") and row.get(field) == source.get(field)
@@ -1406,7 +1508,10 @@ async def list_family_groups(
         )
         if sample_product and group.get("catalog_entry"):
             sample_product = {**sample_product, "category_id": group["category_id"], "catalog_entry": group["catalog_entry"]}
-        group["sample_image"] = _primary_product_image(snapshot, group["sample_product_id"])
+        group["sample_image"] = (
+            group["variants"][0]["image"] if group.get("floor_id") == _TILE_FLOOR_ID
+            else _primary_product_image(snapshot, group["sample_product_id"])
+        )
         group["configuration_options"] = _configuration_options(sample_product, snapshot) if sample_product else []
         family_products = (
             (_family_siblings(snapshot, sample_product) or [sample_product])
@@ -1649,7 +1754,7 @@ async def family_detail(family_key: str, floor_ids: Optional[list[str]] = None) 
         "variant_count": len(products), "variants": variants, "gallery": gallery,
         **_size_metadata_for_products(products),
         "specs_union": specs_union,
-        "hero_image_url": next(
+        "hero_image_url": variants[0]["image"] if first.get("floor_id") == _TILE_FLOOR_ID else next(
             (item["url"] for item in gallery if item.get("is_primary")),
             gallery[0]["url"] if gallery else None,
         ),
@@ -1756,11 +1861,13 @@ async def media_for_product(product_id: str, floor_ids: Optional[list[str]] = No
     return _dedup_media(rows)
 
 
-async def snapshot_for_product_ids(product_ids: list[str], floor_ids: Optional[list[str]] = None) -> CatalogSnapshot:
+async def snapshot_for_product_ids(
+    product_ids: list[str], floor_ids: Optional[list[str]] = None, *, include_inactive: bool = False,
+) -> CatalogSnapshot:
     """Batch media ownership for quotation/purchase consumers in either mode."""
     # A small document page must not wait for a cold, full-catalog rebuild.
     snapshot = _snapshot_override.get() or _snapshot
-    if snapshot is not None and not getattr(snapshot, "database_backed", False):
+    if not include_inactive and snapshot is not None and not getattr(snapshot, "database_backed", False):
         return await get_catalog_snapshot()
     from services.catalog_database import context
     return await context([], product_ids=product_ids, floor_ids=floor_ids)

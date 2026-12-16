@@ -239,6 +239,15 @@ async def upload_diagram_media(
     return Product(**updated)
 
 
+async def _publish_media_change(floor_id: str) -> None:
+    if floor_id == "ground-floor":
+        # Catalogue and Tiles exports use the same snapshot. A successful
+        # image edit must publish before subsequent preview or PDF requests.
+        await catalog_service.refresh_after_product_creation()
+    else:
+        catalog_service.schedule_catalog_refresh()
+
+
 @router.post("/products/{product_id}/media", response_model=ProductMedia)
 async def upload_product_media(
     product_id: str,
@@ -271,7 +280,7 @@ async def upload_product_media(
         )
     except ProductImageNormalizationError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
-    catalog_service.schedule_catalog_refresh()
+    await _publish_media_change(floor_id)
     return doc
 
 
@@ -303,7 +312,7 @@ async def replace_product_media(
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     if not doc:
         raise HTTPException(status_code=404, detail="Media not found")
-    catalog_service.schedule_catalog_refresh()
+    await _publish_media_change(floor_id)
     return doc
 
 
@@ -341,17 +350,17 @@ async def upload_family_media(
         )
     except ProductImageNormalizationError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
-    catalog_service.schedule_catalog_refresh()
+    await _publish_media_change(floor_inherit(sample))
     return doc
 
 
 @router.delete("/media/{media_id}")
 async def delete_media(media_id: str, user: UserPublic = Depends(require_min_role("purchase"))):
-    await _assert_media_access(media_id, user)
+    doc = await _assert_media_access(media_id, user)
     ok = await media_service.delete_media(media_id, actor=user)
     if not ok:
         raise HTTPException(status_code=404, detail="Media not found")
-    catalog_service.schedule_catalog_refresh()
+    await _publish_media_change(doc["floor_id"])
     return {"ok": True}
 
 
@@ -379,5 +388,5 @@ async def patch_media(
             floor_id=doc["floor_id"], brand_id=doc.get("brand_id"),
             keep_id=media_id,
         )
-    catalog_service.schedule_catalog_refresh()
+    await _publish_media_change(doc["floor_id"])
     return {"ok": True}
