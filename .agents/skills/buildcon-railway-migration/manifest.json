@@ -1,0 +1,13 @@
+{
+  "application": "BuildCon House",
+  "repository": "GitHub: luvop2510/buildconhouse",
+  "frontend": "Vercel: https://buildconhouse.in",
+  "backend": "Railway",
+  "database": "External MongoDB Atlas; retain its current connection unless an explicit database migration is authorized",
+  "media": "External Cloudflare R2 (user-confirmed); keep existing buckets and keys, verify inventories, checksums, and representative downloads",
+  "persistent_railway_volume": "Not required for the confirmed Atlas/R2 architecture; re-discover live volumes each migration",
+  "deployment_config": ["backend/Dockerfile", "backend/railway.json", "docs/deployment/current-backend.json"],
+  "verification": ["backend/scripts/predeploy_backend_gate.py", "backend/scripts/predeploy_media_integrity.py", "backend/scripts/verify_backup_source.py"],
+  "backup_note": "backend/scripts/backup_db.py excludes MongoDB _id and is not sufficient alone for an ID-preserving migration; use native mongodump/mongorestore if database data moves",
+  "secrets": "Discover variable names and transfer values through authorized platform controls only; never store them in this manifest"
+}
