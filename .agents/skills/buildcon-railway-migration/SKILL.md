@@ -1,7 +1,6 @@
 ---
 name: buildcon-railway-migration
 description: Safely prepare, migrate, verify, cut over, resume, or roll back BuildCon House Railway production using discovered account identities and repository runbooks.
-argument-hint: "[prepare|backup|migrate|verify|cutover|rollback|resume]"
 ---
 
 # BuildCon Railway migration
