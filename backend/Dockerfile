@@ -13,13 +13,18 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 
 WORKDIR /app
 
+COPY requirements-prod.txt .
+# Pillow is temporarily built from a pinned upstream fix. Keep only runtime
+# codecs in the final image and verify them after removing the compiler.
 RUN apt-get update \
     && apt-get install -y --no-install-recommends curl fonts-dejavu-core \
-    && rm -rf /var/lib/apt/lists/*
-
-COPY requirements-prod.txt .
-RUN python -m pip install --upgrade pip==26.2.2 \
-    && python -m pip install -r requirements-prod.txt
+        libjpeg62-turbo zlib1g libwebp7 libwebpdemux2 libwebpmux3 libfreetype6 liblcms2-2 libopenjp2-7 libtiff6 \
+        gcc libc6-dev libjpeg-dev zlib1g-dev libwebp-dev libfreetype-dev liblcms2-dev libopenjp2-7-dev libtiff-dev \
+    && python -m pip install --upgrade pip==26.2.2 \
+    && python -m pip install -r requirements-prod.txt \
+    && apt-get purge -y --auto-remove gcc libc6-dev libjpeg-dev zlib1g-dev libwebp-dev libfreetype-dev liblcms2-dev libopenjp2-7-dev libtiff-dev \
+    && rm -rf /var/lib/apt/lists/* \
+    && python -c 'from PIL import features; assert all(features.check(c) for c in ("jpg", "zlib", "webp", "freetype2", "libtiff"))'
 
 # Allowlist runtime code and assets.  Do not copy the build context wholesale:
 # local environments, reports and credentials must never enter an image layer.

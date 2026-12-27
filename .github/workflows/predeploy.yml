@@ -22,10 +22,10 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
-      - name: Install PDF visual regression renderer
+      - name: Install image libraries and PDF visual regression renderer
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends poppler-utils
+          sudo apt-get install -y --no-install-recommends poppler-utils libjpeg-dev zlib1g-dev libwebp-dev
       - name: Backend tests and dependency audit
         working-directory: backend
         # Unit tests stay hermetic; production secrets are used only by the
@@ -48,6 +48,9 @@ jobs:
           python -m pip install --upgrade pip==26.2.2
           pip install -r requirements-prod.txt pip-audit pytest pytest-asyncio pymupdf==1.28.0
           pip-audit -r requirements-prod.txt
+          # PyPI has no advisory record for unreleased builds. Check the installed Pillow version against OSV too.
+          python -c 'from importlib.metadata import version; print("pillow==" + version("pillow"))' > "$RUNNER_TEMP/pillow.txt"
+          pip-audit --strict --disable-pip --no-deps -s osv -r "$RUNNER_TEMP/pillow.txt"
           python -m pytest tests/unit -q
       - name: Frontend checks, tests, build and bundle budget
         working-directory: .

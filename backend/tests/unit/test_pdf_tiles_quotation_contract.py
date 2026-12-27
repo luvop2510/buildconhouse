@@ -3,6 +3,7 @@
 from io import BytesIO
 
 from PIL import Image
+import pymupdf
 from pypdf import PdfReader
 import pytest
 
@@ -74,13 +75,13 @@ def test_tiles_pdf_keeps_large_amounts_and_currency_header_on_single_lines():
                    "box_sqft": 100, "offer_rate": 123456.789, "quantity_unit": "Box"}],
         "subtotal": 24691357.8, "grand_total": 24691357.8,
     }, {"name": "Large Amount Contract"})
-    pages = PdfReader(BytesIO(pdf)).pages
-    detail_lines = [line.strip() for line in (pages[1].extract_text() or "").splitlines()]
     symbol = "₹" if pdf_generator.RUPEE_FONT else "Rs."
-    assert f"TOTAL ({symbol})" in detail_lines
-    assert f"{symbol} 2,46,91,357.80" in detail_lines
-    assert f"{symbol} 1,23,45,678.90" in detail_lines
-    assert f"{symbol} 1,23,456.79" in detail_lines
+    with pymupdf.open(stream=pdf, filetype="pdf") as document:
+        detail_lines = document[1].get_text().splitlines()
+    # Adjacent rates can share a baseline. Each full amount must fit on one line.
+    for value in ("TOTAL ({})", "{} 2,46,91,357.80", "{} 1,23,45,678.90", "{} 1,23,456.79"):
+        expected = value.format(symbol)
+        assert any(expected in line for line in detail_lines), expected
 
 
 def test_tiles_pdf_renders_piece_as_the_quantity_unit():

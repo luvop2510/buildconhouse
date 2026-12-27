@@ -7,6 +7,7 @@ import shutil
 import subprocess
 
 from PIL import Image as PILImage
+import pymupdf
 from pypdf import PdfReader
 import pytest
 
@@ -225,8 +226,9 @@ def test_discounted_pdf_keeps_currency_digits_and_mrp_headers_on_single_lines(mo
          "include_dimensions": include_dimensions, "subtotal": 24691357.8, "grand_total": 22222222.02},
         {"name": "Single Line"},
     )
-    text = PdfReader(BytesIO(pdf)).pages[1].extract_text() or ""
-    lines = [line.strip() for line in text.splitlines()]
+    # pypdf 7 joins adjacent cells on the same baseline. Inspect rendered lines instead.
+    with pymupdf.open(stream=pdf, filetype="pdf") as document:
+        lines = [line.strip() for line in document[1].get_text().splitlines()]
     assert "MRP" in lines
     assert "MRP TOTAL" in lines
     prefix = "₹" if pdf_generator.RUPEE_FONT else "Rs."

@@ -17,11 +17,12 @@ passlib==1.7.4
 httpx==0.28.1
 boto3==1.43.39
 openpyxl==3.1.5
-pillow==13.0.0
+# Upstream fix for GHSA-rr9w-vmjp-9cg9. Return to a PyPI wheel when released.
+pillow @ https://github.com/python-pillow/Pillow/archive/f1d7ae17507a9131ee5f7599dd045a6ef4d40e08.zip#sha256=bf58f4274c3f6e80a33aa2dee3c5211974a3775107c28717bbf1984c8f8436ec
 python-multipart==0.0.32
 email-validator==2.3.0
 reportlab==5.0.0
-pypdf==6.21.4
+pypdf==7.4.2
 numpy==2.4.6
 imagecodecs==2026.3.6
 sentry-sdk[fastapi]==2.64.0
