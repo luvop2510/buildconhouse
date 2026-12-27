@@ -1,0 +1,3 @@
+## 2026-12-27
+
+The user requested simpler phone and tablet layouts, faster interaction, bug fixes and a GitHub push. We shortened Today and Customers, grouped phone destinations in a grid, kept the active page visible and reused customer search keys and unchanged rows. The dashboard search now replaces a failed response on success, and the task arrow belongs to the tap target. In the 320px Chromium fixture, the first customer task moved 196px higher. Test the arrow itself and retry the same query after clearing an error. Browser emulation does not verify physical keyboards. No specific design preference was endorsed.

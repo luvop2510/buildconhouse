@@ -463,11 +463,19 @@ function PhoneBar() {
         onPress={() => { setMoreOpen(false); setTimeout(palette.open, 200); }} style={styles.moreRow}>
         <Feather name="search" size={18} color={color.inkMid} /><Text style={styles.moreLabel}>Search everything</Text>
       </Pressable> : null}
-      {more.map(item => <WorkspaceLink href={item.href} key={item.href} accessibilityRole="link" accessibilityLabel={item.label}
-        {...(Platform.OS === "web" ? { title: item.label } : {})}
-        onPress={() => { setMoreOpen(false); router.push(item.href as any); }} style={styles.moreRow}>
-        <Feather name={item.icon} size={18} color={color.inkMid} /><Text style={styles.moreLabel}>{item.label}</Text>
-      </WorkspaceLink>)}
+      <View style={styles.destinations}>
+        {more.map(item => {
+          const active = isActive(item);
+          return <WorkspaceLink href={item.href} key={item.href} accessibilityRole="link" accessibilityLabel={item.label}
+            aria-current={active ? "page" : undefined} accessibilityState={{ selected: active }}
+            {...(Platform.OS === "web" ? { title: item.label } : {})}
+            onPress={() => { setMoreOpen(false); router.push(item.href as any); }}
+            style={({ pressed }) => [styles.destination, active && styles.destinationActive, pressed && { opacity: 0.65 }]}>
+            <Feather name={item.icon} size={18} color={active ? color.action : color.inkMid} />
+            <Text style={[styles.moreLabel, active && { color: color.action, fontWeight: "600" }]}>{item.label}</Text>
+          </WorkspaceLink>;
+        })}
+      </View>
       <Hairline />
       <View style={[styles.moreRow, { height: 'auto', minHeight: 56 }]}><Avatar name={employeeDisplayName(staff?.full_name)} />
         <View style={{ flex: 1 }}><Text style={styles.moreLabel}>{employeeDisplayName(staff?.full_name)}</Text><Text style={{ color: color.inkMid }}>{roleLabels[staff?.role || '']}</Text></View>
@@ -744,6 +752,13 @@ const styles = StyleSheet.create({
   navLoadingIcon: { width: 20, height: 20, borderRadius: 10, backgroundColor: color.sunken },
   navLoadingFab: { width: 44, height: 44, borderRadius: 22, marginTop: -16 },
   navLoadingLabel: { width: 26, height: 7, borderRadius: 4, backgroundColor: color.sunken },
+  destinations: { flexDirection: "row", flexWrap: "wrap", gap: space.x2, paddingVertical: space.x2 },
+  destination: {
+    width: "48%", minWidth: 124, flexGrow: 1, flexDirection: "row", alignItems: "center",
+    minHeight: 52, gap: space.x2, padding: space.x2, borderRadius: radius.md,
+    borderWidth: layout.hairline, borderColor: color.line, backgroundColor: color.surface,
+  },
+  destinationActive: { backgroundColor: color.accentTint, borderColor: color.accentBorder },
   moreRow: {
     flexDirection: "row", alignItems: "center", gap: 12,
     minHeight: 48, paddingVertical: 10, paddingHorizontal: 4,

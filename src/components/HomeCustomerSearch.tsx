@@ -53,38 +53,42 @@ function CurrentRecord({ record, open }: { record: RecordView; open: () => void 
 }
 
 /** The Home lookup searches every permitted floor, independent of Today filters. */
-export function HomeCustomerSearch() {
+export const HomeCustomerSearch = React.memo(function HomeCustomerSearch() {
   const { staff } = useAuth();
   const { floors, selectedFloorId } = useFloorAccess();
   const [search, setSearch] = useState("");
   const [page, setPage] = useState(1);
   const [revision, setRevision] = useState(0);
   const [selected, setSelected] = useState<CustomerMatch | null>(null);
-  const [response, setResponse] = useState<{ key: string; value: Result } | null>(null);
-  const [failure, setFailure] = useState<{ key: string; message: string } | null>(null);
+  const [response, setResponse] = useState<{ key: string; value?: Result; message?: string } | null>(null);
   const term = search.trim();
-  const accessKey = JSON.stringify([staff?.id, staff?.role, staff?.custom_access, staff?.access_profile, staff?.access_grants, selectedFloorId, revision]);
-  const queryKey = JSON.stringify([accessKey, term, page]);
+  const queryKey = JSON.stringify([staff?.id, staff?.role, staff?.custom_access, staff?.access_profile, staff?.access_grants, selectedFloorId, revision, term, page]);
   const result = response?.key === queryKey ? response.value : null;
-  const error = failure?.key === queryKey ? failure.message : null;
+  const error = response?.key === queryKey ? response.message : null;
+  const changeSearch = (value: string) => {
+    if (value.trim() !== term) setResponse(null);
+    setSearch(value);
+    setPage(1);
+  };
   const floorNames = useMemo(() => Object.fromEntries((floors || []).map(floor => [floor.id, floor.name])), [floors]);
   useEffect(() => subscribeApiCacheInvalidation(() => { setRevision(value => value + 1); }), []);
   useEffect(() => {
+    if (!term || !staff?.id) return;
     const controller = new AbortController();
-    if (!term || !staff?.id) return () => controller.abort();
     const timer = setTimeout(() => {
       void api.get<Result>(`/customer-search?search=${encodeURIComponent(term)}&page=${page}&limit=20`, { cacheMs: 0, signal: controller.signal })
         .then(value => { if (!controller.signal.aborted) setResponse({ key: queryKey, value }); })
-        .catch(cause => { if (!controller.signal.aborted) setFailure({ key: queryKey, message: cause?.detail || cause?.message || "Please try again." }); });
+        .catch(cause => { if (!controller.signal.aborted) setResponse({ key: queryKey, message: cause?.detail || cause?.message || "Please try again." }); });
     }, 250);
     return () => { clearTimeout(timer); controller.abort(); };
   }, [queryKey, term, page, staff?.id]);
-  return <View testID="home-customer-search"><Surface style={{ gap: space.x3 }}>
-<Txt v="heading">Find a customer</Txt>
-    <SearchField accessibilityLabel="Search customers across all permitted floors" testID="home-customer-search-input" placeholder="Customer name or phone number" maxLength={200} value={search} onChangeText={value => { setSearch(value); setPage(1); }} onClear={() => { setSearch(""); setPage(1); }} />
-    <Txt v="caption" tone="soft">Find customer details and their current work across your permitted departments.</Txt>
-    {!term ? null : error ? <ErrorState title="Customer search unavailable" subtitle={error} onRetry={() => setRevision(value => value + 1)} /> : !result ? <LoadingState label="Searching customers…" /> : <>
-      <View accessibilityLiveRegion="polite"><Txt v="caption" tone="soft">{result.total} matching customers{result.total > 20 ? ` · Page ${page}` : ""}</Txt></View>
+  return <View testID="home-customer-search" style={{ gap: space.x2 }}>
+    <SearchField accessibilityLabel="Search customers across all permitted floors" testID="home-customer-search-input"
+      placeholder="Customer name or phone" maxLength={200} value={search} autoCorrect={false} returnKeyType="search"
+      onChangeText={changeSearch} onClear={() => changeSearch("")} />
+    {!term ? null : error ? <ErrorState title="Customer search unavailable" subtitle={error} onRetry={() => setRevision(value => value + 1)} /> : !result ?
+      <View accessibilityLiveRegion="polite"><Txt v="sub" tone="soft">Searching customers…</Txt></View> : <>
+      <View accessibilityLiveRegion="polite"><Txt v="caption" tone="soft">{result.total} matching {result.total === 1 ? "customer" : "customers"}{result.total > 20 ? ` · Page ${page}` : ""}</Txt></View>
       {!result.rows.length ? <EmptyState title="No matching customers" subtitle="Try another name or part of a phone number." /> : result.rows.map(match => <Pressable key={`${match.kind}:${match.floor_id}:${match.id}`} accessibilityRole="button" accessibilityLabel={`View ${match.name}, ${floorLabel(match.floor_id, floorNames)}`} testID={`home-customer-result-${match.kind}-${match.id}`} onPress={() => setSelected(match)} style={({ pressed }) => ({ minHeight: 72, padding: space.x3, borderWidth: 1, borderColor: color.line, borderRadius: radius.md, backgroundColor: pressed ? color.hoverWash : color.surface, gap: space.x1 })}>
         <Txt v="bodyMid">{match.name}</Txt><Txt v="sub">{[displayPhone(match), ...(match.floor_ids || [match.floor_id]).map(id => floorLabel(id, floorNames))].filter(Boolean).join(" · ")}</Txt>
       </Pressable>)}
@@ -93,8 +97,8 @@ export function HomeCustomerSearch() {
     <Sheet scroll visible={!!selected} title={selected?.name || "Customer profile"} onClose={() => setSelected(null)} testID="home-customer-profile">
       {selected ? <CustomerProfile selected={selected} onOpen={() => setSelected(null)} /> : null}
     </Sheet>
-  </Surface></View>;
-}
+  </View>;
+});
 
 export function CustomerProfile({ selected, onOpen }: { selected: ProfileSource; onOpen?: () => void }) {
   const { staff } = useAuth();

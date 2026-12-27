@@ -25,6 +25,7 @@ function load(path) {
 }
 const visuals = load('src/design/kitchenStageColors.ts');
 modules['@/src/design/kitchenStageColors'] = visuals;
+modules['@/src/utils/quotationStatus'] = load('src/utils/quotationStatus.ts');
 const expected = { lead: '#64748B', visit: '#F59E0B', design: '#8B5CF6', quotation: '#06B6D4',
   order: '#2563EB', production: '#F97316', installation: '#14B8A6', completed: '#22C55E' };
 for (const [stage, colour] of Object.entries(expected)) assert.equal(visuals.kitchenStageColor(stage), colour);

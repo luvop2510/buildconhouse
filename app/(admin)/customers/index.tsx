@@ -1,11 +1,8 @@
 import { formatDepartmentPhone } from "@/src/utils/phone";
 // Customers list — DS-aligned rebuild.
-// Uses PageHeader, HeroBanner stat row, filter chips, SearchField, and a
-// unified customer-card language shared with quotations/purchases/payments.
-import { Disclosure } from "@/src/design/Disclosure";
 import Feather from "@expo/vector-icons/Feather";
 import { useFocusEffect, useLocalSearchParams, useRouter } from "expo-router";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useMemo, useRef, useState } from "react";
 import { Pressable, ScrollView, StyleSheet, View } from "react-native";
 import { Text } from "@/src/components/AppText";
 import { SafeAreaView } from "react-native-safe-area-context";
@@ -14,7 +11,7 @@ import { api } from "@/src/api/client";
 import { useBp } from "@/src/design/responsive";
 import {
   Avatar, Badge, Button, Chip, EmptyState, IconButton, PageHeader,
-  SearchField, Skeleton, StatTile, MobileFilterSection,
+  SearchField, Skeleton,
 } from "@/src/components/ds";
 import { colors, icon as iconSize, radius, spacing, type } from "@/src/theme/tokens";
 import { useAuth } from "@/src/state/auth";
@@ -42,7 +39,7 @@ export default function Customers() {
   const router = useRouter();
   const { view } = useLocalSearchParams<{ view?: string }>();
   const completed = view === "completed";
-  const { isDesktop, isPhone } = useBp();
+  const { isDesktop, isPhone, gutter } = useBp();
   const { staff } = useAuth();
   const canDeleteCustomers = useCustomerDeleteAccess();
   const { selectedFloorId } = useFloorAccess();
@@ -58,6 +55,7 @@ export default function Customers() {
   const load = useCallback(() => {
     if (!selectedFloorId) return;
     const id = ++requestId.current;
+    setVisibleCount(CUSTOMER_RENDER_BATCH);
     setItems(null);
     setLoadError(false);
     api.get<Customer[]>(`/customers?confirmed_only=true&completion=${completed ? "completed" : "active"}`).then(
@@ -67,16 +65,21 @@ export default function Customers() {
   }, [selectedFloorId, completed]);
   useFocusEffect(useCallback(() => { load(); return () => { requestId.current += 1; }; }, [load]));
 
-  const filtered = useMemo(() => (items || []).filter((c) => {
-    if (!q) return true;
-    const needle = q.toLowerCase();
-    return `${c.name} ${c.company || ""} ${c.email} ${c.phone || ""} ${formatDepartmentPhone(c.phone, selectedFloorId)} ${c.city || ""}`.toLowerCase().includes(needle);
-  }), [items, q, selectedFloorId]);
+  const needle = q.trim().toLowerCase();
+  // Format each phone and normalize each search key once per list, not per keystroke.
+  const searchKeys = useMemo(() => items?.map(c =>
+    [c.name, c.company, c.email, c.phone, formatDepartmentPhone(c.phone, selectedFloorId), c.city]
+      .filter(Boolean).join(" ").toLowerCase()
+  ), [items, selectedFloorId]);
+  const filtered = useMemo(() => {
+    if (!items || !searchKeys) return [];
+    return needle ? items.filter((_, index) => searchKeys[index].includes(needle)) : items;
+  }, [items, needle, searchKeys]);
 
-  // Keep the mobile scroll surface light even when the legacy list endpoint
-  // returns hundreds of accounts. Search/filter changes always begin at the
-  // most relevant results, while the operator can reveal the rest explicitly.
-  useEffect(() => { setVisibleCount(CUSTOMER_RENDER_BATCH); }, [q, completed]);
+  const changeSearch = (value: string) => {
+    setQ(value);
+    setVisibleCount(CUSTOMER_RENDER_BATCH);
+  };
   const visibleCustomers = filtered.slice(0, visibleCount);
   const exportCustomers = async () => {
     try {
@@ -94,51 +97,35 @@ export default function Customers() {
   };
   const pageHeader = <PageHeader
     title={isTileDeliveryLookup ? "Customer delivery lookup" : completed ? "100% Customers" : "Customers"}
-    subtitle={loadError ? "Customer data is unavailable" : items ? (isTileDeliveryLookup ? "Choose a customer to view their Ground Floor tile order and dispatch status." : `${items.length} ${completed ? "100% completed" : "active confirmed-order"} customers`) : "Loading customers…"}
-    overline={isTileDeliveryLookup ? "GROUND FLOOR · READ ONLY" : "CRM"}
-    actions={!isTileDeliveryLookup ? <Button icon="plus" label="Add Customer" variant="primary" size="md"
-      onPress={() => router.push("/(admin)/customers/new" as any)} /> : undefined}
+    subtitle={loadError ? "Customer data is unavailable" : items ? (isTileDeliveryLookup ? "Choose a customer to view their Ground Floor tile order and dispatch status." : `${needle ? filtered.length + " of " : ""}${items.length} ${completed ? "completed" : "active"} customers`) : "Loading customers…"}
+    overline={isTileDeliveryLookup ? "GROUND FLOOR · READ ONLY" : undefined}
+    actions={!isTileDeliveryLookup ? <>
+      <Button icon="plus" label={isPhone ? "Add" : "Add Customer"} variant="primary" size="md"
+      onPress={() => router.push("/(admin)/customers/new" as any)} />
+      <Button icon="download" label="Export Excel" variant="secondary" size="md"
+        testID="customers-export-excel"
+        disabled={!filtered.length} onPress={() => void exportCustomers()} />
+    </> : undefined}
     embedded={isPhone}
   />;
 
   return (
     <SafeAreaView style={{ flex: 1, backgroundColor: colors.surface }} edges={isPhone ? [] : ["top"]}>
       {!isPhone ? pageHeader : null}
-      <ScrollView contentContainerStyle={[styles.content, isPhone && styles.contentPhone]}>
+      <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={[styles.content, { paddingHorizontal: gutter }, isPhone && styles.contentPhone]}>
         {isPhone ? pageHeader : null}
-        <Disclosure title="Customer summary" summary="Customer totals">
-        {/* Stats */}
-        <View style={[styles.statsRow, !isDesktop && styles.statsRowMobile]}>
-          <StatTile
-            label="Total Customers"
-            value={items ? items.length : "—"}
-            icon="users"
-            tone="brand"
-            sub={completed ? "100% completed orders" : "Active confirmed orders"}
-            onPress={() => { setQ(""); setVisibleCount(CUSTOMER_RENDER_BATCH); }}
-            dense={isPhone}
-            style={isPhone ? styles.statPhone : undefined}
-          />
-        </View>
-
-        </Disclosure>
-
-        {/* Toolbar */}
-        <View style={{ gap: spacing.md }}>
-          <MobileFilterSection testID="customers-filters">
+        <View style={{ gap: spacing.sm }}>
           <SearchField
             value={q}
-            onChangeText={setQ}
-            onClear={() => setQ("")}
-            placeholder="Search customers, cities, companies…"
+            onChangeText={changeSearch}
+            onClear={() => changeSearch("")}
+            placeholder="Search customers…"
             testID="customers-search"
           />
           <View style={{ flexDirection: "row", flexWrap: "wrap", gap: spacing.sm }}>
-            <Chip label="Active customers" active={!completed} testID="customers-active-tab" onPress={() => router.push("/(admin)/customers" as any)} />
-            <Chip label="100% Customers" active={completed} testID="customers-completed-tab" onPress={() => router.push("/(admin)/customers?view=completed" as any)} />
+            <Chip label="Active" active={!completed} testID="customers-active-tab" onPress={() => completed && router.push("/(admin)/customers" as any)} />
+            <Chip label="Completed" active={completed} testID="customers-completed-tab" onPress={() => !completed && router.push("/(admin)/customers?view=completed" as any)} />
           </View>
-          </MobileFilterSection>
-          {!isTileDeliveryLookup ? <Pressable accessibilityRole="button" accessibilityLabel="Export filtered customer accounts to Excel" testID="customers-export-excel" disabled={!filtered.length} onPress={() => void exportCustomers()} style={[styles.exportButton, !filtered.length && { opacity: .45 }]}><Feather name="download" size={16} color={colors.brand} /><Text style={styles.exportText}>Export customer accounts .xlsx</Text></Pressable> : null}
         </View>
 
         {/* List */}
@@ -166,77 +153,15 @@ export default function Customers() {
                 variant="secondary"
                 size="sm"
                 icon="x"
-                onPress={() => { setQ(""); }}
+                onPress={() => { changeSearch(""); }}
               />
             }
           />
         ) : (
           <View style={{ gap: spacing.sm }}>
             {visibleCustomers.map((c) => (
-              <Pressable
-                key={c.id}
-                testID={`customer-${c.id}`}
-                onPress={() => router.push((
-                  isTileDeliveryLookup
-                    ? `/(admin)/tiles/orders?tab=customer&customer_id=${encodeURIComponent(c.id)}`
-                    : `/(admin)/customers/${c.id}`
-                ) as any)}
-                style={({ pressed, hovered }: any) => [
-                  styles.card,
-                  !isDesktop && styles.cardMobile,
-                  {
-                    backgroundColor: pressed ? colors.surfaceTertiary
-                      : hovered ? colors.surfaceSubtle
-                      : colors.surfaceSecondary,
-                    borderColor: hovered ? colors.borderStrong : colors.border,
-                  },
-                ]}
-              >
-                <View style={[styles.customerMain, !isDesktop && styles.customerMainMobile]}>
-                <Avatar name={c.name} size={44} tone="brand" />
-                <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
-                  <Text numberOfLines={isDesktop ? 1 : 2} style={type.titleSm}>{c.name}</Text>
-                  <View style={{ flexDirection: "row", alignItems: "center", gap: spacing.sm, flexWrap: "wrap" }}>
-                    {c.email ? <Text style={type.caption} numberOfLines={isDesktop ? 1 : 2}>{c.email}</Text> : null}
-                    {c.phone && selectedFloorId !== KITCHEN_FLOOR_ID ? (
-                      <>
-                        {c.email ? <View style={styles.dot} /> : null}
-                        <Text style={type.caption}>{formatDepartmentPhone(c.phone, selectedFloorId)}</Text>
-                      </>
-                    ) : null}
-                    {c.city ? (
-                      <>
-                        {c.email || (c.phone && selectedFloorId !== KITCHEN_FLOOR_ID) ? <View style={styles.dot} /> : null}
-                        <Text style={type.caption} numberOfLines={isDesktop ? 1 : 2}>{c.city}</Text>
-                      </>
-                    ) : null}
-                  </View>
-                </View>
-                </View>
-                  <View style={[{ alignItems: "flex-end", gap: spacing.sm, flexShrink: 0 }, !isDesktop && styles.customerActionsMobile]}>
-                    {c.purchase_completion_status === "completed" ? <Badge label="100% completed" tone="success" size="sm" /> : null}
-                  {!isTileDeliveryLookup ? <View style={{ flexDirection: "row", alignItems: "center", gap: spacing.xs }}>
-                    <IconButton
-                      icon="edit-2"
-                      onPress={() => router.push(`/(admin)/customers/${c.id}/edit` as any)}
-                      size={isDesktop ? 30 : 44}
-                      accessibilityLabel={`Edit ${c.name}`}
-                      testID={`edit-customer-${c.id}`}
-                    />
-                    {canDeleteCustomers ? (
-                      <IconButton
-                        icon="trash-2"
-                        onPress={() => setDeleteTarget(c)}
-                        size={isDesktop ? 30 : 44}
-                        tone="danger"
-                        accessibilityLabel={`Delete ${c.name}`}
-                        testID={`delete-customer-${c.id}`}
-                      />
-                    ) : null}
-                    <Feather name="chevron-right" size={iconSize.md} color={colors.onSurfaceMuted} />
-                  </View> : null}
-                </View>
-              </Pressable>
+              <CustomerRow key={c.id} customer={c} isDesktop={isDesktop} isPhone={isPhone} isTileDeliveryLookup={isTileDeliveryLookup}
+                selectedFloorId={selectedFloorId} canDeleteCustomers={canDeleteCustomers} onDelete={setDeleteTarget} />
             ))}
             {visibleCustomers.length < filtered.length ? (
               <Button
@@ -257,12 +182,78 @@ export default function Customers() {
   );
 }
 
+const CustomerRow = memo(function CustomerRow({
+  customer: c, isDesktop, isPhone, isTileDeliveryLookup, selectedFloorId, canDeleteCustomers, onDelete,
+}: {
+  customer: Customer;
+  isDesktop: boolean;
+  isPhone: boolean;
+  isTileDeliveryLookup: boolean;
+  selectedFloorId?: string | null;
+  canDeleteCustomers: boolean;
+  onDelete: (customer: Customer) => void;
+}) {
+  const router = useRouter();
+  const phone = selectedFloorId !== KITCHEN_FLOOR_ID && c.phone ? formatDepartmentPhone(c.phone, selectedFloorId) : "";
+
+  return (
+    <Pressable
+      testID={`customer-${c.id}`}
+      onPress={() => router.push((
+        isTileDeliveryLookup
+          ? `/(admin)/tiles/orders?tab=customer&customer_id=${encodeURIComponent(c.id)}`
+          : `/(admin)/customers/${c.id}`
+      ) as any)}
+      style={({ pressed, hovered }: any) => [
+        styles.card,
+        isPhone && styles.cardMobile,
+        {
+          backgroundColor: pressed ? colors.surfaceTertiary
+            : hovered ? colors.surfaceSubtle
+            : colors.surfaceSecondary,
+          borderColor: hovered ? colors.borderStrong : colors.border,
+        },
+      ]}
+    >
+      <View style={[styles.customerMain, isPhone && styles.customerMainMobile]}>
+        <Avatar name={c.name} size={44} tone="brand" />
+        <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
+          <Text numberOfLines={isDesktop ? 1 : 2} style={type.titleSm}>{c.name}</Text>
+          {phone || c.city ? <Text style={type.caption}>{[phone, c.city].filter(Boolean).join(" · ")}</Text> : null}
+          {c.email ? <Text style={type.caption} numberOfLines={isDesktop ? 1 : 2}>{c.email}</Text> : null}
+        </View>
+        {isPhone ? <Feather name="chevron-right" size={iconSize.md} color={colors.onSurfaceMuted} /> : null}
+      </View>
+      {!isTileDeliveryLookup || c.purchase_completion_status === "completed" ? <View style={[{ alignItems: "flex-end", gap: spacing.sm, flexShrink: 0 }, isPhone && styles.customerActionsMobile]}>
+        {c.purchase_completion_status === "completed" ? <Badge label="100% completed" tone="success" size="sm" /> : null}
+        {!isTileDeliveryLookup ? <View style={{ flexDirection: "row", alignItems: "center", gap: spacing.sm, marginLeft: "auto" }}>
+          <IconButton
+            icon="edit-2"
+            onPress={() => router.push(`/(admin)/customers/${c.id}/edit` as any)}
+            size={isDesktop ? 30 : 44}
+            accessibilityLabel={`Edit ${c.name}`}
+            testID={`edit-customer-${c.id}`}
+          />
+          {canDeleteCustomers ? (
+            <IconButton
+              icon="trash-2"
+              onPress={() => onDelete(c)}
+              size={isDesktop ? 30 : 44}
+              tone="danger"
+              accessibilityLabel={`Delete ${c.name}`}
+              testID={`delete-customer-${c.id}`}
+            />
+          ) : null}
+          {!isPhone ? <Feather name="chevron-right" size={iconSize.md} color={colors.onSurfaceMuted} /> : null}
+        </View> : null}
+      </View> : null}
+    </Pressable>
+  );
+});
+
 const styles = StyleSheet.create({
   content: { padding: spacing.xl, gap: spacing.lg, paddingBottom: spacing.xxxl },
-  contentPhone: { paddingHorizontal: spacing.md, paddingTop: spacing.lg, gap: spacing.md, paddingBottom: spacing.xxl },
-  statsRow: { flexDirection: "row", gap: spacing.md },
-  statsRowMobile: { flexWrap: "wrap" },
-  statPhone: { minWidth: "47%", flexBasis: "47%" },
+  contentPhone: { paddingTop: 0, gap: spacing.md, paddingBottom: spacing.xxl },
   card: {
     flexDirection: "row",
     alignItems: "center",
@@ -275,12 +266,6 @@ const styles = StyleSheet.create({
   },
   cardMobile: { flexDirection: "column", alignItems: "stretch", gap: spacing.sm },
   customerMain: { flex: 1, minWidth: 0, flexDirection: "row", alignItems: "center", gap: spacing.md },
-  customerMainMobile: { width: "100%", alignItems: "flex-start" },
-  customerActionsMobile: { width: "100%", flexDirection: "row", alignItems: "center", justifyContent: "space-between", paddingTop: spacing.xs, borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: colors.border },
-  exportButton: { minHeight: 44, alignSelf: "flex-start", flexDirection: "row", alignItems: "center", gap: spacing.sm, paddingHorizontal: spacing.md, borderWidth: 1, borderColor: colors.brandBorder, borderRadius: radius.md, backgroundColor: colors.brandTint },
-  exportText: { ...type.caption, color: colors.brand, fontWeight: "700" },
-  dot: {
-    width: 3, height: 3, borderRadius: 999,
-    backgroundColor: colors.onSurfaceSubtle,
-  },
+  customerMainMobile: { width: "100%", flex: undefined },
+  customerActionsMobile: { width: "100%", flexDirection: "row", flexWrap: "wrap", alignItems: "center", justifyContent: "space-between", paddingTop: spacing.xs, borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: colors.border },
 });
