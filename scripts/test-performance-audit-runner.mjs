@@ -128,6 +128,8 @@ try {
   audit('stability');
   for (const failure of ['verify-stability', 'summary']) { failAt = failure; assert.throws(() => audit('aggregate'), error => error.exitCode === 42); }
   const workflow = readFileSync(new URL('../.github/workflows/performance.yml', import.meta.url), 'utf8');
+  assert.ok(workflow.includes('group: performance-${{ github.event_name }}-${{ github.ref }}'),
+    'A pull request must not cancel the performance evidence for its branch push');
   assert.equal((workflow.match(/timeout-minutes: 20/g) || []).length, 4);
   assert.match(workflow, /performance:\n    if: always\(\)\n    needs: \[prepare, stability, timing\]/);
   assert.equal((workflow.match(/uses: actions\/upload-artifact@v4/g) || []).length, 4);

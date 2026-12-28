@@ -12,7 +12,7 @@ const project = 'prj_RuZWSvov1AkP2UDmWaea6925wWlU';
 // qualification uses a read-only observation inside the running deployment.
 export const KITCHEN_BINDING_PATH = '/api/health/kitchen-release-binding';
 export const EXISTING_SITE_DOMAIN = 'buildconhouse.in';
-export const RAILWAY_TARGET = Object.freeze({ project_id: '67eb19e3-d20a-4cb4-b6f4-dd44995e8f82', environment_id: '05676591-819b-4412-b178-18aa3819ec74', service_id: '478090fe-16a2-4a9e-b584-f8a989f902bd' });
+export const RAILWAY_TARGET = Object.freeze({ project_id: '273a408d-04d5-42d3-aaca-a63ffdb4902e', environment_id: 'b8784870-7455-4d29-aaeb-4c95f5cb4a90', service_id: '63cff561-6b78-4c73-8120-8e85b94f8b82' });
 export const KITCHEN_RELEASE_AUTHORITY = Object.freeze({
   thread_id: '01a15b3b-d46b-7d00-8f07-0eb1100c142c',
   exception_turn_id: '01a15dff-7167-73b0-a171-d76fbd4933bd',

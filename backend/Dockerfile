@@ -19,12 +19,12 @@ COPY requirements-prod.txt .
 RUN apt-get update \
     && apt-get install -y --no-install-recommends curl fonts-dejavu-core \
         libjpeg62-turbo zlib1g libwebp7 libwebpdemux2 libwebpmux3 libfreetype6 liblcms2-2 libopenjp2-7 libtiff6 \
-        gcc libc6-dev libjpeg-dev zlib1g-dev libwebp-dev libfreetype-dev liblcms2-dev libopenjp2-7-dev libtiff-dev \
+        gcc pkg-config libc6-dev libjpeg-dev zlib1g-dev libwebp-dev libfreetype-dev liblcms2-dev libopenjp2-7-dev libtiff-dev \
     && python -m pip install --upgrade pip==26.2.2 \
-    && python -m pip install -r requirements-prod.txt \
-    && apt-get purge -y --auto-remove gcc libc6-dev libjpeg-dev zlib1g-dev libwebp-dev libfreetype-dev liblcms2-dev libopenjp2-7-dev libtiff-dev \
+    && CFLAGS="-I/usr/include/$(gcc -print-multiarch)" python -m pip install -r requirements-prod.txt \
+    && apt-get purge -y --auto-remove gcc pkg-config libc6-dev libjpeg-dev zlib1g-dev libwebp-dev libfreetype-dev liblcms2-dev libopenjp2-7-dev libtiff-dev \
     && rm -rf /var/lib/apt/lists/* \
-    && python -c 'from PIL import features; assert all(features.check(c) for c in ("jpg", "zlib", "webp", "freetype2", "libtiff"))'
+    && python -c 'from PIL import features; missing = set(("jpg", "zlib", "webp", "freetype2", "libtiff")) - set(features.get_supported()); assert not missing, missing'
 
 # Allowlist runtime code and assets.  Do not copy the build context wholesale:
 # local environments, reports and credentials must never enter an image layer.

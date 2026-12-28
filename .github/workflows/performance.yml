@@ -9,7 +9,8 @@ permissions:
   contents: read
 
 concurrency:
-  group: performance-${{ github.head_ref || github.ref_name }}
+  # Push and PR runs verify different Git refs. Each needs its own complete evidence.
+  group: performance-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: true
 
 # Each job retains the existing 20-minute bound. Browser phases consume the
@@ -44,7 +45,7 @@ jobs:
           node --experimental-strip-types --no-warnings scripts/test-release-stability.mjs
       - name: Build current export and run all backend, budget and loading contracts
         env:
-          BACKEND_URL: https://buildconhouse-production-25f49287.up.railway.app
+          BACKEND_URL: https://buildconhouse-production-8ef351e8.up.railway.app
         run: node scripts/run-performance-audit.mjs --ci-phase=prepare
       - name: Preserve immutable current-run export
         id: export
