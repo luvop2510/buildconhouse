@@ -33,7 +33,7 @@ test('merged order and production saves payments, work and a large final PDF', a
   await page.getByRole('button', { name: 'Delete installment 1' }).click();
   await expect(page.getByTestId('kitchen-installment-0')).toHaveCount(0);
   const size = 10_000_001;
-  const drop = page.getByTestId('kitchen-final-production-pdf').getByRole('region', { name: 'Drop a PDF here' });
+  const drop = page.getByTestId('kitchen-final-production-pdf').getByRole('button', { name: 'Drop a PDF here', exact: true });
   await drop.evaluate((element, bytes) => {
     const content = new Uint8Array(bytes); content.fill(32); content.set(new TextEncoder().encode('%PDF-1.4\n'));
     const transfer = new DataTransfer(); transfer.items.add(new File([content], 'final-production.pdf', { type: 'application/pdf' }));
@@ -41,13 +41,13 @@ test('merged order and production saves payments, work and a large final PDF', a
   }, size);
   await expect(page.getByTestId('kitchen-final-production-pdf')).toContainText('final-production.pdf');
   await page.getByTestId('kitchen-final-production-pdf-upload').click();
-  await expect(page.getByTestId('kitchen-final-production-pdf').getByRole('button', { name: 'Open PDF' })).toBeVisible({ timeout: 120000 });
+  await expect(page.getByTestId('kitchen-final-production-pdf').getByRole('button', { name: 'Open PDF', exact: true })).toBeVisible({ timeout: 120000 });
   const download = page.waitForEvent('download');
   await page.getByTestId('kitchen-final-production-pdf').getByRole('button', { name: 'Download PDF' }).click();
   expect((await download).suggestedFilename()).toBe('final-production.pdf');
   const popup = page.waitForEvent('popup');
   const previewDownload = context.waitForEvent('page').then(async opened => (await opened.waitForEvent('download', {timeout: 30000})).url());
-  await page.getByTestId('kitchen-final-production-pdf').getByRole('button', { name: 'Open PDF' }).click();
+  await page.getByTestId('kitchen-final-production-pdf').getByRole('button', { name: 'Open PDF', exact: true }).click();
   const pdf = await popup;
   expect(await previewDownload).toMatch(/^blob:/);
   await pdf.close();

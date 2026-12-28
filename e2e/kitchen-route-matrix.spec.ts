@@ -4,7 +4,7 @@ import { randomUUID } from 'node:crypto';
 import { captureRuntimeHealth } from './runtime-health';
 
 const stages = ['lead', 'visit', 'cad', 'design', 'quotation', 'order', 'production', 'installation', 'completed'] as const;
-const labels = { lead: 'Lead', visit: 'Visit', cad: 'CAD File', design: 'Design', quotation: 'Quotation', order: 'Order', production: 'Production', installation: 'Installation', completed: 'Completed' };
+const labels = { lead: 'Lead', visit: 'Visit', cad: 'CAD File', design: 'Design', quotation: 'Quotation', order: 'Order/Production', production: 'Order/Production', installation: 'Installation', completed: 'Completed' };
 const headers = { 'X-Floor-Id': 'second-floor' };
 async function seed(page: Page) {
   await page.addInitScript(() => {
@@ -102,11 +102,14 @@ test('30 meaningful URLs: every current stage, persisted pages and scoped queues
       }
       if (stage === 'production') {
         project = await command(context, project, 'production_update', { status: 'Completed', start_date: kitchenIndiaToday(), completion_date: kitchenIndiaToday() });
-        project = await command(context, project, 'advance_stage', { target_stage: 'installation' });
+        // Manual navigation keeps installation open for the manager's recorded decision.
+        project = await command(context, project, 'move_stage', { target_stage: 'installation' });
       }
       if (stage === 'installation') {
         project = await command(context, project, 'installation_update', { status: 'Completed', start_date: project.production.completion_date, completion_date: project.production.completion_date });
         project = await command(manager, project, 'approval', { scope: 'closure', decision: 'Approved' });
+        expect(project.approvals.at(-1)).toMatchObject({ scope: 'closure', decision: 'Approved' });
+        project = await command(context, project, 'advance_stage', { target_stage: 'completed' });
       }
     }
     for (const [path, marker, api] of [

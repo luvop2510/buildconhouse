@@ -182,7 +182,10 @@ test('retired view bookmarks use the compact list through width changes', async 
   const list = page.getByTestId('kitchen-compact-list');
   await expect(list).toBeVisible();
   await expect(page.getByTestId('kitchen-table')).toHaveCount(0);
-  for (const label of ['Contact Number', 'Interior Name']) await expect(list).toContainText(label);
+  await expect(list.getByRole('row').first()).toContainText(/\+91 \d{5} \d{5}/);
+  await expect(list.getByRole('row').first()).toContainText('Interior ');
+  await page.setViewportSize({ width: 1440, height: 1000 });
+  for (const label of ['Contact Number', 'Interior Name']) await expect(list.getByRole('columnheader', { name: label })).toBeVisible();
   await expect(list).not.toContainText('Site location');
   await expect(list).not.toContainText('Budget');
   await expect(list).not.toContainText('Lead source');
@@ -200,6 +203,8 @@ test('Kitchen filters stay above the table and stage navigation reaches the Desi
   await seedBrowser(page);
   await page.goto('/kitchen/stages/visit');
   await expect(page.getByTestId('kitchen-filters-open')).toHaveCount(0);
+  const toggle = page.getByTestId('kitchen-project-filter-fields-toggle');
+  if (await toggle.isVisible()) await toggle.click();
   await expect(page.getByTestId('kitchen-crm-filters').getByRole('combobox', { name: 'Status', exact: true })).toBeVisible();
   await expect(page.getByTestId('kitchen-date-from')).toHaveCount(0);
   const queueRead = page.waitForResponse(response => response.request().method() === 'GET' && new URL(response.url()).pathname === '/api/kitchen-projects/crm/projects' && new URL(response.url()).searchParams.get('stage') === 'design');
