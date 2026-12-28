@@ -1,3 +1,4 @@
+import { suggestedName } from './download-filename';
 import { expect, test } from '@playwright/test';
 import { mockSession } from './audit-fixtures';
 
@@ -72,7 +73,7 @@ test('critical customer shows commercial order value and PO Final on desktop and
     await expect(page.getByTestId('mobile-file-save')).toBeVisible();
     await page.getByTestId('mobile-file-download').click();
   }
-  expect((await downloaded).suggestedFilename()).toBe('1 Vitra PO Final Q-1.xlsx');
+  expect((await downloaded).suggestedFilename()).toBe(suggestedName(page, '1 Vitra PO Final Q-1.xlsx'));
   await page.getByTestId('po-final-quotation-q2').click();
   await expect.poll(() => requestedOlder).toBe(true);
   await page.getByTestId('po-final-quotation-q3').click();

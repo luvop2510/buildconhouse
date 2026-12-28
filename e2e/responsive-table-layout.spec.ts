@@ -1,4 +1,5 @@
 import { expect, test, type Locator, type Page } from '@playwright/test';
+import { analyticsDashboard, mockSalesAnalytics } from './sales-analytics-fixtures';
 import { mockSession } from './audit-fixtures';
 import { captureRuntimeHealth } from './runtime-health';
 
@@ -60,23 +61,25 @@ async function floor(page: Page, id: string) { await page.addInitScript(value =>
 
 test('Sanitary analytics table keeps long product text within its revenue column', async ({ page }, info) => {
   const health = captureRuntimeHealth(page);
-  await mockSession(page, '/sales-data/brands/layout-brand', false);
-  await page.route('**/api/executive-analytics/brands/layout-brand?**', route => route.fulfill({ json: {
-    brand: { name: 'Sanitary table layout' }, kpis: { revenue: 123456789, orders: 2, aov: 61728394 }, trend: [],
-    products: [{ product_id: 'layout-product', name: longToken, revenue: 123456789 }], customers: [], salespeople: [], referrals: [],
+  await mockSalesAnalytics(page, { floorId: 'first-floor' });
+  await page.route('**/api/sales-analytics/entities/companies/layout-brand?**', route => route.fulfill({ json: {
+    ...analyticsDashboard('first-floor'),
+    identity: { name: 'Sanitary table layout', id: 'layout-brand', floor_ids: ['first-floor'] },
+    tables: { products: { items: [{ id: 'layout-product', name: longToken, sales: 123456789 }], total: 1 } },
   } }));
-  await page.goto('/sales-data/brands/layout-brand');
-  const product = page.getByTestId('brand-product-layout-product'); await expect(product).toBeVisible();
-  if (page.viewportSize()!.width >= 768) {
-    const section = page.getByTestId('brand-detail-products');
-    await assertCellGeometry(section);
-    await keyboardScroll(page, section.getByRole('table').locator('..'));
-    await section.getByRole('table').locator('..').evaluate(element => { element.scrollLeft = 0; });
-  }
-  else {
-    const texts = await product.locator(':scope > div').evaluateAll(elements => elements.map(element => { const r = element.getBoundingClientRect(); return { left: r.left, right: r.right }; }));
-    expect(texts[0].right).toBeLessThanOrEqual(texts[1].left + 1);
-  }
+  await page.goto('/sales-data/brands/layout-brand?tab=products&floor_id=first-floor');
+  await expect(page).toHaveURL(/sales-data\/profile\/companies\/layout-brand/);
+  await page.getByTestId('analytics-supporting-records').click();
+  const product = page.getByTestId('analytics-row-layout-product');
+  await expect(product).toContainText(longToken);
+  const revenue = product.locator('..').getByText(/12,34,56,789/);
+  await expect(revenue).toBeVisible();
+  const label = await product.boundingBox();
+  const amount = await revenue.boundingBox();
+  expect(label!.y + label!.height).toBeLessThanOrEqual(amount!.y + 1);
+  expect(amount!.x + amount!.width).toBeLessThanOrEqual(page.viewportSize()!.width + 1);
+  await product.focus();
+  await expect(product).toBeFocused();
   await fitsPage(page); await health.assertHealthy();
   await page.screenshot({ path: info.outputPath('sanitary-table.png') });
 });
@@ -126,11 +129,11 @@ test('Furniture seven-column ledger contains long descriptions and scrolls insid
   await page.screenshot({ path: info.outputPath('furniture-table.png') });
 });
 
-test('Kitchen compact list fits long customer and site values from retired table bookmarks', async ({ page }, info) => {
+test('Kitchen compact list fits long customer and city values from retired table bookmarks', async ({ page }, info) => {
   const health = captureRuntimeHealth(page);
   await mockSession(page, '/kitchen/stages/lead', false); await floor(page, 'second-floor');
-  const project = { id: 'layout-kitchen', reference: 'KIT-2026-0101', customer_id: 'layout-customer', customer: { id: 'layout-customer', name: longName, phone: '9000000000' },
-    stage: 'lead', status: 'New', version: 1, lead: { status: 'New', site_location: longToken, budget: '123456789.00' }, assignments: {}, design_revision_count: 0, site_visit_count: 0, target_completion_date: '2026-12-31' };
+  const project = { id: 'layout-kitchen', reference: 'KIT-2026-0101', customer_id: 'layout-customer', customer: { id: 'layout-customer', name: longName, city: longToken, phone: '9000000000' },
+    stage: 'lead', status: 'New', version: 1, lead: { status: 'New', budget: '123456789.00' }, assignments: {}, design_revision_count: 0, site_visit_count: 0, target_completion_date: '2026-12-31' };
   await page.route('**/api/kitchen-projects**', route => { const path = new URL(route.request().url()).pathname; return route.fulfill({ json: path.endsWith('/configuration') ? { version: 1, department_manager_user_ids: [] } : { rows: [project], total: 1, page: 1, limit: 25 } }); });
   await page.goto('/kitchen/stages/lead?view=table');
   const list = page.getByTestId('kitchen-compact-list');

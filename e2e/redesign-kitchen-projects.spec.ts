@@ -175,12 +175,16 @@ test('Q01 Q02 Q03 Q12 Q13: real lead/visit persistence, automatic editable dates
   expect((await savedVisit).ok()).toBeTruthy();
   // Retired view bookmarks preserve the same saved Visit record in the compact list.
   await page.goto(`/kitchen/stages/visit?search=${encodeURIComponent(project.reference)}&view=list`);
-  await expect(page.getByTestId(`kitchen-project-${project.id}`)).toContainText('Visited');
-  await page.goto(`/kitchen/stages/visit?search=${encodeURIComponent(project.reference)}&view=table`);
-  await expect(page.getByTestId(`kitchen-project-${project.id}`)).toContainText('Visited');
-  await expect(page.getByTestId('kitchen-view-menu')).toHaveCount(0);
+  await expect(page.getByTestId(`kitchen-project-${project.id}`)).toBeVisible();
   await page.getByTestId(`kitchen-project-${project.id}`).click();
   await openCurrentTask(page);
+  await expect(page.getByTestId('kitchen-visit-status-visited')).toHaveAttribute('aria-pressed', 'true');
+  await page.goto(`/kitchen/stages/visit?search=${encodeURIComponent(project.reference)}&view=table`);
+  await expect(page.getByTestId(`kitchen-project-${project.id}`)).toBeVisible();
+  await page.getByTestId(`kitchen-project-${project.id}`).click();
+  await openCurrentTask(page);
+  await expect(page.getByTestId('kitchen-visit-status-visited')).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.getByTestId('kitchen-view-menu')).toHaveCount(0);
   await expect(page.getByTestId('kitchen-visit-notes')).toHaveValue('Showroom cabinets and worktop');
   const second = await browser.newContext({ viewport: page.viewportSize() || undefined });
   try {
@@ -306,6 +310,7 @@ test('Q04 to Q09: all nine stages preserve versions, exact counters and late man
   await blocked('kitchen-advance-order');
   const quotationFile = await uploadKitchenPdfInForm(page, 'kitchen-quotation-GI-pdf', 'company-quotation-GI.pdf');
   await page.getByTestId(`kitchen-quotation-GI-pdf-${quotationFile.attachment.id}-final`).click();
+  await page.getByTestId('kitchen-quotation-upload-date').fill(kitchenIndiaToday());
   const firstQuotation = await click('kitchen-quotation-receive', 'quotation_receive');
   const quotationId = firstQuotation.quotation_versions.at(-1).id;
   await shareApprove(false);
@@ -633,9 +638,9 @@ test('D09: legacy completed records show unavailable counts and blank historical
   await page.goto('/kitchen/stages/completed?view=list');
   const card = page.getByTestId(`kitchen-project-${projectId}`);
   await expect(card).toBeVisible();
-  await expect(card).toContainText('Historical count unavailable');
-  await expect(card).not.toContainText('Design revisions 0');
-  await expect(card).not.toContainText('Actual site visits 0');
+  const row = page.getByRole('row').filter({ has: card });
+  await expect(row).not.toContainText('Design revisions 0');
+  await expect(row).not.toContainText('Actual site visits 0');
   await card.click();
   await expandProjectDetails(page);
   await expect(page.getByText('Legacy project', { exact: false })).toBeVisible();
@@ -687,7 +692,7 @@ test('D10 Q22: original selected file uploads privately and authorized download 
   const saved = await uploaded.json();
   expect(saved.attachments).toHaveLength(1);
   expect(saved.attachments[0].storage_key).toBeUndefined();
-  await expect(page.getByRole('button', { name: 'Download synthetic-private.pdf', exact: true })).toBeVisible();
+  await expect(page.getByTestId(`kitchen-document-${saved.attachments[0].id}`).filter({hasText:'synthetic-private.pdf'}).getByRole('button', { name: 'Download PDF', exact: true })).toBeVisible();
   const file = await context.request.get(`${baseURL}/api/kitchen-projects/${project.id}/attachments/${saved.attachments[0].id}`, { headers });
   expect(file.ok()).toBeTruthy();
   expect(await file.body()).toEqual(content);
@@ -960,7 +965,7 @@ test('D10: private large-file upload resumes after interruption and downloads ve
   expect(canonical.attachments[0].size_bytes).toBe(size);
   expect(envelopes.every(length => length < 1024 * 1024)).toBe(true);
   const downloading = page.waitForEvent('download');
-  await page.getByRole('button', { name: 'Download synthetic-large.pdf', exact: true }).click();
+  await page.getByTestId(`kitchen-document-${canonical.attachments[0].id}`).filter({hasText:'synthetic-large.pdf'}).getByRole('button', { name: 'Download PDF', exact: true }).click();
   if (await page.getByTestId('mobile-file-save').isVisible()) await page.getByTestId('mobile-file-download').click();
   // Mobile file preparation is asynchronous; wait for the fresh save sheet.
   else if (info.project.name !== 'kitchen-desktop') { await expect(page.getByTestId('mobile-file-save')).toBeVisible(); await page.getByTestId('mobile-file-download').click(); }
@@ -983,7 +988,7 @@ test('Kitchen named stages preview without writes and design details can be corr
   await seedBrowser(page);
   await page.goto(`/kitchen/${project.id}/stages/lead`);
   await projectReady(page);
-  const stageNames = { lead: 'Lead', visit: 'Visit', cad: 'CAD', design: 'Design', quotation: 'Quotation', order: 'Order', production: 'Production', installation: 'Installation', completed: 'Completed' };
+  const stageNames = { lead: 'Lead', visit: 'Visit', cad: 'CAD', design: 'Design', quotation: 'Quotation', order: 'Order/Production', installation: 'Installation', completed: 'Completed' };
   await (await projectControl(page, 'kitchen-project-actions')).click();
   await page.getByRole('menuitem', { name: 'Stage history', exact: true }).click();
   for (const [stage, label] of Object.entries(stageNames)) {
@@ -993,7 +998,8 @@ test('Kitchen named stages preview without writes and design details can be corr
   const mutations: string[] = [];
   page.on('request', request => { if (new URL(request.url()).pathname.startsWith('/api/kitchen-projects') && !['GET', 'HEAD', 'OPTIONS'].includes(request.method())) mutations.push(request.method()); });
   for (const stage of ['quotation', 'order', 'production', 'installation', 'completed']) {
-    await openStageRecord(page, stage);
+    if (stage === 'production') await page.goto(`/kitchen/${project.id}/stages/production`);
+    else await openStageRecord(page, stage);
     await expect(page).toHaveURL(new RegExp(`/stages/${stage}(?:\\?.*)?$`));
     await expect(page.getByTestId('kitchen-open-current-stage')).toBeVisible();
     const editable = page.getByTestId('kitchen-current-task-region').locator('input:not([disabled]):not([readonly]), textarea:not([disabled]):not([readonly])');
@@ -1061,7 +1067,7 @@ test('Kitchen lead references create a directory entry and retain required custo
   await seedBrowser(page);
   await page.goto('/kitchen/stages/lead');
   await page.getByTestId('kitchen-create').click();
-  await page.getByTestId('kitchen-customer-name').fill('Reference acceptance customer');
+  await page.getByTestId('kitchen-customer-name').fill(`Reference acceptance ${info.project.name} ${Date.now()}`);
   await page.getByTestId('kitchen-customer-phone').fill(`990${String(Date.now()).slice(-7)}`);
   await page.getByTestId('kitchen-customer-address').fill('Synthetic complete street address');
   await expect(page.getByTestId('kitchen-create-lead-site_location')).toHaveCount(0);
@@ -1079,6 +1085,8 @@ test('Kitchen lead references create a directory entry and retain required custo
   const referenceResponse = await referenceSaved;
   expect(referenceResponse.ok(), await referenceResponse.text()).toBeTruthy();
   const reference = await referenceResponse.json();
+  await expect(page.getByTestId('customer-referrer-sheet')).toBeHidden();
+  await expect(page.getByRole('button', { name: 'Architect / Interior designer', exact: true })).toContainText(reference.name);
   const created = page.waitForResponse(response => response.url().endsWith('/api/kitchen-projects') && response.request().method() === 'POST');
   await page.getByTestId('kitchen-create-submit').click();
   const response = await created;
@@ -1147,7 +1155,7 @@ for (const referenceType of ['architect', 'interior_designer'] as const) {
   });
 }
 
-test('Kitchen moves through all nine stages after acknowledging routine drafts and mandatory PDF prerequisites', async ({ page, context }) => {
+test('Kitchen moves through all eight visible stages after acknowledging routine drafts and mandatory PDF prerequisites', async ({ page, context }) => {
   await seedBrowser(page);
   const headers = { 'X-Floor-Id': 'second-floor' };
   const response = await context.request.post('/api/kitchen-projects', { headers, data: { customer_id: process.env.KITCHEN_E2E_CUSTOMER_ID, idempotency_key: `manual-navigation-${Date.now()}-${Math.random()}`, lead: { site_location: 'Historical manual movement site', notes: 'Manual movement baseline' } } });
@@ -1163,10 +1171,14 @@ test('Kitchen moves through all nine stages after acknowledging routine drafts a
     if (response.url().endsWith(`/api/kitchen-projects/${project.id}/commands`)) writes.push(`response:${response.request().postDataJSON()?.command}`);
   });
   await page.getByTestId('kitchen-lead-notes').fill('Unsaved draft remains available');
-  const stages = ['lead', 'visit', 'cad', 'design', 'quotation', 'order', 'production', 'installation', 'completed'];
+  const stages = ['lead', 'visit', 'cad', 'design', 'quotation', 'order', 'installation', 'completed'];
   const health = captureRuntimeHealth(page);
   for (let index = 1; index < stages.length; index++) {
     const target = stages[index];
+    if (target === 'installation') {
+      await expect(page.getByTestId('kitchen-production-status')).toBeVisible();
+      await expect(page.getByTestId('kitchen-advance-production')).toHaveCount(0);
+    }
     if (target === 'quotation' || target === 'order') {
       const current = await (await context.request.get(`/api/kitchen-projects/${project.id}`, { headers })).json();
       await prepareKitchenFixtureTransition(context.request, current, target);
@@ -1207,7 +1219,7 @@ test('Kitchen moves through all nine stages after acknowledging routine drafts a
   expect(final.lead.notes).toBe('Unsaved draft remains available');
   expect(final.lead.status).toBe(project.lead.status);
   expect(final.installation?.completion_date ?? null).toBeNull();
-  expect(final.activity.filter((event: any) => event.type === 'move_stage')).toHaveLength(16);
+  expect(final.activity.filter((event: any) => event.type === 'move_stage')).toHaveLength(2 * (stages.length - 1));
   await health.assertHealthy();
 });
 

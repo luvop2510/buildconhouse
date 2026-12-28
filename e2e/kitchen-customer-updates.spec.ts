@@ -265,7 +265,7 @@ test('Lead creation keeps its original operation after a committed response is i
   await expect(page.getByTestId('kitchen-customer-name')).not.toBeEditable();
   await page.getByTestId('kitchen-create-sheet-close').click();
   await expect(page.getByTestId('kitchen-create-sheet')).toBeVisible();
-  await expect(page.getByTestId('kitchen-create-sheet')).toContainText('Use Retry previous lead');
+  await expect(page.getByTestId('kitchen-create-sheet')).toContainText('The previous lead may already be saved. Confirm it before closing this form.');
   const independent = await context.request.get(`/api/kitchen-projects/${committed.id}`, { headers });
   expect(await independent.json()).toMatchObject({ id: committed.id, customer: { name, phone } });
   await page.screenshot({ path: info.outputPath('lead-interrupted-response-retained.png'), fullPage: true });

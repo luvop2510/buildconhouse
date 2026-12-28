@@ -1,3 +1,4 @@
+import { suggestedName } from './download-filename';
 import { expect, test, type Page } from '@playwright/test';
 import { mockSession } from './audit-fixtures';
 
@@ -76,7 +77,7 @@ test('critical iPad desktop browser downloads the quotation PDF with dimensions 
   await expect(page.getByTestId('mobile-file-save')).toBeVisible();
   const download = page.waitForEvent('download');
   await page.getByTestId('mobile-file-download').click();
-  expect((await download).suggestedFilename()).toBe('Tablet Customer.pdf');
+  expect((await download).suggestedFilename()).toBe(suggestedName(page, 'Tablet Customer.pdf'));
 });
 
 for (const format of ['pdf', 'pptx'] as const) {
@@ -112,7 +113,9 @@ for (const format of ['pdf', 'pptx'] as const) {
       await page.getByTestId('mobile-file-download').click();
     }
     const filename = (await download).suggestedFilename();
-    expect(filename).toMatch(format === 'pdf' ? /^Export Customer\.pdf$/ : /^Export Customer PPT \d{2}-\d{2}-\d{4}\.pptx$/);
+    const date = filename.match(/\d{2}-\d{2}-\d{4}/)?.[0];
+    if (format === 'pptx') expect(date).toBeDefined();
+    expect(filename).toBe(suggestedName(page, format === 'pdf' ? 'Export Customer.pdf' : `Export Customer PPT ${date}.pptx`));
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1)).toBe(true);
     await expect(page.getByTestId('download-pdf')).toBeVisible();
   });

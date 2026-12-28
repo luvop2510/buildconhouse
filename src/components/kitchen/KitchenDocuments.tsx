@@ -26,6 +26,8 @@ export function DocumentChoice({ project, value, onChange, disabled, label = "Pr
     </Sheet>
   </View>;
 }
+const DOCUMENT_BATCH = 20;
+
 export function KitchenDocuments({ project, policy, disabled, onUpdated, onReload }: { project: KitchenProject; policy: KitchenPolicy | null; disabled: boolean; onUpdated: (value: KitchenProject) => void; onReload: () => void }) {
   const { documentSubmission: submission, submission: recordSubmission, command, resetDraftValue, deletionReview } = useKitchenProject();
   const [picked, setPicked] = useKitchenDraft<DocumentPicker.DocumentPickerAsset | null>("documents.picked", null);
@@ -41,6 +43,7 @@ export function KitchenDocuments({ project, policy, disabled, onUpdated, onReloa
   const [unfinished, setUnfinished] = useState<{ transfer_id: string; project_id: string } | null>(null);
   useEffect(() => { let live = true; kitchenProjectsApi.ownTransfer(project.id).then(value => { if (live) setUnfinished(value.transfer); }).catch(() => { if (live && !disabled) setTransferError("Unfinished upload status could not be checked. Reload before starting a large file."); }); return () => { live = false; }; }, [project.id, disabled, setTransferError]);
   const visibleAttachments = visibleKitchenDocuments(project);
+  const [documentLimit, setDocumentLimit] = useState(DOCUMENT_BATCH);
   const files = policy?.files;
   const canUpload = !disabled;
   const pick = async () => {
@@ -93,7 +96,8 @@ export function KitchenDocuments({ project, policy, disabled, onUpdated, onReloa
     } finally { uploadPending.current = false; setSavingFile(false); }
   };
   return <View style={{ gap: spacing.lg }} testID="kitchen-documents-page"><KitchenPanel title="Private documents">
-    {visibleAttachments.map(file => file.content_type === "application/pdf" ? <KitchenPdfFile key={file.id} project={project} file={file} testID={`kitchen-document-${file.id}`} /> : <View key={file.id} style={{ gap: spacing.sm }}><Text style={type.body}>{file.filename} · {Math.ceil(file.size_bytes / 1024)} KiB</Text><Button label={`Download ${file.filename}`} variant="secondary" disabled={savingFile} onPress={() => { setSavingFile(true); void (file.size_bytes > 768 * 1024 ? downloadKitchenFile(project.id, file, setProgress) : downloadApiFile(kitchenProjectsApi.attachmentPath(project.id, file.id), file.filename, "project document", KITCHEN_FLOOR_ID)).catch(error => submission.setError(error instanceof Error ? error.message : "File download failed. Retry the download.")).finally(() => { setSavingFile(false); setProgress(0); }); }} /></View>)}
+    {visibleAttachments.length > documentLimit ? <Button label={`Show earlier documents (${visibleAttachments.length - documentLimit} more)`} variant="secondary" onPress={() => setDocumentLimit(limit => limit + DOCUMENT_BATCH)} /> : null}
+    {visibleAttachments.slice(-documentLimit).map(file => file.content_type === "application/pdf" ? <KitchenPdfFile key={file.id} project={project} file={file} testID={`kitchen-document-${file.id}`} /> : <View key={file.id} style={{ gap: spacing.sm }}><Text style={type.body}>{file.filename} · {Math.ceil(file.size_bytes / 1024)} KiB</Text><Button label={`Download ${file.filename}`} variant="secondary" disabled={savingFile} onPress={() => { setSavingFile(true); void (file.size_bytes > 768 * 1024 ? downloadKitchenFile(project.id, file, setProgress) : downloadApiFile(kitchenProjectsApi.attachmentPath(project.id, file.id), file.filename, "project document", KITCHEN_FLOOR_ID)).catch(error => submission.setError(error instanceof Error ? error.message : "File download failed. Retry the download.")).finally(() => { setSavingFile(false); setProgress(0); }); }} /></View>)}
     {!visibleAttachments.length ? <Text style={type.bodyMuted}>No documents uploaded.</Text> : null}
   </KitchenPanel><KitchenPanel title="Add a document">
     <Text style={type.bodyMuted}>Files remain private. Sharing with the customer is recorded in the relevant stage.</Text>

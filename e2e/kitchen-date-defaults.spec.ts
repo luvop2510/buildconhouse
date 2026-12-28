@@ -81,7 +81,7 @@ test('Every Kitchen date entry point chooses India today when blank and preserve
       await todayDefault(page, 'kitchen-quotation-shared-date');
     } else if (target_stage === 'order') {
       await expect(page.getByTestId('kitchen-order-date')).toHaveValue(today);
-      await expect(page.getByTestId('kitchen-production-start')).toHaveValue('');
+      await expect(page.getByTestId('kitchen-production-start')).toHaveValue(today);
       await page.getByTestId('kitchen-production-status-in-production').click();
       await expect(page.getByTestId('kitchen-production-start')).toHaveValue(today);
       await expect(page.getByTestId('kitchen-production-complete')).toBeDisabled();
@@ -134,8 +134,8 @@ test('Production and Installation default start dates when work starts and keep 
   for (const stage of ['production','installation']) {
     project = await command(context.request, project, 'move_stage', { target_stage: stage });
     await open(page, project.id, stage);
-    await expect(page.getByTestId(`kitchen-${stage}-start`)).toHaveValue('');
-    await expect(page.getByTestId(`kitchen-${stage}-complete`)).toHaveValue(stage === "production" ? '' : today);
+    await expect(page.getByTestId(`kitchen-${stage}-start`)).toHaveValue(stage === 'production' ? today : '');
+    await expect(page.getByTestId(`kitchen-${stage}-complete`)).toHaveValue(stage === "production" ? kitchenProductionEnd(today) : today);
     await expect(page.getByTestId('kitchen-disclose-site-visit')).toHaveCount(0);
     await expect(page.getByTestId('kitchen-site-save')).toHaveCount(0);
     await expect(page.getByTestId('kitchen-current-task-region')).not.toContainText('Installation site visits');
@@ -154,8 +154,8 @@ test('Production and Installation default start dates when work starts and keep 
       expect(record.start_date).toBe(status === 'not-started' ? null : workStart);
       expect(record.completion_date).toBe(status !== 'not-started' && stage === 'production' ? kitchenProductionEnd(workStart) : null);
       await page.reload();
-      await expect(page.getByTestId(`kitchen-${stage}-start`)).toHaveValue(status === "not-started" ? '' : workStart);
-      await expect(page.getByTestId(`kitchen-${stage}-complete`)).toHaveValue(stage === "production" ? status === 'not-started' ? '' : kitchenProductionEnd(workStart) : today);
+      await expect(page.getByTestId(`kitchen-${stage}-start`)).toHaveValue(status === "not-started" && stage !== "production" ? '' : workStart);
+      await expect(page.getByTestId(`kitchen-${stage}-complete`)).toHaveValue(stage === "production" ? kitchenProductionEnd(workStart) : today);
     }
     const start = stage === 'production' ? '2026-10-22' : '2026-12-24';
     const complete = stage === 'production' ? '2026-12-22' : '2026-12-25';

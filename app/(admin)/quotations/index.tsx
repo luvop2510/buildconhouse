@@ -112,7 +112,8 @@ export default function QuotationsList() {
     try {
       const statuses = filterValues(statusFilter);
       const params = new URLSearchParams({ doc_type: "standard", view: outcome || (completed ? "completed" : "pending"),
-        summary: "true", q: query, status: statuses.join(","), skip: String(skip), limit: String(PAGE_SIZE + 1) });
+        summary: "true", q: query, skip: String(skip), limit: String(PAGE_SIZE + 1) });
+      if (!outcome && statuses.length) params.set("status", statuses.join(","));
       const rows = await api.get<Quotation[]>(`/quotations?${params}`, { floorId: "first-floor" });
       if (!current()) return;
       const page = rows.slice(0, PAGE_SIZE);

@@ -1,4 +1,4 @@
-import { expect, test } from '@playwright/test';
+import { expect, test, type Page } from '@playwright/test';
 import { mockSession } from './audit-fixtures';
 
 const image = `data:image/svg+xml,${encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="120" height="60"><rect width="120" height="60" fill="#987654"/></svg>')}`;
@@ -17,6 +17,25 @@ async function fixtures(page: any) {
 function rate(page: any) { return page.locator('[data-testid="tiles-rate-0"], [data-testid="tiles-offer-rate-0"], [data-testid="mobile-offerRate-0"]'); }
 function finish(page: any) { return page.locator('[data-testid="tiles-finish-0"], [data-testid="mobile-tiles-finish-0"]'); }
 function boxRate(page: any) { return page.locator('[data-testid="tiles-rate-box-0"], [data-testid="mobile-rate-box-0"]'); }
+
+async function exportDocument(page: Page, format: 'pdf' | 'xlsx') {
+  const more = page.getByTestId('tiles-mobile-menu');
+  if (await more.isVisible()) {
+    await more.click();
+    await page.getByRole('menuitem', { name: format === 'pdf' ? 'Download PDF' : 'Download Excel', exact: true }).click();
+  } else {
+    await page.getByRole('button', { name: format === 'pdf' ? /^Generate (selection|quotation) PDF$/ : /^Download Excel$/ }).click();
+  }
+}
+
+async function downloadDocument(page: Page, format: 'pdf' | 'xlsx') {
+  const download = page.waitForEvent('download');
+  await exportDocument(page, format);
+  if (await page.evaluate(() => /iPhone|iPad|iPod|Android/i.test(navigator.userAgent) || navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1)) {
+    await page.getByTestId('mobile-file-download').click();
+  }
+  expect((await download).suggestedFilename()).toMatch(new RegExp(`\\.${format}$`));
+}
 
 test('critical legacy branded square-foot tile keeps its price basis in picker and quotation', async ({ page }) => {
   await fixtures(page);
@@ -201,21 +220,21 @@ test('critical saved box rate and transportation stay in sync with the quotation
   const transportation = page.locator('[data-testid="tiles-transportation-fee"], [data-testid="mobile-transportation-fee"]');
   const status = page.getByTestId('tiles-transportation-status');
   const note = page.getByTestId('tiles-transportation-note');
-  const grandTotal = page.getByText(/₹\s*8,100/).last();
   await expect(boxRate).toContainText(/₹\s*1,920/);
   await expect(page.getByText("16 sq.ft / box", { exact: true })).toHaveCount(0);
   await expect(transportation).toHaveValue('100');
+  // The desktop summary uses separate cells for the label and amount.
+  const grandTotal = page.getByText(/^Total quote$/i).locator(await page.getByTestId('tiles-mobile-menu').isVisible() ? '..' : '../..');
   await expect(grandTotal).toBeVisible();
+  await expect(grandTotal).toContainText(/₹\s*8,100/);
   expect((await boxRate.boundingBox())!.y).toBeLessThan((await transportation.boundingBox())!.y);
   expect((await transportation.boundingBox())!.y).toBeLessThan((await grandTotal.boundingBox())!.y);
 
-  const download = page.waitForEvent('download');
-  await page.getByRole('button', { name: 'Download Excel' }).click();
-  expect((await download).suggestedFilename()).toMatch(/\.xlsx$/);
+  await downloadDocument(page, 'xlsx');
   expect(saves).toBe(0);
 
   await transportation.fill('240');
-  await expect(page.getByText(/₹\s*8,240/).last()).toBeVisible();
+  await expect(grandTotal).toContainText(/₹\s*8,240/);
   await expect.poll(() => saves).toBe(1);
   expect(saved.transportation).toEqual({ status: null, amount: 240, note: '' });
   await expect(boxRate).toContainText(/₹\s*1,920/);
@@ -232,18 +251,15 @@ test('critical saved box rate and transportation stay in sync with the quotation
     if (scenario.amount !== null) await transportation.fill(String(scenario.amount));
     if (scenario.note) await note.fill(scenario.note);
     await expect.poll(() => saved.transportation).toEqual({ status: scenario.status, amount: scenario.amount, note: scenario.note });
-    await expect(page.getByText(new RegExp(`₹\\s*${scenario.total}`)).last()).toBeVisible();
+    await expect(grandTotal).toContainText(new RegExp(`₹\\s*${scenario.total}`));
   }
 
   await page.reload();
   await expect(status).toHaveAccessibleName('Custom');
   await expect(note).toHaveValue('Transportation extra as per actual delivery charges.');
   await expect(transportation).toHaveValue('');
-  for (const [name, extension] of [[/^(Download PDF|Generate quotation PDF)$/, 'pdf'], [/^Download Excel$/, 'xlsx']] as const) {
-    const event = page.waitForEvent('download');
-    await page.getByRole('button', { name }).click();
-    expect((await event).suggestedFilename()).toMatch(new RegExp(`\\.${extension}$`));
-  }
+  await downloadDocument(page, 'pdf');
+  await downloadDocument(page, 'xlsx');
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1)).toBe(true);
 });
 
@@ -266,6 +282,8 @@ test('critical staff names are selectable for document attribution', async ({ pa
   await page.route('**/api/quotations/staff-names', route => route.fulfill({ json: [{ id: 'one', full_name: 'First Staff' }, { id: 'two', full_name: 'Second Staff' }] }));
   await page.goto('/tiles/selection');
   await expect(page.getByLabel('Reference', { exact: true })).toHaveCount(0);
+  await expect(page.getByLabel('Customer name', { exact: true })).toBeVisible();
+  if (await page.getByTestId('tiles-mobile-menu').isVisible()) await page.getByRole('button', { name: 'Document details', exact: true }).click();
   await page.getByRole('button', { name: 'Choose attended by' }).click();
   await page.getByRole('button', { name: 'Second Staff' }).click();
   await expect(page.getByLabel('Attended by', { exact: true })).toHaveValue('Second Staff');
@@ -305,8 +323,8 @@ test('critical mobile selection scrolls down and back up over product fields', a
   await expect.poll(() => scroll.evaluate(node => node.scrollTop)).toBeLessThan(before);
 });
 
-test('critical touch gestures scroll a long selection in both directions', async ({ browser }) => {
-  const context = await browser.newContext({ viewport: { width: 390, height: 700 }, isMobile: true, hasTouch: true });
+test('critical long selections scroll both ways with touch or wheel input', async ({ browser, browserName }) => {
+  const context = await browser.newContext({ viewport: { width: 390, height: 700 }, isMobile: browserName === 'chromium', hasTouch: true });
   const page = await context.newPage();
   await fixtures(page);
   const items = Array.from({ length: 8 }, (_, i) => ({ id: `touch-${i}`, product_id: matt.id, sku: matt.sku, name: `Tile ${i + 1}`, image, size: matt.size, rate_sqft: 160, qty: 1, quantity_unit: 'Box' }));
@@ -314,8 +332,14 @@ test('critical touch gestures scroll a long selection in both directions', async
   await page.goto('/tiles/selection?id=touch-selection');
   const scroll = page.getByTestId('tiles-mobile-editor-scroll');
   await expect(page.getByTestId('mobile-name-0')).toHaveValue('Tile 1');
-  const cdp = await context.newCDPSession(page);
+  // Only Chromium exposes native touch swipes through Playwright's CDP session.
+  const cdp = browserName === 'chromium' ? await context.newCDPSession(page) : null;
   async function swipe(start: number, end: number) {
+    if (!cdp) {
+      await page.mouse.move(200, start);
+      await page.mouse.wheel(0, start - end);
+      return;
+    }
     await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: 200, y: start }] });
     for (let i = 1; i <= 8; i++) await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: 200, y: start + (end - start) * i / 8 }] });
     await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
@@ -352,6 +376,7 @@ test('critical same-size Kenzo prices are separately selectable by SKU', async (
   const alternative = { id: 'kenzo-200', sku: 'KENZO-SQ10-60X300-2', name: 'SQ 10 (60X300)', size: '60X300', price: 200, mrp: 200, image, specs: { price_unit: 'per piece' } };
   const product = { ...alternative, id: 'kenzo-180', sku: 'KENZO-SQ10-60X300', price: 180, mrp: 180, images: [image], variants: [alternative] };
   await page.route('**/api/products?**', route => route.fulfill({ json: { items: [product], total: 1 } }));
+  await page.route('**/api/products/kenzo-200', route => route.fulfill({ json: { ...alternative, images: [image] } }));
   await page.route('**/api/products/kenzo-200/size-variants', route => route.fulfill({ json: { product: alternative, available_sizes: ['60X300'] } }));
   await page.goto('/tiles/selection');
   await page.getByRole('button', { name: 'Select a product', exact: true }).first().click();
@@ -371,6 +396,7 @@ test('PROGETTO picker selects the exact alternate finish and size', async ({ pag
     finish: 'Glossy', size: '1200X1800', price: 215, mrp: 215, images: [image],
     available_sizes: [nova.size, '1200X1800'], variants: [nova, glossySameSize] };
   await page.route('**/api/products?**', route => route.fulfill({ json: { items: [product], total: 1 } }));
+  await page.route('**/api/products/progetto-nova', route => route.fulfill({ json: { ...nova, images: [image] } }));
   await page.route('**/api/products/progetto-nova/size-variants', route => route.fulfill({ json: { product: { ...nova, variants: [glossySameSize] }, available_sizes: product.available_sizes } }));
   await page.goto('/tiles/quotation');
   await page.getByRole('button', { name: 'Select a product', exact: true }).first().click();
@@ -413,6 +439,6 @@ test('critical selection saves the chosen finish on the exact line before export
     return route.fulfill({ contentType: 'application/pdf', body: '%PDF-1.4 mock document' });
   });
   const exported = page.waitForResponse(response => response.url().endsWith('/finish-selection/pdf'));
-  await page.getByRole('button', { name: /^(Download PDF|Generate selection PDF)$/i }).click();
+  await exportDocument(page, 'pdf');
   expect((await exported).ok()).toBe(true);
 });

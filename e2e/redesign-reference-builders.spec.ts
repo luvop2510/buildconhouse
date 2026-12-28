@@ -110,6 +110,8 @@ test('critical sanitary quotation selects both existing reference types from All
     await expect(sheet).toBeHidden();
     await expect.poll(() => state.saved.some(payload => payload.referrer_id === reference.id && payload.referrer_type === reference.type)).toBe(true);
     await expect(page.getByTestId('compact-hdr-referrer')).toContainText(reference.name);
+    await expect(page.getByTestId('save-status')).toContainText('Saved');
+    await expect.poll(() => page.evaluate(() => localStorage.getItem('forge.builder.draft.v1.audit-owner.first-floor'))).toBeNull();
     const previousReads = state.reads();
     await page.reload();
     await sanitaryDetails(page);

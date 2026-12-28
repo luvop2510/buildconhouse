@@ -230,6 +230,15 @@ test('Kitchen stage, long history and private document lists meet existing prima
       const lastFile = page.getByTestId('kitchen-document-private-119');
       await expect(lastFile.getByText('Synthetic-drawing-119.pdf', { exact: true })).toBeVisible();
       await expect(lastFile.getByRole('button', { name: 'Download PDF', exact: true })).toBeVisible();
+      const earlier = page.getByRole('button', { name: /^Show earlier documents/ });
+      const files = page.getByTestId(/^kitchen-document-private-\d+$/);
+      await expect(files).toHaveCount(20);
+      for (let count = 40; count <= project.attachments.length; count += 20) {
+        await earlier.click();
+        await expect(files).toHaveCount(count);
+      }
+      await expect(earlier).toHaveCount(0);
+      await expect(page.getByTestId('kitchen-document-private-0').getByRole('button', { name: 'Download PDF', exact: true })).toBeVisible();
     }
     await runtime.assertHealthy();
   }
