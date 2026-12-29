@@ -14,7 +14,7 @@ const { createMCPDevToolsExtensionSchema } = require(join(server, 'createMCPDevT
 const { DevToolsPlugin } = require(join(server, 'DevToolsPlugin.js'));
 const { DevToolsPluginCliExtensionResults } = require(join(server, 'DevToolsPluginCliExtensionResults.js'));
 assert.equal(cliRequire('zod/package.json').version, '4.6.7');
-assert.equal(cliRequire('node-forge/package.json').version, '1.4.6');
+assert.equal(cliRequire('node-forge/package.json').version, '1.6.0');
 
 // react-native-svg uses the default selector export for embedded styles.
 const { default: select } = await import('css-select');
