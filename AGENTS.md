@@ -1,13 +1,13 @@
 # AGENTS.md — BuildCon House ERP (forge2.0)
 
-## Current Railway backend — 2026-11-17
+## Current Railway backend — 2026-12-27
 
-The user explicitly selected **zapagenci's Projects → Buildcon House Backend**
+The user explicitly selected **Forge's Projects → melodious-happiness**
 as the only Railway deployment target. The current production service is
-`buildconhouse`, project `67eb19e3-d20a-4cb4-b6f4-dd44995e8f82`, environment
-`05676591-819b-4412-b178-18aa3819ec74`, service
-`478090fe-16a2-4a9e-b584-f8a989f902bd`, public origin
-`https://buildconhouse-production-25f49287.up.railway.app`.
+`buildconhouse`, project `273a408d-04d5-42d3-aaca-a63ffdb4902e`, environment
+`b8784870-7455-4d29-aaeb-4c95f5cb4a90`, service
+`63cff561-6b78-4c73-8120-8e85b94f8b82`, public origin
+`https://buildconhouse-production-8ef351e8.up.railway.app`.
 See `docs/deployment/current-backend.json`. Check explicit project/environment/
 service IDs before every deployment; similar historical project names are unsafe.
 Vercel's canonical frontend is `https://buildconhouse.in`; verify its actual

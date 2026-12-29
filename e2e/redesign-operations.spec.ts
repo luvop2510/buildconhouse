@@ -6,22 +6,27 @@ test('critical mobile tile editor retains document details and explicitly retrie
   await page.setViewportSize({ width: 390, height: 844 });
   await mockSession(page, '/tiles/selection');
   await page.route('**/api/customers**', r => r.fulfill({ json: r.request().method() === 'POST' ? { id: 'tile-customer', name: 'Tile customer', phone: null } : [] }));
+  await page.route('**/api/referrers**', route => route.fulfill({ json: [
+    { id: 'architect-one', type: 'architect', name: 'Test Architect' },
+  ] }));
   const writes: any[] = [];
   await page.route('**/api/quotations', r => { writes.push(r.request().postDataJSON()); return r.fulfill({ status: 503, json: { detail: 'Save unavailable' } }); });
   await page.goto('/tiles/selection');
-  await expect(page.getByTestId('mobile-reference')).toHaveCount(0);
+  const reference = page.getByRole('button', { name: 'Architect / interior designer', exact: true });
+  await expect(reference).toHaveCount(0);
   const details = page.getByRole('button', { name: 'Document details', exact: true });
   await details.click();
-  await page.getByTestId('mobile-reference').fill('Architect discussion');
+  await reference.click();
+  await page.getByRole('button', { name: 'Test Architect', exact: true }).click();
   await details.click();
   await page.getByLabel('Customer name', { exact: true }).fill('Tile customer');
   await page.getByLabel('Customer name', { exact: true }).blur();
   await expect(page.getByRole('alert').filter({ hasText: 'Could not sync this draft. Retry save.' })).toBeVisible();
   await page.getByRole('button', { name: 'Retry save', exact: true }).click();
   await expect.poll(() => writes.length).toBe(2);
-  expect(writes[1]).toMatchObject({ customer_id: 'tile-customer', doc_type: 'tiles_selection', reference_source: 'Architect discussion' });
+  expect(writes[1]).toMatchObject({ customer_id: 'tile-customer', doc_type: 'tiles_selection', referrer_id: 'architect-one', referrer_type: 'architect' });
   await details.click();
-  await expect(page.getByTestId('mobile-reference')).toHaveValue('Architect discussion');
+  await expect(reference).toContainText('Test Architect');
 });
 
 test('critical retired kitchen conversion bookmark opens its active-floor Kitchen hub', async ({ page }) => {
@@ -55,7 +60,8 @@ test('critical tile release keeps selected split quantities until the server acc
   await page.getByRole('button', { name: 'Release', exact: true }).click();
   await expect(page.getByTestId('tile-release-quantity-tile-one')).toHaveValue('');
   expect(remaining).toBe(6);
-  expect(writes).toEqual([{ items: [{ po_item_id: 'tile-one', qty: 4 }] }, { items: [{ po_item_id: 'tile-one', qty: 4 }] }]);
+  expect(writes[0]).toEqual({ request_key: expect.stringMatching(/\S/), items: [{ po_item_id: 'tile-one', qty: 4 }] });
+  expect(writes).toEqual([writes[0], writes[0]]);
 });
 
 test('critical tile movement validates availability and dispatch failure retains transport details', async ({ page }, info) => {
@@ -89,7 +95,7 @@ test('critical tile movement validates availability and dispatch failure retains
   await qty.fill('2');
   await move.getByRole('button', { name: 'Confirm Move', exact: true }).click();
   await expect(move).toHaveCount(0);
-  expect(movements).toEqual([{ items: [{ po_item_id: 'tile-one', qty: 2 }] }]);
+  expect(movements).toEqual([{ request_key: expect.stringMatching(/\S/), items: [{ po_item_id: 'tile-one', qty: 2 }] }]);
   await page.getByTestId('tile-order-actions-tile-one').click();
   await page.getByTestId('tile-order-dispatch-released-tile-one').click();
   const dispatch = page.getByRole('dialog', { name: 'Dispatch from Released', exact: true });

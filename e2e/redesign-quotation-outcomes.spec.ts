@@ -56,11 +56,17 @@ test('critical quotation builder finds imported lost and won customers beyond re
   await expect(won).toContainText('Won Imported Customer');
   await expect(won.getByText('Won', { exact: true })).toBeVisible();
   await won.click();
-  await expect(page.getByText('Restored Q-WON-IMPORT', { exact: true })).toBeVisible();
+  await expect(page).toHaveURL(/\/quotations\/new\?quotationId=q-won-import$/);
+  await expect(page.getByTestId('quotation-workspace')).toBeVisible();
+  const expand = page.getByTestId('expand-quotation-workspace');
+  if (await expand.isVisible()) await expand.click();
+  await expect(page.getByText('Q-WON-IMPORT', { exact: true })).toBeVisible();
   await expect(page.getByTestId('builder-customer-outcome')).toContainText('Won Customer recorded');
   await expect(page.getByTestId('place-order')).toHaveCount(0);
   expect(requests.filter(request => request.view).every(request => request.floor === 'first-floor')).toBe(true);
-  await panel.getByTestId('builder-quotation-view-all').click();
+  const restored = await builderPanel(page);
+  await restored.getByTestId('builder-quotation-view-won').click();
+  await restored.getByTestId('builder-quotation-view-all').click();
   await expect(page).toHaveURL(/\/quotations\?view=won$/);
 });
 

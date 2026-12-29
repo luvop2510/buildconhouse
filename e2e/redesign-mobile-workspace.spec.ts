@@ -62,7 +62,6 @@ test('critical navigation stays hidden throughout mobile search and returns on b
 });
 
 test('critical mobile controls collapse together and preserve page state', async ({ page }) => {
-  test.skip(page.viewportSize()!.width >= 768, 'Phone navigation only');
   await customers(page);
   const navigation = page.getByRole('navigation', { name: 'Primary', exact: true });
   const toggle = page.getByTestId('workspace-controls-toggle');
@@ -71,6 +70,15 @@ test('critical mobile controls collapse together and preserve page state', async
   await input.fill('Mobile Customer 2');
   await input.blur();
   await expect(navigation).toBeVisible();
+  if (page.viewportSize()!.width >= 768) {
+    const sidebar = page.getByTestId('admin-sidebar-collapse-toggle');
+    await sidebar.click();
+    await expect(sidebar).toHaveAttribute('aria-expanded', 'false');
+    await expect(input).toHaveValue('Mobile Customer 2');
+    await sidebar.click();
+    await expect(sidebar).toHaveAttribute('aria-expanded', 'true');
+    return;
+  }
   await toggle.click();
   await expect(toggle).toHaveAttribute('aria-expanded', 'false');
   await expect(navigation).toBeHidden();
@@ -80,4 +88,32 @@ test('critical mobile controls collapse together and preserve page state', async
   await toggle.click();
   await expect(navigation).toBeVisible();
   await expect(floor).toBeVisible();
+});
+
+test('pasted customer names ignore surrounding spaces and search beyond the first batch', async ({ page }) => {
+  await customers(page);
+  const input = page.getByTestId('customers-search');
+  await input.fill('  mobile customer 44  ');
+  await expect(page.getByTestId('customer-mobile-44')).toBeVisible();
+  await expect(page.getByTestId('customer-mobile-0')).toHaveCount(0);
+  await input.fill('   ');
+  await expect(page.getByTestId('customer-mobile-0')).toBeVisible();
+  await expect(page.getByTestId('customers-show-more')).toBeVisible();
+});
+
+test('workspace identifies the current destination and keeps links within the sheet', async ({ page }) => {
+  await customers(page);
+  if (page.viewportSize()!.width >= 768) {
+    await expect(page.getByTestId('nav-customers')).toHaveAttribute('aria-current', 'page');
+    return;
+  }
+  await page.getByTestId('bottom-nav-more').click();
+  const sheet = page.getByRole('dialog', { name: 'Workspace' });
+  await expect(sheet.getByRole('link', { name: 'Customers', exact: true })).toHaveAttribute('aria-current', 'page');
+  const links = sheet.getByRole('link');
+  expect(await links.count()).toBeGreaterThan(1);
+  expect(await links.evaluateAll(nodes => nodes.every(node => {
+    const box = node.getBoundingClientRect();
+    return box.height >= 44 && box.left >= 0 && box.right <= innerWidth && node.scrollWidth <= node.clientWidth + 1;
+  }))).toBe(true);
 });

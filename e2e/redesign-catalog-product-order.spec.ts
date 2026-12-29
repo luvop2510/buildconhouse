@@ -159,6 +159,8 @@ const productList = (page: Page) => page.getByTestId('explorer-product-list').fi
 async function chooseCategory(page: Page, category: Category | null, selectedBrand: Brand | null = grohe) {
   await expect(productList(page)).toBeVisible();
   const brand = page.getByTestId(`rail-brand-${selectedBrand?.name || 'all'}`);
+  const filterToggle = page.getByTestId('explorer-filter-toggle').filter({ visible: true });
+  await expect(brand.filter({ visible: true }).or(filterToggle)).toBeVisible();
   if (await brand.isVisible()) {
     if (!selectedBrand) { await brand.click(); return; }
     if (!category) {
@@ -174,7 +176,7 @@ async function chooseCategory(page: Page, category: Category | null, selectedBra
     await expect(choice).toHaveAttribute('aria-pressed', 'true');
   } else {
     const filters = page.getByRole('dialog', { name: 'Filters and sort', exact: true });
-    await page.getByTestId('explorer-filter-toggle').filter({ visible: true }).click();
+    await filterToggle.click();
     await filters.getByTestId(`mobile-brand-${selectedBrand?.name || 'all'}`).click();
     const categoryName = categories.find(entry => entry.id === category)?.name || 'all';
     await filters.getByTestId(`mobile-category-${categoryName}`).click();

@@ -29,16 +29,19 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - name: Install PDF visual regression renderer
+      - name: Install image libraries and PDF visual regression renderer
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends poppler-utils
+          sudo apt-get install -y --no-install-recommends poppler-utils libjpeg-dev zlib1g-dev libwebp-dev
       - name: Install runtime dependencies
         run: python -m pip install --upgrade pip==26.2.2 && pip install -r requirements-prod.txt pyflakes pytest pytest-asyncio pymupdf==1.28.0
       - name: Dependency vulnerability scan (pip-audit)
         run: |
           pip install pip-audit
           pip-audit -r requirements-prod.txt
+          # PyPI has no advisory record for unreleased builds. Check the installed Pillow version against OSV too.
+          python -c 'from importlib.metadata import version; print("pillow==" + version("pillow"))' > "$RUNNER_TEMP/pillow.txt"
+          pip-audit --strict --disable-pip --no-deps -s osv -r "$RUNNER_TEMP/pillow.txt"
       - name: Lint (pyflakes)
         run: |
           python -m pyflakes routes/*.py services/*.py catalog_pipeline/*.py migrations/*.py \
@@ -124,6 +127,8 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+      - name: Install Pillow build dependencies
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libjpeg-dev zlib1g-dev libwebp-dev
       - name: Install existing backend and test dependencies
         run: python -m pip install --upgrade pip==26.2.2 && pip install -r requirements-prod.txt pytest pytest-asyncio
       # Run only the explicitly isolated suite. Historical integration files
@@ -330,7 +335,7 @@ jobs:
         run: npx expo lint -- --max-warnings 0
       - name: Production web export
         env:
-          BACKEND_URL: https://buildconhouse-production-25f49287.up.railway.app
+          BACKEND_URL: https://buildconhouse-production-8ef351e8.up.railway.app
         run: npm run build
       - name: Mobile initial-JavaScript budget
         run: npm run test:mobile-budget

@@ -28,9 +28,10 @@ const DESTINATIONS: Record<string, string> = {
   tiles: "/(admin)/tiles", purchases: "/(admin)/purchases", kitchen_projects: "/(admin)/kitchen",
   furniture_quotations: "/(admin)/notebook/furniture-quotations", notebook_quotations: "/(admin)/notebook/quotation-follow-up",
 };
-const dateLabel = (value: string) => new Intl.DateTimeFormat("en-IN", {
+const taskTime = new Intl.DateTimeFormat("en-IN", {
   timeZone: "Asia/Kolkata", day: "numeric", month: "short", hour: "numeric", minute: "2-digit",
-}).format(new Date(value));
+});
+const dateLabel = (value: string) => taskTime.format(new Date(value));
 
 type TaskGroup = { key: string; customerName?: string; tasks: TodayTask[] };
 
@@ -61,19 +62,22 @@ function TaskRow({ task, customerName, open, complete }: {
     <Pressable accessibilityRole="button" accessibilityLabel={`${actionTitle}. ${statusLabel}. Open task`}
       testID={`today-task-${task.resource}-${task.id}`} onPress={open}
       style={({ pressed, hovered }: any) => ({ flex: 1, minWidth: 0, minHeight: 64, paddingVertical: space.x2,
-        paddingHorizontal: space.x2, borderRadius: radius.md, gap: space.x1, backgroundColor: pressed || hovered ? color.hoverWash : "transparent" })}>
-      <Txt v={customerName ? "bodyMid" : "rowTitle"}>{displayTitle}</Txt>
-      <Txt v="sub" tone="soft">{displayTitle === department ? statusLabel : `${department} · ${statusLabel}`}</Txt>
-      {task.due_at ? <Txt v="caption" tone="soft">{dateLabel(task.due_at)}</Txt> : null}
-      {task.assignee_name ? <Txt v="caption" tone="soft">Assigned to {task.assignee_name}</Txt> : null}
-      {task.progress != null ? <View style={{ gap: space.x1 }}>
-        <Txt v="caption" tone="soft">{task.progress}% recorded progress</Txt>
-        <View accessibilityRole="progressbar" accessibilityLabel={`${actionTitle} progress`} accessibilityValue={{ min: 0, max: 100, now: task.progress }} style={{ height: 4, borderRadius: 2, backgroundColor: color.sunkenDeep }}>
-          <View style={{ height: 4, borderRadius: 2, backgroundColor: color.focus, width: `${Math.max(0, Math.min(100, task.progress))}%` }} />
-        </View>
-      </View> : null}
+        paddingHorizontal: space.x2, borderRadius: radius.md, flexDirection: "row", alignItems: "center", gap: space.x2, backgroundColor: pressed || hovered ? color.hoverWash : "transparent" })}>
+      <View style={{ flex: 1, minWidth: 0, gap: space.x1 }}>
+        <Txt v={customerName ? "bodyMid" : "rowTitle"} tone="brass">{displayTitle}</Txt>
+        <Txt v="sub" tone="soft">{displayTitle === department ? statusLabel : `${department} · ${statusLabel}`}</Txt>
+        {task.due_at ? <Txt v="caption" tone="soft">{dateLabel(task.due_at)}</Txt> : null}
+        {task.assignee_name ? <Txt v="caption" tone="soft">Assigned to {task.assignee_name}</Txt> : null}
+        {task.progress != null ? <View style={{ gap: space.x1 }}>
+          <Txt v="caption" tone="soft">{task.progress}% recorded progress</Txt>
+          <View accessibilityRole="progressbar" accessibilityLabel={`${actionTitle} progress`} accessibilityValue={{ min: 0, max: 100, now: task.progress }} style={{ height: 4, borderRadius: 2, backgroundColor: color.sunkenDeep }}>
+            <View style={{ height: 4, borderRadius: 2, backgroundColor: color.focus, width: `${Math.max(0, Math.min(100, task.progress))}%` }} />
+          </View>
+        </View> : null}
+      </View>
+      {!complete ? <Feather name="chevron-right" size={16} color={color.inkSoft} accessible={false} /> : null}
     </Pressable>
-    {complete ? <IconButton icon="check" label={`Mark ${actionTitle} done`} size={44} onPress={complete} /> : <Feather name="chevron-right" size={16} color={color.inkSoft} accessible={false} />}
+    {complete ? <IconButton icon="check" label={`Mark ${actionTitle} done`} size={44} onPress={complete} /> : null}
   </View>;
 }
 
@@ -180,11 +184,10 @@ export default function Today() {
     router.push(target as never);
   };
 
-  return <ScrollView testID="today-page" style={{ flex: 1, backgroundColor: color.canvas }}
-    contentContainerStyle={{ paddingHorizontal: gutter, paddingTop: space.x4, paddingBottom: space.x8 }}
+  return <ScrollView testID="today-page" keyboardShouldPersistTaps="handled" style={{ flex: 1, backgroundColor: color.canvas }}
+    contentContainerStyle={{ paddingHorizontal: gutter, paddingTop: isPhone ? space.x3 : space.x4, paddingBottom: space.x8 }}
     showsVerticalScrollIndicator={false} refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => void load(true)} tintColor={color.inkSoft} />}>
-    <View style={{ width: "100%", maxWidth: 1200, alignSelf: "center", gap: space.x4 }}>
-      <HomeCustomerSearch />
+    <View style={{ width: "100%", maxWidth: 1200, alignSelf: "center", gap: isPhone ? space.x3 : space.x4 }}>
       <View style={{ flexDirection: "row", alignItems: "center", gap: space.x3 }}>
         <View style={{ flex: 1, minWidth: 0, gap: space.x1 }}>
           <Txt v="heading" style={{ fontSize: isPhone ? 20 : 24, lineHeight: isPhone ? 28 : 32 }}>Today</Txt>
@@ -192,12 +195,13 @@ export default function Today() {
         </View>
         <RefreshButton icon="refresh-cw" accessibilityLabel={refreshing ? "Updating floor work" : "Refresh floor work"} disabled={refreshing} onPress={() => void load(true)} />
       </View>
+      <HomeCustomerSearch />
       {error ? <Surface><View accessibilityRole="alert" style={{ gap: space.x2 }}><Txt v="bodyMid">{error}</Txt>{data ? <Txt v="sub" tone="soft">Showing the last loaded work. Refresh to check the latest status.</Txt> : null}<Button label="Retry floor work" variant="secondary" onPress={() => void load(true)} /></View></Surface> : null}
       <TodaySummary summary={summary} unavailable={!!error&&!data}/>
       <View style={{ flexDirection: regular && data?.full_floor_access ? "row" : "column", alignItems: "stretch", gap: space.x4 }}>
         <View style={{ flex: regular ? 2 : undefined, minWidth: 0 }}><Surface style={{ gap: space.x3 }}>
           <Txt v="heading">Scheduled work & tasks</Txt>
-          <Txt v="sub" tone="soft">{assignedKitchenWork ? "Your assigned Kitchen tasks and recorded progress" : data?.full_floor_access ? "Current work across this floor’s departments" : "Tasks and progress for your departments"}</Txt>
+          {assignedKitchenWork ? <Txt v="sub" tone="soft">Your assigned Kitchen tasks and recorded progress</Txt> : null}
           {pendingIds.length ? <View accessibilityLiveRegion="polite"><Txt v="sub" tone="soft">Saving {pendingIds.length} follow-up{pendingIds.length === 1 ? "" : "s"}…</Txt></View> : null}
           {loading ? <View accessibilityLabel="Loading floor tasks" style={{ gap: space.x4 }}><Skeleton h={64} /><Skeleton h={64} /><Skeleton h={64} /></View> : taskGroups.length ? taskGroups.map((group, index) => (
             <View key={group.key}>

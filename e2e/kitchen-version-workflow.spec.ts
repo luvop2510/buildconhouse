@@ -176,6 +176,7 @@ test('Simple design and quotation pages preserve PDF history, blank price and ol
   await expect(page.getByTestId('kitchen-quotation-final-design')).toContainText('design-v1.pdf');
   await expect(page.getByTestId('kitchen-quotation-amount')).toHaveCount(0);
   await quoteInForm(page, 'GI', 'quotation-r1-GI.pdf');
+  await page.getByTestId('kitchen-quotation-upload-date').fill(kitchenIndiaToday());
   project = await clickCommand(page, 'kitchen-quotation-receive', 'quotation_receive', { design_version_id: project.design_versions[0].id });
   const quotation1 = project.quotation_versions.at(-1);
   expect(quotation1).toMatchObject({ amount: null, kitchen_type: 'GI', upload_date: kitchenIndiaToday(), received_date: kitchenIndiaToday() });
@@ -300,6 +301,7 @@ test('Quotations accept all three kitchen types while exactly one selected PDF b
   await page.getByTestId(`kitchen-quotation-GI-pdf-${gi.attachment.id}-final`).click();
   await expect(page.getByTestId(`kitchen-quotation-SS-pdf-${ss.attachment.id}-final`)).toHaveAttribute('aria-pressed', 'false');
   await expect(page.getByTestId(`kitchen-quotation-GI-pdf-${gi.attachment.id}-final`)).toHaveAttribute('aria-pressed', 'true');
+  await page.getByTestId('kitchen-quotation-upload-date').fill(kitchenIndiaToday());
   project = await clickCommand(page, 'kitchen-quotation-receive', 'quotation_receive');
   expect(project.quotation_versions.at(-1)).toMatchObject({ kitchen_type: 'GI', final_attachment_id: gi.attachment.id, received_date: kitchenIndiaToday() });
   expect(project.quotation_versions.at(-1).pdf_options).toHaveLength(3);

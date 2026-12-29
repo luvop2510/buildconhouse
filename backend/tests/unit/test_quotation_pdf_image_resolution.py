@@ -9,6 +9,7 @@ from io import BytesIO
 from unittest.mock import AsyncMock
 
 from PIL import Image
+import pymupdf
 from pypdf import PdfReader
 import pytest
 
@@ -230,8 +231,8 @@ def test_tiles_pdf_prints_saved_and_legacy_exact_finish_below_the_name(monkeypat
     original = deepcopy(document)
 
     data, _ = asyncio.run(quotation_routes._build_quotation_file(document, {"name": "Finish acceptance"}))
-    lines = [line.strip() for page in PdfReader(BytesIO(data)).pages[1:]
-             for line in (page.extract_text() or "").splitlines()]
+    with pymupdf.open(stream=data, filetype="pdf") as pdf:
+        lines = [line.strip() for page in pdf.pages(1) for line in page.get_text().splitlines()]
     detail = "\n".join(lines)
     assert re.search(r"Ivory\s+Floor\s+Tile\nSatin & Matt\n", detail)
     assert re.search(r"Legacy\s+Ivory\s+Tile\nGlossy\n", detail)

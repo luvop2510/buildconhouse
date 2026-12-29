@@ -80,19 +80,26 @@ test('Confirmed order, advance and amendment calendars default blank dates witho
   expect(saved.advance.received).toBe(false);
 });
 
-test('Slow order autosave keeps focus and newer typing, then reloads the newest persisted value', async ({ page, context }, info) => {
+async function openCompletion(page: Page) {
+  await page.getByTestId('kitchen-project-actions').click();
+  await page.getByRole('menuitem', { name: 'Completion date', exact: true }).click();
+  await expect(page.getByText('Completion date saved', { exact: true })).toBeVisible();
+  return page.getByTestId('kitchen-target-date');
+}
+
+async function savedCompletion(api: APIRequestContext, id: string) {
+  const response = await api.get(`/api/kitchen-projects/${id}`, { headers });
+  expect(response.ok(), await response.text()).toBe(true);
+  return (await response.json()).target_completion_date;
+}
+
+test('Slow completion autosave on a confirmed order keeps focus and newer edits, then reloads the newest value', async ({ page, context }, info) => {
   const project = await confirmedOrder(context.request);
   const health = captureRuntimeHealth(page);
   await open(page, project);
-  for (const name of ['order-confirmation', 'order-status']) {
-    await expect(page.getByTestId(`kitchen-disclose-${name}`)).toHaveAttribute('aria-expanded', 'false');
-  }
-  await expect(page.getByTestId('kitchen-disclose-order-details')).toHaveCount(0);
-  await expect(page.getByTestId('kitchen-order-details')).toHaveCount(0);
+  await expect(page.getByTestId('kitchen-disclose-order-quotation')).toHaveAttribute('aria-expanded', 'false');
   await expect(page.getByText('Approved final amount:', { exact: false })).toHaveCount(1);
-  await expect(page.getByTestId('kitchen-amend-save')).toHaveCount(0);
-  await expect(page.getByTestId('kitchen-advance-save')).toHaveCount(0);
-  await expect(page.getByTestId('kitchen-order-edit-notes')).toBeVisible();
+  const field = await openCompletion(page);
   const writes: string[] = [];
   page.on('request', request => {
     if (request.method() === 'POST' && request.url().endsWith('/commands')) writes.push(request.postDataJSON().command);
@@ -101,35 +108,33 @@ test('Slow order autosave keeps focus and newer typing, then reloads the newest 
   const gate = new Promise<void>(resolve => { release = resolve; });
   let intercepted = false;
   await page.route('**/commands', async route => {
-    if (!intercepted && route.request().postDataJSON()?.command === 'order_update') {
+    if (!intercepted && route.request().postDataJSON()?.command === 'metadata') {
       intercepted = true;
       const response = await route.fetch();
       await gate;
       await route.fulfill({ response });
     } else await route.continue();
   });
-  await page.getByTestId('kitchen-disclose-order-confirmation').click();
-  const field = page.getByTestId('kitchen-order-edit-notes');
   try {
-    await field.fill('First note while the save is delayed');
+    await field.fill('2028-01-10');
     await expect.poll(() => intercepted).toBe(true);
     await expect(field).toBeEditable();
     await expect(field).toBeFocused();
-    await expect(page.getByTestId('kitchen-order-confirmation-save')).toBeDisabled();
-    await field.fill('Newest note typed while the previous response was pending');
+    await expect(page.getByText('Saving completion date…')).toBeVisible();
+    await field.fill('2028-01-11');
     await expect(field).toBeFocused();
     release();
-    await expect(page.getByTestId('kitchen-order-autosave')).toHaveText('Order details saved');
-    await expect.poll(async () => (await savedOrder(context.request, project.id)).notes).toBe('Newest note typed while the previous response was pending');
-    expect(writes).toEqual(['order_update', 'order_update']);
+    await expect(page.getByText('Completion date saved', { exact: true })).toBeVisible();
+    await expect.poll(async () => savedCompletion(context.request, project.id)).toBe('2028-01-11');
+    expect(writes).toEqual(['metadata', 'metadata']);
     await page.reload();
-    await expect(field).toHaveValue('Newest note typed while the previous response was pending');
+    await expect(await openCompletion(page)).toHaveValue('2028-01-11');
     await page.screenshot({ path: info.outputPath('order-compact-autosaved.png'), fullPage: true });
     await health.assertHealthy();
   } finally { release(); }
 });
 
-test('Offline order autosave retains entries, reports failure and retries explicitly without financial writes', async ({ page, context }) => {
+test('Offline completion autosave retains entries, reports failure and retries explicitly without financial writes', async ({ page, context }) => {
   const project = await confirmedOrder(context.request);
   const health = captureRuntimeHealth(page);
   await open(page, project);
@@ -137,22 +142,24 @@ test('Offline order autosave retains entries, reports failure and retries explic
   page.on('request', request => {
     if (request.method() === 'POST' && request.url().endsWith('/commands')) writes.push(request.postDataJSON().command);
   });
-  const field = page.getByTestId('kitchen-order-edit-notes');
+  const field = await openCompletion(page);
+  const initial = await savedCompletion(context.request, project.id);
   await context.setOffline(true);
-  await field.fill('Offline draft stays available until a confirmed save');
-  await expect(page.getByTestId('kitchen-order-autosave-retry')).toBeVisible();
-  await expect(field).toHaveValue('Offline draft stays available until a confirmed save');
-  await expect(page.getByTestId('kitchen-order-autosave')).toContainText('could not be saved');
+  await field.fill('2028-02-10');
+  await expect(page.getByTestId('kitchen-metadata-save')).toBeVisible();
+  await expect(field).toHaveValue('2028-02-10');
+  await expect(page.getByText(/Completion date could not be saved/)).toBeVisible();
   await context.setOffline(false);
+  expect(await savedCompletion(context.request, project.id)).toBe(initial);
   expect((await savedOrder(context.request, project.id)).notes).toBe('Initial internal note');
-  const saved = page.waitForResponse(response => response.url().endsWith('/commands') && response.request().postDataJSON()?.command === 'order_update');
-  await page.getByTestId('kitchen-order-autosave-retry').click();
+  const saved = page.waitForResponse(response => response.url().endsWith('/commands') && response.request().postDataJSON()?.command === 'metadata');
+  await page.getByTestId('kitchen-metadata-save').click();
   expect((await saved).ok()).toBe(true);
-  await expect(page.getByTestId('kitchen-order-autosave')).toHaveText('Order details saved');
+  await expect(page.getByText('Completion date saved', { exact: true })).toBeVisible();
   expect(writes.length).toBeGreaterThanOrEqual(2);
-  expect(writes.every(name => name === 'order_update')).toBe(true);
+  expect(writes.every(name => name === 'metadata')).toBe(true);
   await page.reload();
-  await expect(field).toHaveValue('Offline draft stays available until a confirmed save');
+  await expect(await openCompletion(page)).toHaveValue('2028-02-10');
   const order = await savedOrder(context.request, project.id);
   expect(order.final_amount).toBe('1000.00');
   expect(order.advance.received).toBe(false);
@@ -161,17 +168,19 @@ test('Offline order autosave retains entries, reports failure and retries explic
 });
 
 test('Invalid order chronology stays unsaved and a corrected draft can save', async ({ page, context }) => {
-  const project = await confirmedOrder(context.request);
+  const order = await confirmedOrder(context.request);
+  const project = await command(context.request, order, 'order_advance', { received: true, amount: '100', date: kitchenIndiaToday() });
   const health = captureRuntimeHealth(page);
   await open(page, project);
   const field = page.getByTestId('kitchen-order-edit-date');
-  await field.fill('2026-10-20');
-  await expect(page.getByTestId('kitchen-order-autosave-retry')).toBeVisible();
-  await expect(field).toHaveValue('2026-10-20');
+  await field.fill('2099-10-20');
+  await page.getByTestId('kitchen-order-date-save').click();
+  await expect(page.getByText(/Order date cannot follow an approved amendment/)).toBeVisible();
+  await expect(field).toHaveValue('2099-10-20');
   expect((await savedOrder(context.request, project.id)).order_date).toBe(kitchenIndiaToday());
-  await field.fill(kitchenIndiaToday());
-  await page.getByTestId('kitchen-order-edit-notes').fill('Corrected date with retained internal details');
-  await expect(page.getByTestId('kitchen-order-autosave')).toHaveText('Order details saved');
-  expect((await savedOrder(context.request, project.id)).notes).toBe('Corrected date with retained internal details');
+  await field.fill('2024-10-20');
+  await page.getByTestId('kitchen-order-date-save').click();
+  await expect.poll(async () => (await savedOrder(context.request, project.id)).order_date).toBe('2024-10-20');
+  expect((await savedOrder(context.request, project.id)).notes).toBe('Initial internal note');
   await health.assertHealthy();
 });

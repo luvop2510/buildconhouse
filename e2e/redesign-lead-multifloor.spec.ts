@@ -251,7 +251,7 @@ for (const inherited of [false, true]) {
     await page.goto('/followups');
     const contact = page.getByTestId((page.viewportSize()?.width || 0) < 768 ? 'contact-scope-lead' : 'call-scope-lead');
     await contact.click();
-    const dialog = page.getByRole('dialog', { name: 'Log Call Outcome', exact: true });
+    const dialog = page.getByRole('dialog', { name: 'Record contact outcome', exact: true });
     await dialog.getByTestId('outcome-call_back').click();
     if (!inherited) {
       await expect(dialog.getByTestId('save-call-outcome')).toBeDisabled();

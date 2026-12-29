@@ -1,3 +1,4 @@
+import { suggestedName } from './download-filename';
 import { expect, test } from '@playwright/test';
 import { mockSession } from './audit-fixtures';
 import { captureRuntimeHealth } from './runtime-health';
@@ -43,7 +44,7 @@ test('critical quotation Excel persists the current quotation and downloads on d
   if (await page.evaluate(() => /iPhone|iPad|iPod|Android/i.test(navigator.userAgent))) {
     await expect(mobileSave).toBeVisible(); await mobileSave.click();
   }
-  expect((await download).suggestedFilename()).toBe('Excel buyer Quotation.xlsx');
+  expect((await download).suggestedFilename()).toBe(suggestedName(page, 'Excel buyer Quotation.xlsx'));
   expect(document.items[0].qty).toBe(2);
   expect(await page.evaluate(() => globalThis.document.documentElement.scrollWidth <= innerWidth + 1)).toBe(true);
   await health.assertHealthy();

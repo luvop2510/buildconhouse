@@ -73,7 +73,12 @@ test('critical GROHE WC groups a separately priced cover and keeps an independen
   const picker = (await dialog.isVisible()) ? dialog : page;
   await expect(picker.getByTestId(`product-card-${included.sku}`)).toContainText('Coming Soon');
   await picker.getByTestId(`add-${cover.sku}`).click();
-  await picker.getByTestId(`add-${wc.sku}`).dblclick();
+  // Deliver both clicks in one browser task so runner load cannot stretch
+  // the synthetic double-click beyond the duplicate-tap window.
+  await picker.getByTestId(`add-${wc.sku}`).evaluate(button => {
+    (button as HTMLElement).click();
+    (button as HTMLElement).click();
+  });
   await picker.getByTestId(`add-${included.sku}`).click();
   const back = picker.getByTestId('picker-view-quotation');
   if (await back.isVisible()) await back.click();

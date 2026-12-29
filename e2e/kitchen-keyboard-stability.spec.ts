@@ -145,7 +145,7 @@ for (const stage of stages.slice(1)) {
       await health.assertHealthy();
       return;
     }
-    const notes = page.getByTestId(`kitchen-${stage}-notes`);
+    const notes = page.getByTestId(`kitchen-${stage === 'order' ? 'production' : stage}-notes`);
     await notes.click();
     const original = await notes.elementHandle();
     await page.setViewportSize({ width: 390, height: 450 });

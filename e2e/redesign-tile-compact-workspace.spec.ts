@@ -37,7 +37,8 @@ test('critical all six tile stages keep compact navigation, visible records and 
   const health = captureRuntimeHealth(page);
   await page.goto('/tiles/orders?tab=material-register');
   await expect(page.getByTestId('tile-orders-tab-material-register')).toHaveAttribute('aria-selected', 'true');
-  await expect(page.getByTestId('tile-orders-tab-material-register')).toBeInViewport({ ratio: 1 });
+  // Fractional tab positions can clip a subpixel at the scroll boundary.
+  await expect(page.getByTestId('tile-orders-tab-material-register')).toBeInViewport({ ratio: 0.997 });
   for (const [stage, table, content] of [
     ['customer', 'customer', 'Compact Customer 0'], ['brands', 'brands', 'Compact Tile Brand'],
     ['dispatch-list', 'dispatch', 'Compact Dispatch Tile'], ['inventory', 'inventory', 'Compact Stock Tile'],

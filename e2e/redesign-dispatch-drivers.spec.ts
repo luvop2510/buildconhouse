@@ -72,7 +72,7 @@ for (const source of ['released', 'godown'] as const) test(`critical saved drive
   expect((await option.boundingBox())!.height).toBeGreaterThanOrEqual(44);
   await option.click();
   await expect(page.getByTestId('tile-dispatch-driver-name')).toHaveValue('Rameshbhai');
-  await expect(page.getByTestId('tile-dispatch-driver-mobile')).toHaveValue('987-654-32-10');
+  await expect(page.getByTestId('tile-dispatch-driver-mobile')).toHaveValue('9876543210');
   await expect(page.getByTestId('tile-dispatch-vehicle-number')).toHaveValue('GJ-01-1000');
   await expect(page.getByTestId('tile-dispatch-receiver-name')).toHaveValue('');
   await expect(page.getByTestId('tile-dispatch-reference-number')).toHaveValue('');
@@ -133,7 +133,7 @@ test('critical Godown dispatch searches from one character and supports keyboard
   await search.press('Enter');
   await expect(search).toHaveAttribute('aria-expanded', 'false');
   await expect(page.getByTestId('tile-dispatch-driver-name')).toHaveValue('Rameshbhai');
-  await expect(page.getByTestId('tile-dispatch-driver-mobile')).toHaveValue('987-654-32-10');
+  await expect(page.getByTestId('tile-dispatch-driver-mobile')).toHaveValue('9876543210');
   await expect(page.getByTestId('tile-dispatch-vehicle-number')).toHaveValue('GJ-01-1000');
   await expect(receiver).toHaveValue('Trip receiver');
   expect(requests).toEqual(['h', 'ha', '987', 'z', 'gj']);
@@ -215,7 +215,7 @@ test('critical dispatch-board creation reuses a driver without copying trip fiel
   await page.getByTestId('tile-create-dispatch-driver-search').fill('9876');
   await page.getByRole('option', { name: 'Use driver Rameshbhai, 9876543210' }).click();
   await expect(page.getByTestId('tile-create-dispatch-driver-name')).toHaveValue('Rameshbhai');
-  await expect(page.getByTestId('tile-create-dispatch-driver-mobile')).toHaveValue('987-654-32-10');
+  await expect(page.getByTestId('tile-create-dispatch-driver-mobile')).toHaveValue('9876543210');
   await expect(page.getByTestId('tile-create-dispatch-vehicle-number')).toHaveValue('GJ-01-1000');
   await expect(page.getByTestId('tile-create-dispatch-receiver-name')).toHaveValue('');
   await expect(page.getByTestId('tile-create-dispatch-reference-number')).toHaveValue('');

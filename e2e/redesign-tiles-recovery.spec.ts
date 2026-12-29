@@ -53,6 +53,10 @@ test('critical failed saved tile quotation offers retry and never exposes a blan
 
 for (const kind of ['selection', 'quotation']) test(`critical Ground ${kind} reuses exact walk-in contact and address from name search`, async ({page}, info) => {
   await mockSession(page, `/tiles/${kind}`, false);
+  const walkin = {id:'exact-walkin', name:'Walkin Fixture', phone:'9000000002', address:'12 Exact Walk-in Road'};
+  await page.route('**/api/customers/exact-walkin/quotation-profile', route => route.fulfill({
+    json: { customer: walkin, addresses: [{ address: walkin.address }], default_address: walkin.address },
+  }));
   const searched: string[] = [];
   const writes: any[] = [];
   await page.route('**/api/customers?**', route => {
@@ -62,7 +66,7 @@ for (const kind of ['selection', 'quotation']) test(`critical Ground ${kind} reu
     searched.push(url.searchParams.get('search') || '');
     return route.fulfill({json:[
       {id:'wrong-same-name', name:'Walkin Fixture', phone:'9000000001', address:'Other saved address'},
-      {id:'exact-walkin', name:'Walkin Fixture', phone:'9000000002', address:'12 Exact Walk-in Road'},
+      walkin,
     ]});
   });
   await page.route('**/api/quotations', route => {
@@ -77,14 +81,20 @@ for (const kind of ['selection', 'quotation']) test(`critical Ground ${kind} reu
   const input=page.locator('[data-testid="tiles-customer-name"], [data-testid="mobile-customer-name"]');
   const picker = page.getByTestId('tiles-existing-customer');
   await expect(input).toHaveAttribute('placeholder', 'Name');
-  await expect(input).toHaveCSS('text-align', 'center');
+  const compact = await input.getAttribute('data-testid') === 'mobile-customer-name';
+  await expect(input).toHaveCSS('text-align', compact ? 'left' : 'center');
   const pickerBox = (await picker.boundingBox())!;
   const inputBox = (await input.boundingBox())!;
   if (pickerBox.y + pickerBox.height <= inputBox.y) {
     expect(pickerBox.x).toBeLessThanOrEqual(inputBox.x);
     expect(inputBox.width).toBeGreaterThan(pickerBox.width);
+  } else if (inputBox.y + inputBox.height <= pickerBox.y) {
+    expect(compact).toBe(true);
+    expect(inputBox.width).toBeGreaterThan(pickerBox.width);
+  } else if (compact) {
+    expect(inputBox.x + inputBox.width).toBeLessThanOrEqual(pickerBox.x);
   } else {
-    expect(pickerBox.x).toBeLessThan(inputBox.x);
+    expect(pickerBox.x + pickerBox.width).toBeLessThanOrEqual(inputBox.x);
   }
   await input.fill('Walkin');
   await expect(page.getByTestId('tiles-customer-option-exact-walkin')).toContainText('12 Exact Walk-in Road');

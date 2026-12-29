@@ -9,7 +9,8 @@ permissions:
   contents: read
 
 concurrency:
-  group: performance-${{ github.head_ref || github.ref_name }}
+  # Push and PR runs verify different Git refs. Each needs its own complete evidence.
+  group: performance-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: true
 
 # Each job retains the existing 20-minute bound. Browser phases consume the
@@ -33,6 +34,8 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+      - name: Install Pillow build dependencies
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libjpeg-dev zlib1g-dev libwebp-dev
       - name: Install backend performance dependencies
         run: python -m pip install --upgrade pip==26.2.2 && pip install -r backend/requirements-prod.txt pytest pytest-asyncio
       - run: npm install --global npm@11.17.0 --ignore-scripts --no-audit --no-fund && npm ci --ignore-scripts && npm run prepare:dependencies
@@ -42,7 +45,7 @@ jobs:
           node --experimental-strip-types --no-warnings scripts/test-release-stability.mjs
       - name: Build current export and run all backend, budget and loading contracts
         env:
-          BACKEND_URL: https://buildconhouse-production-25f49287.up.railway.app
+          BACKEND_URL: https://buildconhouse-production-8ef351e8.up.railway.app
         run: node scripts/run-performance-audit.mjs --ci-phase=prepare
       - name: Preserve immutable current-run export
         id: export

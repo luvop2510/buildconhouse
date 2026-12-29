@@ -1,3 +1,4 @@
+import { suggestedName } from './download-filename';
 import { expect, test } from '@playwright/test';
 import { mockSession } from './audit-fixtures';
 
@@ -53,7 +54,7 @@ test('critical customer PDF failures recover and all document variants download'
   for (const [id, filename] of [['latest-pdf', 'Q-103.pdf'], ['revision-1', 'Q-103-rev1.pdf'], ['brand-one', 'Q-103-Brand one.pdf']]) {
     const downloaded = page.waitForEvent('download');
     await page.getByTestId(`download-${id}`).click();
-    expect((await downloaded).suggestedFilename()).toBe(filename);
+    expect((await downloaded).suggestedFilename()).toBe(suggestedName(page, filename));
   }
   expect(requests).toEqual(['/api/quotations/q-portal/portal-pdf', '/api/quotations/q-portal/portal-pdf/revision/1', '/api/quotations/q-portal/portal-pdf/brand/one']);
   await expect(page.getByRole('alert')).toHaveCount(0);
@@ -248,7 +249,9 @@ test('critical quotation picker keeps nested dialogs isolated and preserves sele
   await expect(recovery).toHaveCount(0);
   await page.getByTestId('expand-quotation-workspace').click();
   await page.getByTestId('mobile-review-quotation').click();
-  await expect(page.getByRole('button', { name: 'Reorder Basin · White', exact: true })).toBeVisible();
+  const reorder = page.getByRole('button', { name: 'Reorder Basin', exact: true });
+  await expect(reorder).toBeVisible();
+  await expect(reorder.locator('..')).toContainText('B-101');
   await expect(page.getByTestId('mobile-finalize')).toBeDisabled();
 });
 

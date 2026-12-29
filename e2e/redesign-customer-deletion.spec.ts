@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { test, expect } from '@playwright/test';
 import { mockSession } from './audit-fixtures';
 
@@ -63,15 +64,36 @@ for (const floor of ['first-floor', 'ground-floor']) test(`critical ${floor} cus
   let reset = false;
   let commands = 0;
   await page.route('**/api/customers?**', route => route.fulfill({json:reset ? [] : [{id:'buyer',name:'Buyer',phone:'9000000000'}]}));
-  await page.route('**/api/customers/floor-reset', route => {
+  const review = {
+    floor_id: floor, floor_name: floor, confirmation_phrase: `RESET ${floor}`, backup_id: randomUUID(),
+    backup_verified: true, counts: { customers: 1 }, protected: { payments: 1 },
+  };
+  await page.route(`**/api/settings/floor-reset/${floor}/backup`, route => {
     expect(route.request().method()).toBe('POST');
     expect(route.request().headers()['x-floor-id']).toBe(floor);
-    expect(route.request().postDataJSON().request_id).toMatch(/^[0-9a-f-]{36}$/);
+    return route.fulfill({ json: review });
+  });
+  await page.route(`**/api/settings/floor-reset/${floor}`, route => {
+    expect(route.request().method()).toBe('POST');
+    expect(route.request().headers()['x-floor-id']).toBe(floor);
+    expect(route.request().postDataJSON()).toEqual({ backup_id: review.backup_id, confirmation: review.confirmation_phrase });
     commands++; reset = true;
-    return route.fulfill({json:{ok:true}});
+    return route.fulfill({ json: { ...review, completed_at: '2026-12-01T00:00:00Z' } });
   });
   await page.goto('/customers');
-  await page.getByTestId('reset-floor-customer-data').click();
+  await expect(page.getByTestId('customer-buyer')).toBeVisible();
+  await expect(page.getByTestId('reset-floor-customer-data')).toHaveCount(0);
+  await page.goto('/settings-floor-data');
+  await page.getByTestId('floor-reset-review').click();
+  await expect(page.getByText(`Backup ${review.backup_id}`)).toBeVisible();
+  await page.getByTestId('floor-reset-confirmation').fill('WRONG');
+  await expect(page.getByTestId('floor-reset-execute')).toBeDisabled();
+  expect(commands).toBe(0);
+  await page.getByTestId('floor-reset-confirmation').fill(review.confirmation_phrase);
+  await page.getByTestId('floor-reset-execute').click();
+  await expect(page.getByText('Floor reset complete')).toBeVisible();
+  await page.goto('/customers');
+  await expect(page.getByText('No customers yet')).toBeVisible();
   await expect(page.getByTestId('customer-buyer')).toHaveCount(0);
   expect(commands).toBe(1);
 });

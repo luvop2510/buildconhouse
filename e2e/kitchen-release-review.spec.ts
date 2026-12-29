@@ -182,6 +182,7 @@ test('Kitchen missing quotation PDF and order prerequisites retain entry across 
   await page.getByTestId(`kitchen-quotation-GI-pdf-${file.attachment.id}-final`).click();
   await page.getByTestId('kitchen-quotation-sent-yes').click();
   await page.getByTestId('kitchen-version-response-approved').click();
+  await page.getByTestId('kitchen-quotation-upload-date').fill(kitchenIndiaToday());
   await clickCommand(page, 'kitchen-quotation-receive', 'quotation_receive');
   await clickCommand(page, 'kitchen-advance-order', 'move_stage');
   await expect(page.getByTestId('kitchen-order-confirm')).toBeDisabled();
@@ -251,6 +252,7 @@ test('Quotation sent date can be saved and corrected years before or after the d
   await page.getByTestId('kitchen-quotation-sent-yes').click();
   const date = page.getByTestId('kitchen-quotation-shared-date');
   await date.fill('2021-01-01');
+  await page.getByTestId('kitchen-quotation-upload-date').fill(kitchenIndiaToday());
   let saved = await clickCommand(page, 'kitchen-quotation-receive', 'quotation_receive');
   expect(saved.quotation_versions.at(-1).shared_date).toBe('2021-01-01');
   await page.reload();

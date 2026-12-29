@@ -31,7 +31,7 @@ for (const floor of ['first-floor', 'ground-floor', 'second-floor', 'third-floor
       await expect(page.getByText('No walk-ins yet')).toBeVisible();
       await expect(page.getByTestId('walkin-card-walkin-one')).toHaveCount(0);
     } else {
-      if (floor === 'second-floor') await expect(page.getByRole('heading', { name:'Kitchen dashboard' })).toBeVisible();
+      if (floor === 'second-floor') await expect(page.getByTestId('kitchen-dashboard')).toBeVisible();
       else await expect(page.getByTestId('walkin-card-walkin-one')).toBeVisible();
       await expect(button).toHaveCount(0);
       expect(deletes).toBe(0);

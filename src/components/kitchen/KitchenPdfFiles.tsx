@@ -15,7 +15,7 @@ import { KitchenFileDrop } from "./KitchenFileDrop";
 import { subscribeApiCacheInvalidation } from "@/src/api/client";
 
 export function KitchenPdfRecordDate({ project, file, testID }: { project: KitchenProject; file: KitchenAttachment; testID: string }) {
-  const { command, submission, documentSubmission, deletionReview, reload } = useKitchenProject();
+  const { command, submission, documentSubmission, deletionReview } = useKitchenProject();
   const savedDate = file.upload_date === undefined ? kitchenApprovalDate(file.uploaded_at) || "" : file.upload_date || "";
   const [date, setDate] = useKitchenDraft(`documents.attachment.${file.id}.date`, savedDate);
   const saving = useRef(false);
@@ -27,7 +27,6 @@ export function KitchenPdfRecordDate({ project, file, testID }: { project: Kitch
       try { await command("attachment_date", { attachment_id: file.id, upload_date: date || null }); }
       finally { saving.current = false; }
     }} testID={`${testID}-date-save`} />
-    <ErrorNotice error={submission.error} stale={submission.stale} onReload={reload} />
   </View>;
 }
 
