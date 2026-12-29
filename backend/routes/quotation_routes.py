@@ -15,7 +15,7 @@ from pymongo import ReturnDocument, UpdateOne
 from pymongo.errors import DuplicateKeyError
 from starlette.concurrency import run_in_threadpool
 
-from services.referrer_identity import resolve_referrer
+from services.referrer_identity import hydrate_referrers, resolve_referrer
 from auth import (
     TILES_FLOOR_ID, accessible_floor_ids, floor_for_write, floor_inherit, floor_query,
     get_current_customer,
@@ -361,6 +361,7 @@ async def list_quotations(
     docs = await db.quotations.find(scoped, list_projection(summary)).sort([("created_at", -1), ("id", -1)]).skip(skip).limit(limit).to_list(limit)
     if summary:
         return [{**doc, **({"purchase_completion_status": "completed" if doc.get("customer_id") in complete_ids else "active"} if complete_ids is not None else {})} for doc in docs]
+    await hydrate_referrers(db, docs)
     # Resolve each floor's entire page together. List responses must obey the
     # same image ownership contract as detail/export without one lookup per
     # quotation or an additional Atlas call.
@@ -841,6 +842,7 @@ async def get_quotation(
     if view == "editor":
         projection["revisions"] = 0
     doc = await get_floor_scoped_or_404(db.quotations, quotation_id, user, not_found="Quotation not found", projection=projection)
+    await hydrate_referrers(db, [doc])
     if view == "full":
         doc["items"] = await _canonicalize_item_images(doc.get("items", []), floor_inherit(doc), include_candidates=True)
     if doc.get("doc_type") == "tiles_quotation" and doc.get("floor_id") == TILES_FLOOR_ID:
@@ -1926,6 +1928,8 @@ async def _build_quotation_file(
             doc_type, doc.get("address_snapshot"),
             historical_source=bool((doc.get("quotation_import") or {}).get("source_type") == "provided_pdf"),
         )
+    doc = dict(doc)
+    await hydrate_referrers(db, [doc])
     branding = await _pdf_branding()
     pdf_items = await _pdf_items(doc)
     if doc_type not in TILES_DOC_TYPES:
@@ -1950,6 +1954,7 @@ async def _build_quotation_excel_file(doc: dict, customer: dict) -> tuple[bytes,
     if (doc.get("doc_type") or "standard") != "standard":
         raise HTTPException(status_code=400, detail="Quotation Excel is available for sanitary quotations")
     document = {**doc, "items": await _canonicalize_item_images(doc.get("items", []), floor_inherit(doc))}
+    await hydrate_referrers(db, [document])
     try:
         data = await run_in_threadpool(build_quotation_excel, document, customer)
     except ValueError as exc:

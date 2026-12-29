@@ -179,10 +179,12 @@ class KitchenWorkbookExport:
                     maxTimeMS=READ_MAX_TIME_MS).to_list(100)
                 customers = await service._current_customers([row["customer_id"] for row in raw])
                 for row in raw:
+                    row["customer"] = customers.get(row["customer_id"], row.get("customer", {}))
+                await service._hydrate_project_referrers(raw)
+                for row in raw:
                     if row["id"] in seen:
                         raise HTTPException(409, "Kitchen data changed during export; export again")
                     seen.add(row["id"])
-                    row["customer"] = customers.get(row["customer_id"], row.get("customer", {}))
                     public = await service.public(row, user, policy, summary=True, can_update=False)
                     # List summaries intentionally omit internal version notes;
                     # keep the selected version's notes only after the same

@@ -136,7 +136,8 @@ def test_history_resolves_only_report_ids_in_bounded_queries_and_scope(monkeypat
     result = asyncio.run(workspaces._mark_historical_references(reporting, "all", ["first-floor", "ground-floor"]))
     assert {row["id"] for row in result if row["historical"]} == {"private", "archived", "deleted"}
     assert len(collection.reads) == 3
-    assert all(projection == {"_id": 0, "id": 1} for _, projection in collection.reads)
+    assert all(projection == {"_id": 0, "id": 1, "name": 1, "company": 1, "type": 1, "active": 1}
+               for _, projection in collection.reads)
     assert all(len(query["id"]["$in"]) <= 500 for query, _ in collection.reads)
     assert all("historical" not in row for row in reporting)
     collection.reads.clear()

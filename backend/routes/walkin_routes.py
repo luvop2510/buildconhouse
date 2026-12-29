@@ -13,6 +13,7 @@ Reuses (no duplicate logic):
   - services/sequence.py           — next_number()
 """
 from __future__ import annotations
+from services.referrer_identity import hydrate_referrers
 from services.followup_engine import reconcile_followups_admitted
 import re
 
@@ -81,6 +82,7 @@ def _walkin_attribution(doc: dict) -> dict:
 
 async def _walkin_attributions(docs: list[dict]) -> list[dict]:
     docs = [_walkin_attribution(doc) for doc in docs]
+    await hydrate_referrers(db, docs)
     ids = list({doc["salesperson_id"] for doc in docs if doc.get("floor_id") in {"first-floor", "ground-floor", "third-floor"} and doc.get("salesperson_id")})
     if not ids:
         return docs

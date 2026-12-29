@@ -17,6 +17,7 @@ from services.analytics.filters import AnalyticsFilter, build_match
 from services.analytics.kitchen_referrals import kitchen_referral_pipeline
 from services.analytics.periods import Period, buckets, previous, resolve
 from services.canonical_customers import canonical_customer_ids, linked_customer_ids
+from services.referrer_identity import hydrate_referrers
 
 FLOORS = {"ground-floor": "Tiles", "first-floor": "Sanitary / Bathroom", "second-floor": "Kitchen", "third-floor": "Furniture"}
 MAX_RECORDS = 20_000
@@ -188,6 +189,7 @@ async def load_model(db, q, floors):
     by_event_order = defaultdict(list)
     for event in events:
         by_event_order[(event.get("floor_id"), event.get("quotation_id"))].append(event)
+    await hydrate_referrers(db, [doc for _, doc in raw])
     result = [normalize(source, {**doc, "_events": by_event_order.get((doc.get("floor_id"), doc.get("id")), [])}, product_map, brand_map, by_order.get((doc.get("floor_id"), doc.get("id")), [])) for source, doc in raw]
     identities = await canonical_customer_ids(db, [q.customer_id, *(row.get("customer_id") for row in result)])
     for row in result:

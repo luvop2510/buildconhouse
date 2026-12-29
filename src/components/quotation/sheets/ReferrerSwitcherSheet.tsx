@@ -7,17 +7,21 @@ import { Pressable, StyleSheet, View } from "react-native";
 import { Text, TextInput } from "@/src/components/AppText";
 
 import { BottomSheet } from "@/src/components/BottomSheet";
-import { Alert, Button, LoadingState } from "@/src/components/ui";
+import { Alert, Button, IconButton, LoadingState } from "@/src/components/ui";
+import { ReferencesEditor } from "@/src/components/salesData/ReferencesEditor";
 import { colors, radius, spacing, type } from "@/src/theme/tokens";
+import { useAuth } from "@/src/state/auth";
 
 import { useActionAccess } from "@/src/hooks/use-permissions";
 
 import { useBuilder } from "../context/BuilderContext";
+import type { Referrer } from "../helpers/types";
 
 type ReferrerType = "architect" | "interior_designer";
 
 export function ReferrerSwitcherSheet() {
   const b = useBuilder();
+  const { staff } = useAuth();
   const canCreateReferrer = useActionAccess("quotations", "create");
   const [tab, setTab] = useState<ReferrerType | "all">("all");
   const [q, setQ] = useState("");
@@ -28,9 +32,13 @@ export function ReferrerSwitcherSheet() {
   const [visibleCount, setVisibleCount] = useState(25);
   const [name, setName] = useState("");
   const [saving, setSaving] = useState(false);
+  const [editing, setEditing] = useState<{ item: Referrer; scope: string } | null>(null);
+  const scope = `${staff?.id || ""}:${staff?.role || ""}:${b.activeFloorId}`;
+  const editor = b.referrerSwitcherOpen && staff?.role === "owner" && editing?.scope === scope ? editing.item : null;
 
   useEffect(() => { setVisibleCount(25); }, [tab, q]);
   useEffect(() => { if (b.referrerSwitcherOpen) { setTab("all"); setQ(""); } }, [b.referrerSwitcherOpen]);
+  useEffect(() => { setEditing(null); }, [scope, b.referrerSwitcherOpen]);
   const close = () => {
     if (saving) return;
     b.setReferrerSwitcherOpen(false);
@@ -50,13 +58,19 @@ export function ReferrerSwitcherSheet() {
     close();
   };
 
+  const mobile = phone.trim();
+  const canSave = Boolean(name.trim()) && (!mobile || validPhone(mobile));
   const save = async () => {
-    if (!name.trim() || !validPhone(phone) || !canCreateReferrer || saving || tab === "all") return;
+    if (!canSave || !canCreateReferrer || saving || tab === "all") return;
     setSaving(true);
-    const id = await b.createReferrer({ name: name.trim(), phone: phone.trim(), address: address.trim() || undefined, type: tab, company: company.trim() || undefined });
+    const id = await b.createReferrer({ name: name.trim(), phone: mobile || undefined, address: address.trim() || undefined, type: tab, company: company.trim() || undefined });
     setSaving(false);
     if (id) { b.setReferrerSwitcherOpen(false); setCreating(false); setName(""); setPhone(""); setAddress(""); setCompany(""); }
   };
+
+  if (editor) return <ReferencesEditor key={`${scope}:${editor.id}`} item={editor} initialKind={editor.type} floorId={b.activeFloorId} showSharing={false}
+    onClose={() => setEditing(null)}
+    onSaved={saved => { b.applyReferrerDetails(saved); setEditing(null); }} />;
 
   return (
     <BottomSheet
@@ -68,7 +82,7 @@ export function ReferrerSwitcherSheet() {
         creating ? (
           <View style={{ flexDirection: "row", gap: 8, justifyContent: "flex-end" }}>
             <Button label="Cancel" variant="secondary" disabled={saving} onPress={() => setCreating(false)} />
-            <Button label={saving ? "Saving…" : "Create & select"} onPress={save} disabled={!name.trim() || !validPhone(phone) || saving} testID="save-new-referrer" />
+            <Button label={saving ? "Saving…" : "Create & select"} onPress={save} disabled={!canSave || saving} testID="save-new-referrer" />
           </View>
         ) : undefined
       }
@@ -85,10 +99,10 @@ export function ReferrerSwitcherSheet() {
               style={styles.input}
               autoFocus
             />
-            <Text style={type.overline}>Phone *</Text>
-            <TextInput testID="new-referrer-phone" accessibilityLabel="Phone (required)" value={phone} onChangeText={setPhone} keyboardType="phone-pad" placeholder={formatDepartmentPhone("9909955755", b.activeFloorId)} style={styles.input} />
+            <Text style={type.overline}>Mobile number (optional)</Text>
+            <TextInput testID="new-referrer-phone" accessibilityLabel="Mobile number (optional)" value={phone} onChangeText={setPhone} keyboardType="phone-pad" placeholder={formatDepartmentPhone("9909955755", b.activeFloorId)} style={styles.input} />
             <TextInput accessibilityLabel="Address (optional)" value={address} onChangeText={setAddress} placeholder="Address (optional)" style={styles.input} />
-            <TextInput accessibilityLabel="Interior / studio name" value={company} onChangeText={setCompany} placeholder="Company / studio (optional)" style={styles.input} />
+            <TextInput accessibilityLabel="Firm / studio name (optional)" value={company} onChangeText={setCompany} placeholder="Firm / studio name (optional)" style={styles.input} />
           </View>
         </View>
       ) : (
@@ -126,12 +140,15 @@ export function ReferrerSwitcherSheet() {
           <Pressable accessibilityRole="button" onPress={() => { b.clearReferrer(); close(); }} style={styles.row}>
             <Text style={type.body}>None</Text>
           </Pressable>
-          {filtered.slice(0, visibleCount).map((r) => (
-            <Pressable key={r.id} testID={`referrer-row-${r.id}`} accessibilityRole="button" onPress={() => pick(r.id, r.name, r.type)} style={styles.row}>
-              <Text style={type.body}>{[r.name, r.company].filter(Boolean).join(" · ")}</Text><Text style={type.caption}>{referrerCode(r.id, r.type, r.name)}{r.customers_acquired == null ? "" : ` · ${r.customers_acquired} customers brought`}</Text>
-            </Pressable>
-          ))}
-          {filtered.length > visibleCount ? <Button label="Show more references" variant="secondary" onPress={() => setVisibleCount(count => count + 25)} /> : null}
+          {!b.referrersLoading ? filtered.slice(0, visibleCount).map((r) => (
+            <View key={r.id} style={styles.contactRow}>
+              <Pressable testID={`referrer-row-${r.id}`} accessibilityRole="button" onPress={() => pick(r.id, r.name, r.type)} style={styles.contact}>
+                <Text style={type.body}>{[r.name, r.company].filter(Boolean).join(" · ")}</Text><Text style={type.caption}>{referrerCode(r.id, r.type, r.name)}{r.customers_acquired == null ? "" : ` · ${r.customers_acquired} customers brought`}</Text>
+              </Pressable>
+              {staff?.role === "owner" ? <IconButton icon="edit-2" tone="ghost" accessibilityLabel={`Edit details for ${r.name}`} onPress={() => setEditing({ item: r, scope })} /> : null}
+            </View>
+          )) : null}
+          {!b.referrersLoading && filtered.length > visibleCount ? <Button label="Show more references" variant="secondary" onPress={() => setVisibleCount(count => count + 25)} /> : null}
           {canCreateReferrer && tab === "all" ? <Text style={type.caption}>Choose Architect or Interior Designer to add a new contact.</Text> : null}
           {canCreateReferrer && tab !== "all" ? <Button label="+ Add new" variant="secondary" onPress={() => setCreating(true)} testID="referrer-add-new" /> : null}
         </View>
@@ -146,6 +163,8 @@ const styles = StyleSheet.create({
     paddingHorizontal: spacing.md, paddingVertical: spacing.sm, fontSize: 15,
   },
   row: { paddingVertical: spacing.sm, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: colors.border },
+  contactRow: { flexDirection: "row", alignItems: "center", gap: spacing.sm, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: colors.border },
+  contact: { flex: 1, minHeight: 44, justifyContent: "center", paddingVertical: spacing.sm },
   typeTab: {
     flex: 1, paddingVertical: spacing.sm, borderRadius: radius.md,
     borderWidth: StyleSheet.hairlineWidth, borderColor: colors.border, alignItems: "center",

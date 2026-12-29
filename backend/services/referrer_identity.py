@@ -67,6 +67,33 @@ def referrer_query(scope, base=None):
     return query
 
 
+def referrer_visible_on_floor(profile, floor_id):
+    return (
+        bool(floor_id)
+        and (profile.get("floor_id") == floor_id or profile.get("shared_across_floors"))
+        and floor_id not in (profile.get("excluded_floor_ids") or [])
+    )
+
+
+async def hydrate_referrers(database, rows, *, floor_id=None):
+    """Overlay current display fields on authorized rows linked by exact ID."""
+    ids = sorted({row["referrer_id"] for row in rows if row.get("referrer_id")})
+    if not ids:
+        return rows
+    profiles = await database.referrers.find(
+        {"id": {"$in": ids}},
+        {"_id": 0, **dict.fromkeys(("id", "name", "type", "company", "floor_id",
+                                   "shared_across_floors", "excluded_floor_ids"), 1)},
+    ).to_list(len(ids))
+    by_id = {profile["id"]: profile for profile in profiles}
+    for row in rows:
+        profile = by_id.get(row.get("referrer_id"))
+        if profile and referrer_visible_on_floor(profile, floor_id or row.get("floor_id")):
+            row.update(referrer_name=profile["name"], referrer_type=profile["type"],
+                       referrer_company=profile.get("company"))
+    return rows
+
+
 async def resolve_referrer(database, referrer_id, user):
     from auth import accessible_floor_ids, floor_scope_ids
     from fastapi import HTTPException

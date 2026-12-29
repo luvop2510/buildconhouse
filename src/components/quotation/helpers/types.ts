@@ -1,6 +1,7 @@
 // Shared types for the Quotation Builder.
 // Kept isolated so components can depend on these without touching the context.
 import type { CatalogEntry } from "../../../services/catalogService";
+import type { ReferenceContact } from "@/src/components/salesData/ReferencesModel";
 
 export type ConcealedPart = {
   sku: string; product_id?: string | null; name?: string | null;
@@ -97,11 +98,7 @@ export type Customer = {
   referrer_type?: "architect" | "interior_designer" | null;
 };
 
-export type Referrer = {
-  customers_acquired?: number | null;
-  id: string; name: string; type: "architect" | "interior_designer";
-  phone?: string | null; company?: string | null;
-};
+export type Referrer = ReferenceContact & { customers_acquired?: number | null };
 
 // V4 header fields — captured on the topbar so the salesperson never leaves the workspace.
 export type QuotationHeader = {

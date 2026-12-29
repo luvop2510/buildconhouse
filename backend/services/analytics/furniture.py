@@ -7,6 +7,7 @@ from fastapi import HTTPException
 
 from services.analytics.filters import AnalyticsFilter, build_match
 from services.furniture_quotations import FURNITURE_FLOOR_ID
+from services.referrer_identity import hydrate_referrers
 
 
 def furniture_match(f: AnalyticsFilter, floors, window) -> dict:
@@ -73,7 +74,7 @@ async def gather_furniture_reference_records(db, f: AnalyticsFilter, floors, win
             "total": [{"$group": {"_id": None, "revenue_rnb": {"$sum": "$_payable"}, "count": {"$sum": 1}}}],
             "rows": [{"$sort": {"finalized_at": -1, "id": -1}}, {"$limit": 100},
                      {"$project": {"_id": 0, "id": 1, "customer_name": 1, "customer_id": 1,
-                                   "referrer_name": 1, "referrer_type": 1, "referrer_company": 1,
+                                   "referrer_id": 1, "referrer_name": 1, "referrer_type": 1, "referrer_company": 1,
                                    "total_payable_rmb": 1, "total_received_rmb": 1, "balance_rmb": 1, "finalized_at": 1}}],
         }},
     ]).to_list(1)
@@ -81,4 +82,5 @@ async def gather_furniture_reference_records(db, f: AnalyticsFilter, floors, win
     if data.get("invalid"):
         raise HTTPException(503, "Furniture financial values need review before reporting.")
     totals = (data.get("total") or [{}])[0]
-    return data.get("rows", []), _public_money(totals.get("revenue_rnb", 0)), int(totals.get("count", 0))
+    rows = await hydrate_referrers(db, data.get("rows", []), floor_id=FURNITURE_FLOOR_ID)
+    return rows, _public_money(totals.get("revenue_rnb", 0)), int(totals.get("count", 0))

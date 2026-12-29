@@ -112,6 +112,7 @@ async def dashboard(
     user: UserPublic = Depends(require_roles("owner", "admin", "manager")),
 ):
     match = await _match(user, floor_id, preset, date_from, date_to, brand_id, salesperson_id, referrer_type, customer_id, referrer_id)
+    floor_scope = {"floor_id": match["floor_id"]} if "floor_id" in match else {}
     dt = {"$dateFromString": {"dateString": "$ordered_at"}}
     fmt = {"day": "%Y-%m-%d", "week": "%G-W%V", "month": "%Y-%m", "year": "%Y"}.get(granularity, "%Y-Q")
     bucket = {"$dateToString": {"format": fmt, "date": dt}}
@@ -124,9 +125,20 @@ async def dashboard(
         _rows("quotations", [{"$match": match}, {"$unwind": "$items"}, {"$group": {"_id": {"id": "$items.product_id", "name": "$items.name"}, "revenue": {"$sum": {"$multiply": ["$items.qty", "$items.unit_price"]}}, "quantity": {"$sum": "$items.qty"}, "customers": {"$addToSet": "$customer_id"}}}, {"$sort": {"revenue": -1}}, {"$limit": 25}, {"$project": {"_id": 0, "product_id": "$_id.id", "name": "$_id.name", "revenue": 1, "quantity": 1, "customers": {"$size": "$customers"}}}]),
         _rows("quotations", [{"$match": match}, {"$group": {"_id": {"id": "$customer_id", "name": "$customer_name"}, "revenue": {"$sum": "$grand_total"}, "orders": {"$sum": 1}, "aov": {"$avg": "$grand_total"}, "last_purchase": {"$max": "$ordered_at"}}}, {"$sort": {"revenue": -1}}, {"$limit": 25}, {"$project": {"_id": 0, "customer_id": "$_id.id", "name": "$_id.name", "revenue": 1, "orders": 1, "aov": 1, "last_purchase": 1}}]),
         _rows("quotations", [{"$match": match}, {"$group": {"_id": {"id": "$created_by", "name": "$created_by_name"}, "revenue": {"$sum": "$grand_total"}, "orders": {"$sum": 1}, "aov": {"$avg": "$grand_total"}}}, {"$sort": {"revenue": -1}}, {"$limit": 25}, {"$project": {"_id": 0, "salesperson_id": "$_id.id", "name": "$_id.name", "revenue": 1, "orders": 1, "aov": 1}}]),
-        _rows("quotations", [{"$match": {**match, "referrer_id": {"$ne": None}}}, {"$group": {"_id": {"id": "$referrer_id", "name": "$referrer_name", "type": "$referrer_type"}, "revenue": {"$sum": "$grand_total"}, "orders": {"$sum": 1}, "aov": {"$avg": "$grand_total"}}}, {"$sort": {"revenue": -1}}, {"$limit": 25}, {"$project": {"_id": 0, "referrer_id": "$_id.id", "name": "$_id.name", "type": "$_id.type", "revenue": 1, "orders": 1, "aov": 1}}]),
+        _rows("quotations", [
+            {"$match": {**match, "referrer_id": match.get("referrer_id", {"$nin": [None, ""]})}},
+            {"$group": {"_id": "$referrer_id", "name": {"$max": "$referrer_name"},
+                        "type": {"$first": "$referrer_type"}, "revenue": {"$sum": "$grand_total"},
+                        "orders": {"$sum": 1}, "aov": {"$avg": "$grand_total"}}},
+            {"$sort": {"revenue": -1, "_id": 1}},
+            {"$limit": 25},
+            {"$lookup": {"from": "referrers", "localField": "_id", "foreignField": "id", "as": "directory",
+                         "pipeline": [{"$match": referrer_query(floor_scope)}, {"$project": {"name": 1, "type": 1}}]}},
+            {"$project": {"_id": 0, "referrer_id": "$_id", "revenue": 1, "orders": 1, "aov": 1,
+                          "name": {"$ifNull": [{"$first": "$directory.name"}, "$name"]},
+                          "type": {"$ifNull": [{"$first": "$directory.type"}, "$type"]}}},
+        ]),
     )
-    floor_scope = {"floor_id": match["floor_id"]} if "floor_id" in match else {}
     # Activity metrics deliberately date by creation rather than confirmation;
     # they share the selected window but must not inherit the revenue field.
     start, end = _date_range(preset, date_from, date_to)

@@ -137,7 +137,7 @@
     "@expo/cli": {
       "zod": "4.6.7"
     },
-    "node-forge": "1.4.6",
+    "node-forge": "1.6.0",
     "react-native-svg": {
       "css-select": "7.0.0"
     },

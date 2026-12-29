@@ -6,6 +6,7 @@ from fastapi import HTTPException
 from auth import authorize_staff_resource
 from services.canonical_customers import LIVE_CUSTOMER
 from services.floor_data_reset import VISIBLE_CUSTOMER
+from services.referrer_identity import hydrate_referrers
 
 
 def text(value):
@@ -91,4 +92,5 @@ async def customer_details(database, user, identity):
         raise HTTPException(404, "Customer not found")
     from services.kitchen_access import require_customer
     await require_customer(database, user, customer, "view")
+    await hydrate_referrers(database, [customer])
     return {"customer": customer, **await history(database, user, customer)}

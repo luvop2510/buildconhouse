@@ -7,7 +7,7 @@ from fastapi import HTTPException
 
 from services.analytics.unified import (KINDS, dashboard, money, page_rows, period_for,
                                        ranking, record_public, scope_for, select_period, totals)
-from services.referrer_identity import referrer_query
+from services.referrer_identity import hydrate_referrers, referrer_query
 from services.canonical_customers import canonical_customer_ids, linked_customer_scope, linked_customer_ids
 
 
@@ -225,6 +225,7 @@ async def profile_history(db, q, floors):
         if conditions:
             match["items"] = {"$elemMatch": {"$and": conditions}}
         docs = await _bounded(db.quotations.find(match, {"_id": 0, "id": 1, "number": 1, "customer_id": 1, "customer_name": 1, "referrer_id": 1, "referrer_name": 1, "floor_id": 1, "status": 1, "grand_total": 1, "created_at": 1}), "Quotation history", MAX_RECORDS)
+        await hydrate_referrers(db, docs)
         return [{"id": doc["id"], "order_id": doc["id"] if doc.get("status") in {"ordered", "won"} else None, "number": doc.get("number") or doc["id"], "source": "catalog", "floor_id": doc["floor_id"], "customer_id": doc.get("customer_id"), "customer_name": doc.get("customer_name"), "architect_id": doc.get("referrer_id"), "architect_name": doc.get("referrer_name"), "date": stamp(doc.get("created_at")), "status": "Pending" if doc.get("status") == "sent" else doc.get("status") or "Unavailable", "quotation_amount": money(doc.get("grand_total")), "currency": "INR"} for doc in docs]
     async def kitchen():
         if "second-floor" not in selected_floors or q.source not in {None, "kitchen"} or any((q.company_id, q.product_id, q.category, q.size, q.finish, q.series)):
@@ -232,6 +233,7 @@ async def profile_history(db, q, floors):
         docs = await _bounded(db.kitchen_projects.find({**scope, **shared, "floor_id": "second-floor", "deleted_at": {"$exists": False}}, {"_id": 0, "id": 1, "project_reference": 1, "customer_id": 1, "customer.name": 1, "referrer_id": 1, "referrer_name": 1, "stage": 1, "status": 1, "created_at": 1, "quotation_versions": 1, "activity": 1, "work_history": 1}), "Project history", MAX_RECORDS)
         if sum(len(doc.get("quotation_versions") or []) + len(doc.get("activity") or []) + len(doc.get("work_history") or []) for doc in docs) > MAX_RECORDS:
             raise HTTPException(422, "Project histories exceed 20,000 entries; choose a narrower department or entity")
+        await hydrate_referrers(db, docs, floor_id="second-floor")
         quotes, projects, kitchen_activity = [], [], []
         for doc in docs:
             quoted = False

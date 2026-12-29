@@ -1076,15 +1076,13 @@ test('Kitchen lead references create a directory entry and retain required custo
   await page.getByTestId('customer-referrer-sheet').getByRole('button', { name: 'Architect', exact: true }).click();
   await page.getByLabel('Designer / architect name (required)', { exact: true }).click();
   await page.getByLabel('Designer / architect name (required)', { exact: true }).pressSequentially(name);
-  await expect(page.getByRole('button', { name: 'Add and select', exact: true })).toBeDisabled();
-  await page.getByTestId('lead-interior-phone').fill('9909955755');
   await expect(page.getByRole('button', { name: 'Add and select', exact: true })).toBeEnabled();
-  await page.getByTestId('lead-interior-company').fill('Synthetic studio');
   const referenceSaved = page.waitForResponse(response => response.url().endsWith('/api/referrers') && response.request().method() === 'POST');
   await page.getByRole('button', { name: 'Add and select', exact: true }).click();
   const referenceResponse = await referenceSaved;
   expect(referenceResponse.ok(), await referenceResponse.text()).toBeTruthy();
   const reference = await referenceResponse.json();
+  expect(reference).toMatchObject({ name, phone: null, company: null, address: null });
   await expect(page.getByTestId('customer-referrer-sheet')).toBeHidden();
   await expect(page.getByRole('button', { name: 'Architect / Interior designer', exact: true })).toContainText(reference.name);
   const created = page.waitForResponse(response => response.url().endsWith('/api/kitchen-projects') && response.request().method() === 'POST');
@@ -1092,7 +1090,7 @@ test('Kitchen lead references create a directory entry and retain required custo
   const response = await created;
   expect(response.ok(), await response.text()).toBeTruthy();
   const project = await response.json();
-  expect(project.lead).toMatchObject({ referrer_id: reference.id, referrer_name: name, referrer_company: 'Synthetic studio' });
+  expect(project.lead).toMatchObject({ referrer_id: reference.id, referrer_name: name });
   expect(project.customer).toMatchObject({ address: 'Synthetic complete street address' });
   const details = await context.request.get(`/api/sales-data/referrers/${reference.id}?floor_id=second-floor`);
   expect(details.ok(), await details.text()).toBeTruthy();

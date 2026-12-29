@@ -37,6 +37,7 @@ export function ReferrerDirectory({ kind, floorId: reportFloor, period, performa
   const [error, setError] = useState<{ scope: string; detail: string; offset: number } | null>(null);
   const [search, setSearch] = useState("");
   const [filter, setFilter] = useState<ReferenceKind | "all">(kind || "all");
+  const [showArchived, setShowArchived] = useState(false);
   const [historicalCount, setHistoricalCount] = useState(25);
   const [revision, setRevision] = useState(0);
   const [editing, setEditing] = useState<ReferenceContact | null | undefined>(undefined);
@@ -45,7 +46,9 @@ export function ReferrerDirectory({ kind, floorId: reportFloor, period, performa
   const controller = useRef<AbortController | null>(null);
   const pending = useRef<{ key: string; offset: number; version: number } | null>(null);
   const needle = search.trim().toLocaleLowerCase();
-  const queryKey = JSON.stringify([scopeKey, filter, needle]);
+  const canEdit = staff?.role === "owner";
+  const includeInactive = canEdit && showArchived;
+  const queryKey = JSON.stringify([scopeKey, filter, needle, includeInactive]);
   const queryRef = useRef(queryKey); queryRef.current = queryKey;
   const load = useCallback((offset = 0) => {
     if (!floorKey || !mounted.current || queryRef.current !== queryKey
@@ -57,6 +60,7 @@ export function ReferrerDirectory({ kind, floorId: reportFloor, period, performa
     setLoading(true); setError(null);
     const query = new URLSearchParams({ floor_id: floorKey, offset: String(offset), limit: "25", search: needle });
     if (filter !== "all") query.set("type", filter);
+    if (includeInactive) query.set("include_inactive", "true");
     void api.get<{ rows: ReferenceContact[]; total: number; offset: number; limit: number }>(`/referrers/page?${query}`, {
       floorId: floorId === "all" ? selectedFloorId || floorKey.split(",")[0] : floorId,
       signal: nextController.signal,
@@ -73,7 +77,7 @@ export function ReferrerDirectory({ kind, floorId: reportFloor, period, performa
       if (pending.current?.version === version) pending.current = null;
       if (mounted.current && version === generation.current && queryRef.current === queryKey) setLoading(false);
     });
-  }, [floorKey, floorId, selectedFloorId, filter, needle, queryKey]);
+  }, [floorKey, floorId, selectedFloorId, filter, needle, includeInactive, queryKey]);
   useEffect(() => {
     mounted.current = true;
     return () => { mounted.current = false; generation.current += 1; controller.current?.abort(); pending.current = null; };
@@ -105,17 +109,18 @@ export function ReferrerDirectory({ kind, floorId: reportFloor, period, performa
   return <Card variant="flat" padding={spacing.s16}><View style={{ gap: spacing.s16 }} testID="sales-reference-directory">
     <View style={{ flexDirection: "row", flexWrap: "wrap", justifyContent: "space-between", alignItems: "center", gap: spacing.s8 }}>
       <Text accessibilityRole="header" aria-level={2} style={type.titleSm}>Architects & interior designers</Text>
-      {staff?.role === "owner" ? <Button label="Add reference" icon="plus" disabled={!editorFloor} onPress={() => startEditing(null)} /> : null}
+      {canEdit ? <Button label="Add reference" icon="plus" disabled={!editorFloor} onPress={() => startEditing(null)} /> : null}
     </View>
     <PillTabs value={filter} onChange={setFilter} testID="references-type" options={[
       { value: "all", label: "All" }, { value: "interior_designer", label: "Interior designers" }, { value: "architect", label: "Architects" },
     ]} />
     <TextField placeholderTextColor={colors.onSurfaceMuted} label="Search references" placeholder="Name, studio, phone or reference code" maxLength={200} value={search} onChangeText={setSearch} testID="references-search" />
+    {canEdit ? <Button label={includeInactive ? "Hide archived profiles" : "Include archived profiles"} variant="secondary" onPress={() => setShowArchived(value => !value)} /> : null}
     {!current ? currentError ? <ErrorState subtitle={currentError.detail} onRetry={() => load(currentError.offset)} /> : <View accessibilityLabel="Loading references" aria-busy style={{gap:spacing.s16}}>{[0,1,2,3].map(index=><View key={index} style={{gap:spacing.s8,paddingVertical:spacing.s12}}><Skeleton w="52%" h={18}/><Skeleton w="72%" h={14}/></View>)}</View> : <>
       {currentError ? <ErrorState subtitle={currentError.detail} onRetry={() => load(currentError.offset)} /> : null}
-      <Text style={[type.bodySm, { color: colors.onSurfaceMuted }]}>{directory.total.toLocaleString("en-IN")} active {directory.total === 1 ? "reference" : "references"}{search || filter !== "all" ? " matching your filters" : ""}</Text>
+      <Text style={[type.bodySm, { color: colors.onSurfaceMuted }]}>{directory.total.toLocaleString("en-IN")} {includeInactive ? "" : "active "}{directory.total === 1 ? "reference" : "references"}{search || filter !== "all" ? " matching your filters" : ""}</Text>
       {!active.length && !historical.length ? <Text style={type.body}>{search ? "No matching references. Try a name, studio or reference code." : "No references yet. Add an architect or interior designer to start tracking referrals."}</Text> : null}
-      <View>{active.map(row => <DirectoryRow key={row.contact.id} row={row} maxima={maxima} compact={compact} showPerformance={performance !== undefined||performanceLoading} performanceLoading={performanceLoading} canEdit={staff?.role === "owner"} floorId={floorId} period={period} onEdit={() => startEditing(row.contact)} />)}</View>
+      <View>{active.map(row => <DirectoryRow key={row.contact.id} row={row} maxima={maxima} compact={compact} showPerformance={performance !== undefined||performanceLoading} performanceLoading={performanceLoading} canEdit={canEdit} floorId={floorId} period={period} onEdit={() => startEditing(row.contact)} />)}</View>
       {directory.nextOffset < directory.total ? <Button label={loading ? "Loading references…" : `Show more (${directory.nextOffset} of ${directory.total})`} disabled={loading} variant="secondary" onPress={() => load(directory.nextOffset)} /> : null}
     </>}
     {historical.length ? <View testID="sales-historical-references" style={{ gap: spacing.s8 }}>
@@ -141,7 +146,7 @@ function DirectoryRow({ row: { contact, performance, historical }, compact, show
   const furnitureRevenue = performance?.revenue_rnb;
   const showFurniture = floorId === "third-floor" || (furnitureRevenue !== undefined && furnitureRevenue !== 0);
   const furnitureSales = furnitureRevenue === undefined ? "RNB —" : `RNB ${furnitureRevenue.toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
-  const scope = historical ? "Historical reference" : contact.shared_across_floors ? "All floors" : "This floor";
+  const scope = historical ? "Historical reference" : contact.active === false ? "Archived reference" : contact.shared_across_floors ? "All floors" : "This floor";
   const identity = <View style={{ flex: 3, minWidth: 0, gap: spacing.s4 }}>
     <Text style={type.bodyStrong}>{contact.name}</Text>
     {contact.company?<Text style={type.bodySm}>{contact.company}</Text>:null}
@@ -157,7 +162,7 @@ function DirectoryRow({ row: { contact, performance, historical }, compact, show
           {showFurniture?<RankedBars compact maxValue={maxima.rnb} label="RNB sales compared with shown references" rows={[{id:'furniture',label:'Furniture sales (RNB)',value:furnitureRevenue,formatted:furnitureSales}]}/>:null}
         </View> : null}
       </NavigationLink>
-      {canEdit ? <IconButton icon="edit-2" accessibilityLabel={`Edit ${contact.name}`} tone="ghost" onPress={onEdit} testID={`reference-edit-${contact.id}`} /> : null}
+      {canEdit ? <IconButton icon="edit-2" accessibilityLabel={`Edit details for ${contact.name}`} tone="ghost" onPress={onEdit} testID={`reference-edit-${contact.id}`} /> : null}
     </View>
     <Pressable accessibilityRole="button" accessibilityState={{expanded:details}} onPress={()=>setDetails(value=>!value)} style={{minHeight:44,justifyContent:'center',alignSelf:'flex-start'}}><Text style={[type.bodySm,{color:colors.brand}]}>{details?'Hide contact details':'Contact details'}</Text></Pressable>
     {details?<View style={{gap:spacing.s4}}>

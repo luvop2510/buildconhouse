@@ -285,9 +285,9 @@ def _record(doc, timestamp, customers, referrers, pdf_ids, products, brands, pur
     attribution = doc if _text(doc.get("referrer_id")) else customer
     referrer_id = _text(attribution.get("referrer_id"))
     referrer = referrers.get(referrer_id, {})
-    referrer_type = _text(attribution.get("referrer_type")) or referrer.get("type")
+    referrer_type = _text(referrer.get("type")) or _text(attribution.get("referrer_type"))
     interior_id = referrer_id if referrer_type in REFERRER_TYPES else None
-    interior_name = (_text(attribution.get("referrer_name")) or _text(referrer.get("name"))
+    interior_name = (_text(referrer.get("name")) or _text(attribution.get("referrer_name"))
                      or "Unnamed interior or architect") if interior_id else "Unassigned"
     items = [item for item in doc.get("items") or [] if not (item.get("cancelled") or item.get("canceled"))]
     lines = [

@@ -16,6 +16,7 @@ from db import db
 from models import UserPublic
 from services.furniture_quotations import FURNITURE_FLOOR_ID, FurnitureQuotationInput, build_pdf, prepare_document
 from services.quotation_shares import whatsapp_phone
+from services.referrer_identity import hydrate_referrers
 from services.lead_scope import referrer_fields
 
 router = APIRouter(prefix="/furniture-quotations", tags=["furniture-quotations"])
@@ -50,6 +51,7 @@ async def lookup(quotation_id: str, user: UserPublic) -> dict:
     doc = await db.furniture_quotations.find_one({**scope(user), "id": quotation_id}, {"_id": 0})
     if not doc:
         raise HTTPException(404, "Furniture quotation not found")
+    await hydrate_referrers(db, [doc], floor_id=FURNITURE_FLOOR_ID)
     return doc
 
 
@@ -75,6 +77,7 @@ async def list_quotations(cursor: str | None = None, limit: int = Query(50, ge=1
         [("updated_at", -1), ("id", -1)]).limit(limit + 1).to_list(limit + 1)
     has_more = len(rows) > limit
     rows = rows[:limit]
+    await hydrate_referrers(db, rows, floor_id=FURNITURE_FLOOR_ID)
     next_cursor = base64.urlsafe_b64encode(json.dumps([rows[-1]["updated_at"], rows[-1]["id"]]).encode()).decode() if has_more else None
     return {"rows": rows, "next_cursor": next_cursor}
 
@@ -124,6 +127,8 @@ async def update_quotation(quotation_id: str, body: FurnitureQuotationInput,
     fields = {**prepare_document(body, now, old), "updated_by": user.id, "revision": old["revision"] + 1}
     if "referrer_id" in body.model_fields_set:
         fields.update(await furniture_referrer_fields(body.referrer_id, user))
+    else:
+        await hydrate_referrers(db, [old], floor_id=FURNITURE_FLOOR_ID)
     result = await db.furniture_quotations.update_one(
         {**scope(user), "id": quotation_id, "updated_at": old["updated_at"], "revision": old["revision"]},
         {"$set": fields},
@@ -164,6 +169,7 @@ async def send_quotation(quotation_id: str, body: WhatsAppSendInput,
     phone = whatsapp_phone(doc["customer_phone"])
     if not phone:
         raise HTTPException(422, "Enter a valid customer WhatsApp number")
+    await hydrate_referrers(db, [doc], floor_id=FURNITURE_FLOOR_ID)
     data, filename = await run_in_threadpool(build_pdf, doc)
     return await send_document(pdf_bytes=data, filename=filename, recipient_phone=phone,
                                message=body.message, idempotency_key=body.idempotency_key,

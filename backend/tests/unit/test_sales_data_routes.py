@@ -201,7 +201,7 @@ def test_overview_totals_revenue_and_splits_by_floor(monkeypatch):
     assert result["referrers"] is None
 
 
-def test_overview_referrer_type_filters_and_ranks(monkeypatch):
+def test_overview_referrer_type_filters_and_ranks_under_current_name(monkeypatch):
     fake_db = _FakeDb([
         {
             "status": "won", "floor_id": "first-floor", "grand_total": 80000,
@@ -219,6 +219,7 @@ def test_overview_referrer_type_filters_and_ranks(monkeypatch):
             "referrer_type": "interior_designer", "referrer_id": "r2", "referrer_name": "Nikita Shah",
         },
     ])
+    fake_db.referrers = _Collection([{"id": "r1", "name": "Rakesh Sharma Design", "type": "architect", "floor_id": "first-floor"}])
     monkeypatch.setattr(sd, "db", fake_db)
 
     result = asyncio.run(sd.sales_overview(
@@ -227,7 +228,7 @@ def test_overview_referrer_type_filters_and_ranks(monkeypatch):
     ))
 
     assert result["total_revenue"] == 120000
-    assert result["referrers"] == [{"referrer_id": "r1", "name": "Rakesh Sharma", "revenue": 120000}]
+    assert result["referrers"] == [{"referrer_id": "r1", "name": "Rakesh Sharma Design", "revenue": 120000}]
 
 
 class _CollectionWithFindOne(_Collection):

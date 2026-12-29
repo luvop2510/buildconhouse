@@ -206,8 +206,13 @@ test('critical quotation update-only access edits existing records without expos
   expect(fixture.restores()).toBe(1);
   await expect(page.getByTestId('rail-new-quote')).toHaveCount(0);
   await page.getByTestId('quotation-details-toggle').click();
+  await page.route('**/api/referrers?include_counts=true', route => route.fulfill({ json: [
+    { id: 'reference', type: 'architect', name: 'Existing architect', shared_across_floors: true, updated_at: 'v1' },
+  ] }));
   await page.getByTestId('compact-hdr-referrer').click();
   await expect(page.getByTestId('referrer-switcher-sheet')).toBeVisible();
+  await expect(page.getByTestId('referrer-row-reference')).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Edit details for Existing architect', exact: true })).toHaveCount(0);
   await expect(page.getByTestId('referrer-add-new')).toHaveCount(0);
   expect(fixture.items()[0].product_id).toBe('trim');
 });

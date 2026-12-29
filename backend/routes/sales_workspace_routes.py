@@ -57,12 +57,19 @@ async def _mark_historical_references(relationships: list[dict], floor_id: str |
     ids = [row["id"] for row in relationships]
     batches = await asyncio.gather(*[
         db.referrers.find(referrer_query(scope, {
-            "id": {"$in": ids[start:start + 500]}, "active": {"$ne": False},
-        }), {"_id": 0, "id": 1}).to_list(500)
+            "id": {"$in": ids[start:start + 500]},
+        }), {"_id": 0, "id": 1, "name": 1, "company": 1, "type": 1, "active": 1}).to_list(500)
         for start in range(0, len(ids), 500)
     ])
-    active_ids = {doc["id"] for batch in batches for doc in batch}
-    return [{**row, "historical": row["id"] not in active_ids} for row in relationships]
+    directory = {doc["id"]: doc for batch in batches for doc in batch}
+    rows = []
+    for row in relationships:
+        profile = directory.get(row["id"])
+        values = {**row, "historical": profile is None or profile.get("active") is False}
+        if profile:
+            values.update(name=profile["name"], type=profile["type"], company=profile.get("company"))
+        rows.append(values)
+    return rows
 
 
 async def _forecast(f: AnalyticsFilter, floors, now: datetime | None = None) -> dict:

@@ -2,6 +2,7 @@
 from fastapi import HTTPException
 
 from services.kitchen_projects import order_basis_expression
+from services.referrer_identity import hydrate_referrers
 
 
 def kitchen_paid_expression(kind):
@@ -72,9 +73,9 @@ async def kitchen_referral_records(db, match):
         *kitchen_referral_pipeline(match, include_leads=True),
         {"$project": {"_id": 0, "id": 1, "number": 1, "customer_name": 1,
                       "status": 1, "kitchen_stage": 1, "grand_total": 1,
-                      "ordered_at": 1, "created_at": 1, "referrer_name": 1, "referrer_type": 1}},
+                      "ordered_at": 1, "created_at": 1, "referrer_id": 1, "referrer_name": 1, "referrer_type": 1}},
         {"$sort": {"created_at": -1, "id": 1}}, {"$limit": 1001},
     ]).to_list(1001)
     if len(rows) > 1000:
         raise HTTPException(422, "Narrow the date range to view at most 1,000 Kitchen referrals")
-    return rows
+    return await hydrate_referrers(db, rows, floor_id="second-floor")

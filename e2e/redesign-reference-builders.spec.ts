@@ -143,3 +143,42 @@ test('critical tile quotation selects both existing reference types from All and
     await expect(page.getByRole('button', { name: 'Architect / interior designer', exact: true })).toContainText(reference.name);
   }
 });
+
+test('critical sanitary quotation creates a name-only profile and edits it without reassigning the quotation', async ({ page }) => {
+  const state = await fixture(page, false);
+  let profile: Record<string, unknown> | undefined;
+  await page.route('**/api/referrers**', route => {
+    const request = route.request();
+    if (request.method() === 'GET') return route.fulfill({ json: profile ? [profile] : [] });
+    const body = request.postDataJSON();
+    if (request.method() === 'POST') {
+      expect(body).toEqual({ name: 'Name Only Studio', type: 'interior_designer' });
+      profile = { ...body, id: 'new-studio', updated_at: 'v1', shared_across_floors: true };
+    } else {
+      expect(request.method()).toBe('PUT');
+      expect(new URL(request.url()).pathname).toBe('/api/referrers/new-studio');
+      expect(body).toMatchObject({ name: 'Corrected Studio', updated_at: 'v1' });
+      profile = { ...profile, ...body, updated_at: 'v2' };
+    }
+    return route.fulfill({ json: profile });
+  });
+  await sanitaryDetails(page);
+  const trigger = page.getByTestId('compact-hdr-referrer');
+  await trigger.click();
+  await page.getByTestId('referrer-tab-interior_designer').click();
+  await page.getByTestId('referrer-add-new').click();
+  await page.getByTestId('new-referrer-name').fill('Name Only Studio');
+  await page.getByTestId('save-new-referrer').click();
+  await expect(trigger).toContainText('Name Only Studio');
+  await expect.poll(() => state.saved.filter(payload => payload.referrer_id === 'new-studio').length).toBe(1);
+  await trigger.click();
+  await page.getByRole('button', { name: 'Edit details for Name Only Studio', exact: true }).click();
+  const editor = page.getByTestId('reference-editor');
+  await editor.getByTestId('reference-name').fill('Corrected Studio');
+  await editor.getByRole('button', { name: 'Save reference', exact: true }).click();
+  const sheet = page.getByTestId('referrer-switcher-sheet');
+  await expect(sheet.getByTestId('referrer-row-new-studio')).toContainText('Corrected Studio');
+  await sheet.getByRole('button', { name: 'Close', exact: true }).click();
+  await expect(trigger).toContainText('Corrected Studio');
+  expect(state.saved.filter(payload => payload.referrer_id === 'new-studio')).toHaveLength(1);
+});

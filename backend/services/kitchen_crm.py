@@ -10,6 +10,7 @@ from services import kitchen_access as access
 from services.kitchen_projects import (
     KitchenProjectService, READ_MAX_TIME_MS, bounded_read, lost, restoration_fields, valid_interest,
 )
+from services.referrer_identity import hydrate_referrers
 
 STAGE_LABELS = {
     "lead": "Lead", "visit": "Visit", "cad": "Plans (CAD File)", "design": "Design",
@@ -304,11 +305,17 @@ class KitchenCrm:
                 access.capability(self.db, user, "update"))
             options = options[0]
             data = data[0]
-            result = {"rows": [project_row(row, user, can_update) for row in data["rows"]],
+            rows = data["rows"]
+            for row in rows:
+                row.update(referrer_id=referrer_value(row, "referrer_id"), referrer_name=referrer_value(row, "referrer_name"))
+            interiors = [{"referrer_id": row["_id"], "referrer_name": row["name"]} for row in options["interiors"]]
+            await hydrate_referrers(self.db, [*rows, *interiors], floor_id=access.KITCHEN_FLOOR)
+            interiors.sort(key=lambda row: (row["referrer_name"], row["referrer_id"]))
+            result = {"rows": [project_row(row, user, can_update) for row in rows],
                 "total": data["total"][0]["count"] if data["total"] else 0,
                 "page": page, "limit": limit, "date_label": "Lost date" if lost_only is True else DATE_LABELS.get(stage, "Current stage date"),
                 "cities": [row["_id"] for row in options["cities"]],
-                "interiors": [{"id": row["_id"], "name": row["name"]} for row in options["interiors"]]}
+                "interiors": [{"id": row["referrer_id"], "name": row["referrer_name"]} for row in interiors]}
             if followup:
                 counts = (data["followup_counts"] or [{}])[0]
                 result["followup_counts"] = {key: counts.get(key, 0) for key in (*FOLLOWUP_TABS, "all")}
@@ -328,7 +335,11 @@ class KitchenCrm:
                     .max_time_ms(READ_MAX_TIME_MS).to_list(None),
                 access.capability(self.db, user, "update"))
             project["customer"] = customers.get(project["customer_id"], project.get("customer") or {})
+            references = {field: referrer_value(project, field)
+                          for field in ("referrer_id", "referrer_name", "referrer_type", "referrer_company")}
+            await hydrate_referrers(self.db, [references], floor_id=access.KITCHEN_FLOOR)
             row = project_row(project, user, can_update)
+            row.update(references, interior_name=references["referrer_name"])
             history = project_history(project, user)
             visit, visit_date = operational_visit(project) if "visit" in stages else (None, None)
             visit_count = int(bool(visit))
@@ -345,8 +356,6 @@ class KitchenCrm:
             lead = (project.get("lead") or {}) if access.can_read_enquiry(project, user) else {}
             _event, original_lead = recorded_lead(project) if "lead" in stages else (None, {})
             overrides = project.get("crm_details") or {}
-            for field in ("referrer_id", "referrer_name", "referrer_type", "referrer_company"):
-                row[field] = referrer_value(project, field)
             row["details"] = {
                 "project_site": lead.get("site_location") or customer.get("property_name"),
                 "city": row["customer"]["city"],
