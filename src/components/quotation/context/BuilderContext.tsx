@@ -249,7 +249,8 @@ export type BuilderApi = {
   customerSwitcherOpen: boolean; setCustomerSwitcherOpen: (v: boolean) => void;
   setReferrer: (type: "architect" | "interior_designer", id: string, name: string) => void;
   clearReferrer: () => void;
-  createReferrer: (data: { name: string; phone: string; address?: string; type: "architect" | "interior_designer"; company?: string }) => Promise<string | null>;
+  createReferrer: (data: { name: string; phone?: string; address?: string; type: "architect" | "interior_designer"; company?: string }) => Promise<string | null>;
+  applyReferrerDetails: (referrer: Referrer) => void;
   referrerSwitcherOpen: boolean; setReferrerSwitcherOpen: (v: boolean) => void;
   addFromProduct: (p: Product, variant?: ProductVariant, quantity?: number, notes?: string) => void;
   updateLine: (id: string, patch: Partial<Line>, coalesceKey?: string) => void;
@@ -593,18 +594,19 @@ export function BuilderProvider({ onFinalize, onStartNew, onReturnToQuotations, 
 
   // Referrers are only needed when their sheet opens, so defer their list
   // until that user intent instead of including it in builder bootstrap.
+  useEffect(() => { setReferrers([]); }, [workspace]);
   useEffect(() => {
     if (!referrerSwitcherOpen) return;
     const controller = new AbortController();
     if (!activeFloorId) return;
-    setReferrers([]); setReferrersLoading(true); setReferrersError(null);
+    setReferrersLoading(true); setReferrersError(null);
     api.get<Referrer[]>("/referrers?include_counts=true", { floorId: activeFloorId, signal: controller.signal })
       .then(result => { if (!controller.signal.aborted) setReferrers(result); })
       .catch((error: any) => {
         if (!controller.signal.aborted) setReferrersError(typeof error?.detail === "string" ? error.detail : "Could not load references. Retry to choose an existing contact.");
       }).finally(() => { if (!controller.signal.aborted) setReferrersLoading(false); });
     return () => controller.abort();
-  }, [referrerSwitcherOpen, activeFloorId, referrersRetry]);
+  }, [referrerSwitcherOpen, activeFloorId, referrersRetry, workspace]);
 
   // A brand is a single navigation scope. Clear its previous category before
   // loading the next one so a category from another supplier cannot hide items.
@@ -1337,7 +1339,13 @@ export function BuilderProvider({ onFinalize, onStartNew, onReturnToQuotations, 
     persistReferrer(null, "");
   }, [history, persistReferrer]);
 
-  const createReferrer = useCallback(async (data: { name: string; phone: string; address?: string; type: "architect" | "interior_designer"; company?: string }) => {
+  const applyReferrerDetails = useCallback((referrer: Referrer) => {
+    setReferrers(current => current.map(item => item.id === referrer.id
+      ? { ...item, ...referrer, customers_acquired: item.customers_acquired }
+      : item).sort((a, b) => a.name.localeCompare(b.name)));
+  }, []);
+
+  const createReferrer = useCallback<BuilderApi["createReferrer"]>(async (data) => {
     if (referrerCreatePending.current) return null;
     referrerCreatePending.current = true;
     const generation = documentGeneration.current;
@@ -1933,7 +1941,7 @@ export function BuilderProvider({ onFinalize, onStartNew, onReturnToQuotations, 
     quotationId, quotationNumber, quotationStatus, refreshQuotationStatus, customerCompleted, customerOutcome, saveState, savedAt, saveLabel, persist, finalize,
     workflowBusy, generateOfficialQuotation, generateQuotationExcel, generateProductPpt, placeOrder,
     setCustomer, createCustomer, importCustomerFromGround, customerSwitcherOpen, setCustomerSwitcherOpen,
-    setReferrer, clearReferrer, createReferrer, referrerSwitcherOpen, setReferrerSwitcherOpen,
+    setReferrer, clearReferrer, createReferrer, applyReferrerDetails, referrerSwitcherOpen, setReferrerSwitcherOpen,
     addFromProduct, updateLine, replaceLineProduct, removeLine, cancelLine, duplicateLine, moveLineToNextRoom, moveLine, moveRoom,
     addRoom, renameRoom, duplicateRoom, deleteRoom, setActiveRoom, onRoomDragEnd, onLinesDragEnd, saveRoomProducts, roomProductSaveBusy,
     setProjectDiscount, setCategoryDiscount, setRoomDiscount, setNotes,
@@ -1962,7 +1970,7 @@ export function BuilderProvider({ onFinalize, onStartNew, onReturnToQuotations, 
     quotationId, quotationNumber, quotationStatus, refreshQuotationStatus, customerCompleted, customerOutcome, saveState, savedAt, saveLabel, persist, finalize,
     workflowBusy, generateOfficialQuotation, generateQuotationExcel, generateProductPpt, placeOrder,
     setCustomer, createCustomer, importCustomerFromGround, customerSwitcherOpen, setCustomerSwitcherOpen,
-    setReferrer, clearReferrer, createReferrer, referrerSwitcherOpen, setReferrerSwitcherOpen,
+    setReferrer, clearReferrer, createReferrer, applyReferrerDetails, referrerSwitcherOpen, setReferrerSwitcherOpen,
     addFromProduct, updateLine, replaceLineProduct, removeLine, cancelLine, duplicateLine, moveLineToNextRoom, moveLine, moveRoom,
     addRoom, renameRoom, duplicateRoom, deleteRoom, setActiveRoom, onRoomDragEnd, onLinesDragEnd, saveRoomProducts, roomProductSaveBusy,
     setProjectDiscount, setCategoryDiscount, setRoomDiscount, setNotes,

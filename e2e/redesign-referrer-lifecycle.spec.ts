@@ -10,6 +10,7 @@ test('critical referrer picker: accessible choices and a delayed add preserve th
   let started = false;
   await page.route('**/api/referrers*', async route => {
     if (route.request().method() === 'POST') {
+      expect(route.request().postDataJSON()).toMatchObject({ name: 'Pending architect', phone: null, company: null, address: null });
       started = true;
       await pending;
       return route.fulfill({ json: { id: 'new-partner', name: 'Pending architect', type: 'architect' } });
@@ -32,9 +33,11 @@ test('critical referrer picker: accessible choices and a delayed add preserve th
   const existing = sheet.getByRole('button', { name: 'Existing architect', exact: true });
   expect((await existing.boundingBox())!.height).toBeGreaterThanOrEqual(44);
   await sheet.getByRole('button', { name: 'Architect', exact: true }).click();
-  await sheet.getByRole('textbox', { name: 'Designer / architect name (required)' }).fill('Pending architect');
   await expect(sheet.getByRole('button', { name: 'Add and select', exact: true })).toBeDisabled();
-  await sheet.getByTestId('lead-interior-phone').fill('9909955755');
+  await sheet.getByRole('textbox', { name: 'Designer / architect name (required)' }).fill('Pending architect');
+  await sheet.getByTestId('lead-interior-phone').fill('123');
+  await expect(sheet.getByRole('button', { name: 'Add and select', exact: true })).toBeDisabled();
+  await sheet.getByTestId('lead-interior-phone').clear();
   await sheet.getByRole('button', { name: 'Add and select', exact: true }).click();
   await expect.poll(() => started).toBe(true);
   // Choosing an existing result dismisses this attempt. Reopen the picker
@@ -74,6 +77,54 @@ const directoryReferences = [
   { id: 'saved-architect', type: 'architect', name: 'Aditi Architect', company: 'Lotus Architecture', customers_acquired: 4 },
   { id: 'saved-interior', type: 'interior_designer', name: 'Ishita Interiors', company: 'Willow Studio', customers_acquired: 9 },
 ] as const;
+
+test('critical picker edits a selected profile by ID without changing the customer', async ({ page }) => {
+  await mockSession(page, '/customers/new', false);
+  let profile = { id: 'interior-profile', name: 'Original Interior', type: 'interior_designer', phone: null as string | null,
+    company: null as string | null, floor_id: 'first-floor', shared_across_floors: true, updated_at: 'v1' };
+  let updates = 0;
+  let holdRead = false;
+  let releaseRead!: () => void;
+  const heldRead = new Promise<void>(resolve => { releaseRead = resolve; });
+  await page.route('**/api/referrers**', async route => {
+    const request = route.request();
+    if (request.method() === 'GET') {
+      if (holdRead) await heldRead;
+      return route.fulfill({ json: [profile] });
+    }
+    expect(request.method()).toBe('PUT');
+    expect(new URL(request.url()).pathname).toBe('/api/referrers/interior-profile');
+    expect(request.postDataJSON()).toMatchObject({ name: 'Corrected Interior', phone: '9876543210', company: 'Studio Name', updated_at: 'v1' });
+    profile = { ...profile, ...request.postDataJSON(), updated_at: 'v2' };
+    updates++;
+    return route.fulfill({ json: profile });
+  });
+  await page.goto('/customers/new');
+  await page.getByRole('button', { name: 'Additional customer details' }).click();
+  const trigger = page.getByRole('button', { name: 'Referred By', exact: true, includeHidden: true });
+  await trigger.click();
+  await page.getByRole('button', { name: 'Original Interior', exact: true }).click();
+  await trigger.click();
+  await page.getByRole('button', { name: 'Edit details for Original Interior', exact: true }).click();
+  const editor = page.getByTestId('reference-editor');
+  await expect(editor.getByTestId('reference-phone')).toHaveValue('');
+  await editor.getByTestId('reference-name').fill('Corrected Interior');
+  await editor.getByTestId('reference-phone').fill('9876543210');
+  await editor.getByTestId('reference-company').fill('Studio Name');
+  await editor.getByRole('button', { name: 'Save reference', exact: true }).click();
+  const picker = page.getByTestId('customer-referrer-sheet');
+  await expect(picker.getByRole('button', { name: 'Corrected Interior', exact: true })).toBeVisible();
+  await picker.getByRole('button', { name: 'Close', exact: true }).click();
+  await expect(trigger).toContainText('Corrected Interior');
+  holdRead = true;
+  await trigger.click();
+  await expect(picker.getByText('Loading references…')).toBeVisible();
+  await picker.getByRole('button', { name: 'Close', exact: true }).click();
+  await expect(trigger).toContainText('Corrected Interior');
+  releaseRead();
+  expect(updates).toBe(1);
+  expect(profile.id).toBe('interior-profile');
+});
 
 for (const selected of directoryReferences) {
   test(`critical existing ${selected.type} reference is available by default, searchable and selected without creation`, async ({ page }) => {

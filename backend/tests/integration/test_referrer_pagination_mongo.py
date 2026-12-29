@@ -1,15 +1,18 @@
 """Actual Mongo semantics for bounded directory reads; disposable local data only."""
 import asyncio
+from importlib import import_module
 import json
 import os
 from pathlib import Path
 from types import SimpleNamespace
 from uuid import uuid4
 
+import pytest
+from fastapi import HTTPException
 from fastapi.encoders import jsonable_encoder
 from motor.motor_asyncio import AsyncIOMotorClient
 
-from models import UserPublic
+from models import ReferrerCreate, ReferrerUpdate, UserPublic
 from routes import referrer_routes as directory
 from routes import sales_workspace_routes as reporting
 from tests.integration.test_purchase_completion_mongo import mongo_url  # noqa: F401
@@ -23,6 +26,58 @@ class CountedCollection:
     async def count_documents(self, query):
         self.counts.append(query)
         return await self.collection.count_documents(query)
+
+
+def test_directory_writes_support_multiple_profiles_without_mobile_numbers(mongo_url, monkeypatch):
+    monkeypatch.setattr(directory.cache, "_redis", lambda: None)
+
+    async def run():
+        client = AsyncIOMotorClient(mongo_url)
+        db = client[f"referrer_writes_{uuid4().hex}"]
+        monkeypatch.setattr(directory, "db", db)
+        sales = UserPublic(id="sales", full_name="Sales", role="sales",
+                           floor_ids=["first-floor"], active_floor_id="first-floor")
+        owner = UserPublic(id="owner", full_name="Owner", role="owner", active_floor_id="ground-floor")
+        try:
+            await import_module("migrations.0019_add_referrer_indexes").up(db)
+            first = await directory.create_referrer(ReferrerCreate(name="First Studio", type="architect"), sales)
+            second = await directory.create_referrer(ReferrerCreate(name="Other Studio", type="architect"), sales)
+            assert first.id != second.id
+            assert await db.referrers.count_documents({"phone": None}) == 2
+            await db.customers.insert_one({"id": "linked-customer", "referrer_id": first.id})
+
+            async def read_cached_name():
+                async def load():
+                    profile = await db.referrers.find_one({"id": first.id}, {"name": 1})
+                    return profile["name"]
+
+                return await directory.cache.cached(db.name, ["referrers"], first.id, None, load)
+
+            assert await read_cached_name() == "First Studio"
+
+            edited = await directory.update_referrer(first.id, ReferrerUpdate(
+                name="Renamed Studio", type="architect", company="Design Firm", address="Studio Address",
+                updated_at=first.updated_at,
+            ), owner)
+            assert edited.id == first.id and edited.floor_id == first.floor_id and edited.phone is None
+            assert await db.referrers.count_documents({}) == 2
+            assert await db.customers.count_documents({"id": "linked-customer", "referrer_id": first.id}) == 1
+            assert await read_cached_name() == "Renamed Studio"
+            matches = await directory.referrers_page(type="architect", search="Design Firm", offset=0, limit=25, user=sales)
+            assert [row.name for row in matches["rows"]] == ["Renamed Studio"]
+
+            await db.referrers.update_one({"id": first.id}, {"$set": {"active": False}})
+            assert (await directory.referrers_page(search="Renamed Studio", offset=0, limit=25, user=owner))["total"] == 0
+            archived = await directory.referrers_page(search="Renamed Studio", offset=0, limit=25,
+                                                      include_inactive=True, user=owner)
+            assert archived["rows"][0].id == first.id and not archived["rows"][0].active
+            with pytest.raises(HTTPException) as forbidden:
+                await directory.referrers_page(search="", offset=0, limit=25, include_inactive=True, user=sales)
+            assert forbidden.value.status_code == 403
+        finally:
+            await client.drop_database(db.name)
+            client.close()
+    asyncio.run(run())
 
 
 def test_pages_search_history_and_payload_against_real_mongo(mongo_url, monkeypatch):
@@ -65,7 +120,9 @@ def test_pages_search_history_and_payload_against_real_mongo(mongo_url, monkeypa
                 "all", ["first-floor", "ground-floor"],
             )
             assert {row["id"] for row in result if row["historical"]} == {"private", "archived-000", "missing"}
-            assert len(counted.finds) == 3 and all(projection == {"_id": 0, "id": 1} for _, projection in counted.finds)
+            assert next(row for row in result if row["id"] == "archived-000")["name"] == "A archived"
+            report_projection = {"_id": 0, "id": 1, "name": 1, "company": 1, "type": 1, "active": 1}
+            assert len(counted.finds) == 3 and all(projection == report_projection for _, projection in counted.finds)
             legacy = []
             for floor in ("first-floor", "ground-floor"):
                 user.active_floor_id = floor

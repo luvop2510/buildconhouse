@@ -12,7 +12,7 @@ import { color, radius, space } from "@/src/design/tokens";
 import { formatDepartmentPhone } from "@/src/utils/phone";
 import { KITCHEN_FLOOR_ID } from "@/src/constants/floors";
 
-export interface CustomerMatch { kind: string; id: string; floor_id: string; customer_id?: string; floor_ids?: string[]; name: string; phone?: string; reference?: string; address?: string; stage?: string; status?: string; doc_type?: string }
+export interface CustomerMatch { kind: string; id: string; floor_id: string; customer_id?: string; floor_ids?: string[]; name: string; phone?: string; reference?: string; address?: string; referrer_name?: string; stage?: string; status?: string; doc_type?: string }
 type ProfileSource = Pick<CustomerMatch, "kind" | "id" | "floor_id"> & Partial<Pick<CustomerMatch, "name">>;
 interface Result { rows: CustomerMatch[]; total: number; page: number; limit: number }
 interface RecordView { kind: string; summary: CustomerMatch; data: Record<string, unknown> }
@@ -31,6 +31,7 @@ const recordStage = (summary: CustomerMatch) => summary.stage ? stageLabel(summa
   quotation: "Quotation", order: "Order", furniture: "Furniture ledger", walkin: "Walk-in", followup: "Follow-up", kitchen: "Kitchen project",
 }[summary.kind] || "Record");
 const fieldLabels: Record<string, string> = {
+  referrer_name: "Architect / interior designer", referrer_company: "Firm",
   response: "Status", received_status: "Quotation received", sent_status: "Sent to customer", received_date: "Received", shared_date: "Shared",
   kitchen_type: "Kitchen type", confirmed: "Confirmed", order_date: "Order date", final_amount: "Order amount", amount: "Amount",
   site_location: "Site", scheduled_date: "Scheduled", visit_date: "Visit", percentage: "Progress", start_date: "Started", completed_date: "Completed",
@@ -161,6 +162,7 @@ export function CustomerProfile({ selected, onOpen }: { selected: ProfileSource;
       <Txt v="heading">{detail.customer.name}</Txt>
       {detail.customer.phone ? <Txt v="body" selectable>{displayPhone(detail.customer)}</Txt> : null}
       {detail.customer.address ? <Txt v="sub" selectable>{detail.customer.address}</Txt> : null}
+      {detail.customer.referrer_name ? <Txt v="sub">Architect / interior designer · {detail.customer.referrer_name}</Txt> : null}
       <Txt v="sub" tone="soft">{departments.map(floor => floorLabel(floor, floorNames)).join(" · ")}</Txt>
       <Txt v="sub">{summary}</Txt>
     </View>

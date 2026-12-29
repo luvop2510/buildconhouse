@@ -10,7 +10,7 @@ from pydantic import BaseModel, Field
 from starlette.concurrency import run_in_threadpool
 
 from services.canonical_customers import LIVE_CUSTOMER, linked_customer_ids, reuse_customer_for_floor
-from services.referrer_identity import resolve_referrer, referrer_query
+from services.referrer_identity import hydrate_referrers, resolve_referrer, referrer_query
 from auth import (
     TILES_FLOOR_ID, accessible_floor_ids, authorize_staff_resource, floor_for_write, floor_inherit, floor_query, get_current_customer, get_current_user,
     get_floor_scoped_or_404, hash_password, invalidate_principal_cache, require_floor_access, require_min_role, revoke_all_sessions,
@@ -84,6 +84,7 @@ async def list_customers(
         query, {"_id": 0, "password_hash": 0},
     ).sort("created_at", -1).skip(skip).limit(limit + 1).to_list(limit + 1)
     response.headers["X-Has-More"] = "true" if len(docs) > limit else "false"
+    await hydrate_referrers(db, docs[:limit])
     return [CustomerPublic(**{**d, **({"purchase_completion_status": "completed" if d["id"] in complete_ids else "active"} if complete_ids is not None else {})}) for d in docs[:limit]]
 
 

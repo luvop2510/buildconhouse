@@ -12,7 +12,7 @@ from services.followup_engine import reconcile_followups_admitted
 
 from services.export import spreadsheet_cell
 from services.multi_filters import predicate, values
-from services.referrer_identity import acquired_counts, legacy_referrer_name
+from services.referrer_identity import acquired_counts, hydrate_referrers, legacy_referrer_name
 
 import asyncio
 import base64
@@ -811,6 +811,7 @@ async def list_notebook(
     rows = await db.followups.find(query, projection).sort([("updated_at", -1), ("id", -1)]).limit(limit + 1).to_list(limit + 1)
     has_more = len(rows) > limit
     rows = rows[:limit]
+    await hydrate_referrers(db, rows, floor_id=floor_id)
     return {
         "rows": [serialize_notebook_row(row) for row in rows],
         "next_cursor": _encode_notebook_cursor(rows[-1]["updated_at"], rows[-1]["id"]) if has_more and rows else None,
@@ -934,7 +935,21 @@ async def get_notebook_row(floor_id: str, row_id: str, user: UserPublic = Depend
     row = await db.followups.find_one(notebook_query(user, floor_id, {"id": row_id}), {"_id": 0})
     if not row:
         raise HTTPException(status_code=404, detail="Notebook row not found")
+    await hydrate_referrers(db, [row], floor_id=floor_id)
     return serialize_notebook_row(row)
+
+
+async def _notebook_current_reference(document, floor_id):
+    reference = {key: document.get(key) for key in ("referrer_id", "referrer_name", "referrer_type")}
+    if reference["referrer_id"]:
+        await hydrate_referrers(db, [reference], floor_id=floor_id)
+    return reference
+
+
+def _keep_notebook_reference(row, reference):
+    if reference["referrer_name"] and row.get("referrer_id") == reference["referrer_id"]:
+        row.update(referrer_name=reference["referrer_name"], referrer_type=reference["referrer_type"])
+    return row
 
 
 @router.patch("/notebook/{floor_id}/{row_id}")
@@ -956,6 +971,7 @@ async def patch_notebook(
     before = await db.followups.find_one(notebook_query(user, floor_id, {"id": row_id}), {"_id": 0})
     if not before:
         raise HTTPException(status_code=404, detail="Notebook row not found")
+    reference = await _notebook_current_reference(before, floor_id)
     try:
         row = await patch_notebook_row(
             db, user=user, floor_id=floor_id, row_id=row_id,
@@ -981,7 +997,7 @@ async def patch_notebook(
             customer_id=before.get("customer_id"), floor_id=floor_id,
             payload={"note": row.get("notes")}, summary="Lost note recorded",
         )
-    return row
+    return _keep_notebook_reference(row, reference)
 
 
 @router.post("/notebook/{floor_id}/{row_id}/outcome")
@@ -997,6 +1013,7 @@ async def complete_notebook_outcome(
     before = await db.followups.find_one(notebook_query(user, floor_id, {"id": row_id}), {"_id": 0})
     if not before:
         raise HTTPException(status_code=404, detail="Notebook row not found")
+    reference = await _notebook_current_reference(before, floor_id)
     try:
         row = await complete_notebook_row(
             db, user=user, floor_id=floor_id, row_id=row_id, outcome=body.outcome,
@@ -1012,7 +1029,7 @@ async def complete_notebook_outcome(
         actor=user, customer_id=before.get("customer_id"), floor_id=floor_id,
         payload={"notes": notes, "lost_reason": body.lost_reason}, summary=summary,
     )
-    return row
+    return _keep_notebook_reference(row, reference)
 
 
 @router.put("/notebook/{floor_id}/{row_id}/referrer")
@@ -1061,6 +1078,7 @@ async def convert_notebook(
     before = await db.followups.find_one(notebook_query(user, floor_id, {"id": row_id}), {"_id": 0})
     if not before:
         raise HTTPException(status_code=404, detail="Notebook row not found")
+    reference = await _notebook_current_reference(before, floor_id)
     try:
         row = await convert_notebook_row(
             db, user=user, floor_id=floor_id, row_id=row_id,
@@ -1075,7 +1093,7 @@ async def convert_notebook(
         customer_id=before.get("customer_id"), floor_id=floor_id,
         summary="Converted to quotation follow-up",
     )
-    return row
+    return _keep_notebook_reference(row, reference)
 
 
 @router.get("/notebook/{floor_id}/{row_id}/timeline")

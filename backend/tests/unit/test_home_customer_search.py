@@ -55,7 +55,7 @@ class Collection:
 
 class Database:
     def __init__(self, **rows):
-        for name in ("floors", "settings", "customers", "kitchen_projects", "walkins", "followups", "quotations", "furniture_quotations", "customer_orders", "kitchen_stage_followups", "purchase_orders", "dispatches"):
+        for name in ("floors", "settings", "referrers", "customers", "kitchen_projects", "walkins", "followups", "quotations", "furniture_quotations", "customer_orders", "kitchen_stage_followups", "purchase_orders", "dispatches"):
             setattr(self, name, Collection(rows.get(name, ())))
 
 
@@ -235,10 +235,13 @@ async def test_search_returns_one_customer_instead_of_every_linked_record(allow_
 async def test_actual_order_wins_over_later_edited_selection_and_quotes(allow_all):
     database = Database(customers=[{"id": "c", "floor_id": "ground-floor", "name": "Meena", "address": "Main street"}],
         quotations=[{"id": "selection", "customer_id": "c", "floor_id": "ground-floor", "doc_type": "tiles_selection", "updated_at": "2099-01-01"},
-                    {"id": "basis", "customer_id": "c", "floor_id": "ground-floor", "doc_type": "tiles_quotation", "status": "ordered"}],
+                    {"id": "basis", "customer_id": "c", "floor_id": "ground-floor", "doc_type": "tiles_quotation", "status": "ordered",
+                     "referrer_id": "studio", "referrer_name": "Old name"}],
+        referrers=[{"id": "studio", "floor_id": "ground-floor", "name": "Current studio", "type": "architect"}],
         customer_orders=[{"id": "order", "floor_id": "ground-floor", "customer_id": "c", "quotation_id": "basis", "number": "TORD-1", "overall_status": "Ready", "total_boxes": 10}])
     profile = await module.CustomerSearchService(database).profile(principal(), "customer", "c", "ground-floor")
     assert [row["summary"]["id"] for row in profile["records"]] == ["order"]
+    assert profile["records"][0]["data"]["referrer_name"] == "Current studio"
     assert profile["customer"]["address"] == "Main street"
     assert profile["customer"]["reference"] is None
     assert len(profile["workflows"]) == 1
@@ -342,3 +345,25 @@ def test_generated_internal_kitchen_reference_is_hidden_but_business_numbers_rem
     assert module.display_reference("KIT-7779AA0A0C965C85") is None
     assert module.display_reference("Quotation 3") == "Quotation 3"
     assert module.display_reference("FQ-2026-0243") == "FQ-2026-0243"
+
+
+@pytest.mark.asyncio
+async def test_find_linked_work_by_current_referrer_name_and_show_current_profile(allow_all):
+    database = Database(
+        quotations=[
+            {"id": "quote", "floor_id": "first-floor", "customer_id": "customer", "referrer_id": "partner",
+             "customer_name": "Customer Name", "referrer_name": "Misspelled", "referrer_company": "Previous firm"},
+            {"id": "excluded", "floor_id": "ground-floor", "customer_name": "Other Customer", "referrer_id": "partner"},
+        ],
+        referrers=[
+            {"id": "partner", "floor_id": "first-floor", "name": "Renamed Partner", "type": "architect",
+             "company": None, "shared_across_floors": True, "excluded_floor_ids": ["ground-floor"]},
+        ],
+    )
+    service = module.CustomerSearchService(database)
+
+    assert [row["id"] for row in (await service.search(principal(), "Renamed Partner"))["rows"]] == ["quote"]
+    assert (await service.search(principal(), "Misspelled"))["rows"] == []
+    result = await service.profile(principal(), "quotation", "quote", "first-floor")
+    assert result["records"][0]["data"]["referrer_name"] == "Renamed Partner"
+    assert "referrer_company" not in result["records"][0]["data"]

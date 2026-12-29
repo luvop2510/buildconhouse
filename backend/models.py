@@ -878,12 +878,17 @@ class Referrer(TimestampedModel):
 class ReferrerCreate(BaseModel):
     name: str = Field(min_length=1, max_length=200)
     type: ReferrerType
-    phone: str = Field(min_length=1, max_length=40)
+    phone: Optional[str] = Field(None, max_length=40)
     company: Optional[str] = Field(None, max_length=250)
     email: Optional[EmailStr] = None
     address: Optional[str] = Field(None, max_length=1000)
 
-    _required_phone = field_validator("phone", mode="before")(required_phone)
+    @field_validator("phone", mode="before")
+    @classmethod
+    def validate_phone(cls, value):
+        if value is None or (isinstance(value, str) and not value.strip()):
+            return None
+        return required_phone(value)
 
     @field_validator("name")
     @classmethod
@@ -894,7 +899,7 @@ class ReferrerCreate(BaseModel):
 
 
 class ReferrerUpdate(ReferrerCreate):
-    shared_across_floors: bool = True
+    shared_across_floors: Optional[bool] = None
     updated_at: str
 
 
@@ -955,6 +960,7 @@ class Quotation(TimestampedModel):
     referrer_type: Optional[ReferrerType] = None   # set only when reference_source-style
     referrer_id: Optional[str] = None               # tracking is via a structured Referrer
     referrer_name: Optional[str] = None              # denormalized at write time — see Referrer
+    referrer_company: Optional[str] = None
     status: QuotationStatus = "draft"
     sent_at: Optional[str] = None
     sent_by: Optional[str] = None

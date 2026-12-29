@@ -5,7 +5,7 @@ export type ReferenceKind = "architect" | "interior_designer";
 export type ReferenceContact = {
   id: string; name: string; type: ReferenceKind; company?: string | null;
   phone?: string | null; email?: string | null; address?: string | null;
-  shared_across_floors: boolean; updated_at: string; floor_id?: string;
+  shared_across_floors: boolean; updated_at: string; floor_id?: string; active?: boolean;
 };
 export type ReferencePerformance = NonNullable<WorkspaceData["relationships"]>[number];
 export type ReferenceRow = { contact: ReferenceContact; performance?: ReferencePerformance; historical: boolean };

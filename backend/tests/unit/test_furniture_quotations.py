@@ -227,9 +227,13 @@ def test_furniture_create_snapshots_authorized_partner_name_and_company(monkeypa
 def test_furniture_update_can_explicitly_clear_partner_without_changing_history_when_omitted(monkeypatch):
     doc = {**document(), "referrer_id": "partner-1", "referrer_name": "NTS", "referrer_type": "architect", "referrer_company": "NTS Studio"}
     collection = SimpleNamespace(find_one=AsyncMock(return_value=doc), update_one=AsyncMock(return_value=SimpleNamespace(modified_count=1)))
-    monkeypatch.setattr(routes, "db", SimpleNamespace(furniture_quotations=collection))
+    profile = {"id": "partner-1", "name": "NTS Designs", "type": "architect", "floor_id": "third-floor"}
+    directory = SimpleNamespace(find=lambda *_: SimpleNamespace(to_list=AsyncMock(return_value=[profile])))
+    monkeypatch.setattr(routes, "db", SimpleNamespace(furniture_quotations=collection, referrers=directory))
     kept = asyncio.run(routes.update_quotation(doc["id"], editable(doc, expected_updated_at=NOW), staff()))
-    assert kept["referrer_name"] == "NTS"
+    assert kept["referrer_id"] == "partner-1"
+    assert kept["referrer_name"] == "NTS Designs" and kept["referrer_company"] is None
+    assert "referrer_name" not in collection.update_one.call_args.args[1]["$set"]
     cleared = asyncio.run(routes.update_quotation(doc["id"], editable(doc, expected_updated_at=NOW, referrer_id=None), staff()))
     assert cleared["referrer_id"] is None and cleared["referrer_company"] is None
 

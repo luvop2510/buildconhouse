@@ -70,7 +70,10 @@ def _acquisition_sources(f: AnalyticsFilter, floors, window, kind=None, order_ma
 
 
 def acquisition_pipeline(f: AnalyticsFilter, floors, window, kind=None, order_match=None, *, limit=100):
+    from services.referrer_identity import referrer_query
+
     first, pipeline = _acquisition_sources(f, floors, window, kind, order_match)
+    directory_scope = build_match(AnalyticsFilter(floor_id=f.floor_id, status="any"), floors, (None, None))
     pipeline.extend([
         {"$group": {"_id": {"referrer": "$referrer_id", "person": "$person"},
                     "name": {"$max": "$referrer_name"}, "type": {"$max": "$referrer_type"}}},
@@ -78,7 +81,7 @@ def acquisition_pipeline(f: AnalyticsFilter, floors, window, kind=None, order_ma
         {"$sort": {"customers_acquired": -1, "_id": 1}}, {"$limit": limit},
         {"$project": {"_id": 0, "id": "$_id", "name": 1, "type": 1, "customers_acquired": 1}},
         {"$lookup": {"from": "referrers", "localField": "id", "foreignField": "id", "as": "_directory", "pipeline": [
-            *([{"$match": {"floor_id": {"$in": list(floors)}}}] if floors is not None else []),
+            {"$match": referrer_query(directory_scope)},
             {"$project": {"_id": 0, "name": 1, "company": 1}},
         ]}},
         {"$set": {"name": {"$ifNull": [{"$arrayElemAt": ["$_directory.name", 0]}, "$name"]},

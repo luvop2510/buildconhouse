@@ -4,8 +4,17 @@ from __future__ import annotations
 
 import asyncio
 
+import pytest
+from fastapi import HTTPException
+from pydantic import ValidationError
+
 from models import ReferrerCreate, ReferrerUpdate, UserPublic
 from routes import referrer_routes
+
+
+@pytest.fixture(autouse=True)
+def local_analytics_cache(monkeypatch):
+    monkeypatch.setattr(referrer_routes.cache, "_redis", lambda: None)
 
 
 def _user(role="sales"):
@@ -21,6 +30,10 @@ class _Cursor:
 
     async def to_list(self, _n):
         return self._docs
+
+    async def __aiter__(self):
+        for doc in self._docs:
+            yield doc
 
 
 class _Collection:
@@ -41,6 +54,8 @@ class _Collection:
                         if all(floor in doc.get(key, []) for floor in value['$not']['$all']): return False
                     elif isinstance(value, dict) and '$in' in value:
                         if doc.get(key) not in value['$in']: return False
+                    elif isinstance(value, dict) and '$ne' in value:
+                        if doc.get(key) == value['$ne']: return False
                     elif doc.get(key) != value: return False
                 return True
             return matches_query(doc, query)
@@ -205,7 +220,7 @@ def test_owner_edits_and_shares_existing_identity_with_concurrency_guard(monkeyp
     doc = {'id': 'r1', 'name': 'Studio', 'type': 'architect', 'floor_id': 'first-floor', 'normalized_name': 'studio', 'updated_at': 'old', 'created_by': 'u'}
     fake_db = _FakeDb([doc])
     monkeypatch.setattr(referrer_routes, 'db', fake_db)
-    body = ReferrerUpdate(name='Studio updated', type='architect', company='Company', phone='9909955755', updated_at='old')
+    body = ReferrerUpdate(name='Studio updated', type='architect', company='Company', phone='9909955755', updated_at='old', shared_across_floors=True)
     result = asyncio.run(referrer_routes.update_referrer('r1', body, user=_user('owner')))
     assert result.id == 'r1' and result.shared_across_floors is True
     assert result.floor_id == 'first-floor' and result.name == 'Studio updated'
@@ -236,10 +251,8 @@ def test_shared_directory_requires_floor_access_and_owner_archive(monkeypatch):
     assert fake_db.referrers.updated_selector is None
 
 
-def test_reference_write_requires_name_and_phone_with_optional_company_and_address():
-    import pytest
-    from pydantic import ValidationError
-    for values in ({"name": "Nikita", "type": "architect"}, {"name": "Nikita", "phone": "123", "type": "architect"}, {"name": "  ", "phone": "9909955755", "type": "interior_designer"}):
+def test_reference_write_requires_name_and_validates_phone_if_supplied():
+    for values in ({"type": "architect"}, {"name": "Nikita", "phone": "123", "type": "architect"}, {"name": "  ", "type": "interior_designer"}):
         with pytest.raises(ValidationError):
             ReferrerCreate(**values)
     contact = ReferrerCreate(name=" Nikita Shah ", phone="990-995-57-55", type="architect")
@@ -247,3 +260,55 @@ def test_reference_write_requires_name_and_phone_with_optional_company_and_addre
     assert contact.company is None and contact.address is None
     edit = ReferrerUpdate(**contact.model_dump(), updated_at="v1")
     assert edit.phone == contact.phone
+    assert ReferrerCreate(name="Nikita", type="architect", phone="  ").phone is None
+
+
+@pytest.mark.parametrize("kind", ["architect", "interior_designer"])
+def test_name_only_creation_and_update_keep_the_profile_id(monkeypatch, kind):
+    fake_db = _FakeDb([])
+    monkeypatch.setattr(referrer_routes, "db", fake_db)
+    created = asyncio.run(referrer_routes.create_referrer(ReferrerCreate(name="Studio", type=kind), user=_user()))
+    assert created.phone is None and created.company is None and created.address is None
+    fake_db.referrers._docs.append(fake_db.referrers.inserted)
+    fake_db.referrers.inserted = None
+
+    owner = _user("owner")
+    owner.active_floor_id = "ground-floor"
+    body = ReferrerUpdate(name="Updated Studio", type=kind, phone="9909955755", company="Firm", address="Street", updated_at=created.updated_at)
+    updated = asyncio.run(referrer_routes.update_referrer(created.id, body, user=owner))
+    assert (updated.id, updated.floor_id, updated.created_at, updated.created_by) == (created.id, created.floor_id, created.created_at, created.created_by)
+    assert (updated.name, updated.phone, updated.company, updated.address) == ("Updated Studio", "9909955755", "Firm", "Street")
+
+    body = ReferrerUpdate(name="Updated Studio", type=kind, phone=None, updated_at=updated.updated_at)
+    updated = asyncio.run(referrer_routes.update_referrer(created.id, body, user=owner))
+    assert updated.phone is None and updated.company == "Firm" and updated.address == "Street"
+    assert fake_db.referrers.inserted is None
+
+
+def test_edit_legacy_unversioned_referrer_and_reject_replay(monkeypatch):
+    doc = {"id": "legacy", "name": "Studio", "type": "architect", "floor_id": "first-floor",
+           "normalized_name": "studio", "created_by": "u"}
+    fake_db = _FakeDb([doc])
+    monkeypatch.setattr(referrer_routes, "db", fake_db)
+    owner = _user("owner")
+    current, = asyncio.run(referrer_routes.list_referrers(type=None, include_inactive=True, user=owner))
+    body = ReferrerUpdate(name="Renamed Studio", type="architect", updated_at=current.updated_at)
+    updated = asyncio.run(referrer_routes.update_referrer(current.id, body, user=owner))
+    assert updated.id == current.id and updated.updated_at and not updated.shared_across_floors
+    with pytest.raises(HTTPException) as stale:
+        asyncio.run(referrer_routes.update_referrer(current.id, body, user=owner))
+    assert stale.value.status_code == 409
+
+
+def test_rename_rejects_conflicting_name_in_shared_directory(monkeypatch):
+    current = {"id": "r1", "name": "Studio", "type": "architect", "floor_id": "first-floor",
+               "normalized_name": "studio", "created_by": "u", "updated_at": "old"}
+    other = {**current, "id": "r2", "name": "Straße Studio", "normalized_name": "straße studio",
+             "floor_id": "ground-floor", "shared_across_floors": True}
+    fake_db = _FakeDb([current, other])
+    monkeypatch.setattr(referrer_routes, "db", fake_db)
+    body = ReferrerUpdate(name=" STRASSE STUDIO ", type="architect", updated_at="old")
+    with pytest.raises(HTTPException) as conflict:
+        asyncio.run(referrer_routes.update_referrer(current["id"], body, user=_user("owner")))
+    assert conflict.value.status_code == 409
+    assert fake_db.referrers.updated_selector is None

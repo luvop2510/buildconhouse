@@ -429,7 +429,7 @@ async def test_won_outcome_preserves_historical_note():
 
 @pytest.mark.asyncio
 async def test_notebook_partner_assignment_updates_the_lead_and_customer(monkeypatch):
-    from models import NotebookReferrerPayload
+    from models import NotebookCellPatchPayload, NotebookReferrerPayload
     from routes import followup_routes
 
     db = _Db(
@@ -460,6 +460,17 @@ async def test_notebook_partner_assignment_updates_the_lead_and_customer(monkeyp
     assert db.followups.rows[0]["referrer_type"] == "architect"
     assert db.customers.rows[0]["referrer_id"] == "r1"
     assert events[0]["event_type"] == "project_followup.referrer_assigned"
+
+    db.referrers.rows[0]["name"] = "Aster Architecture"
+    refreshed = await followup_routes.get_notebook_row("third-floor", "f1", user)
+    assert refreshed["referrer_name"] == "Aster Architecture"
+    updated = await followup_routes.patch_notebook(
+        "third-floor", "f1",
+        NotebookCellPatchPayload(field="status", value="pending", updated_at=refreshed["updated_at"]),
+        user,
+    )
+    assert updated["referrer_id"] == "r1" and updated["referrer_name"] == "Aster Architecture"
+    assert db.followups.rows[0]["referrer_name"] == "Aster Architects"
 
 
 @pytest.mark.parametrize("price", [float("nan"), float("inf"), float("-inf"), "NaN", "Infinity", "1e999", True])

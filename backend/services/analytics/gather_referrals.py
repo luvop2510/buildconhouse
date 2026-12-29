@@ -209,8 +209,11 @@ async def gather_referrer_raw(
         {"_id": 0, "id": 1, "name": 1, "type": 1, "active": 1},
     ).to_list(_MAX_ROWS)
     for referrer in directory:
-        if referrer.get("id") and referrer.get("active") is not False:
-            by_referrer.setdefault(referrer["id"], _zero_referrer_row(referrer))
+        identity = referrer.get("id")
+        if identity in by_referrer:
+            by_referrer[identity].update(name=referrer.get("name"), type=referrer.get("type"))
+        elif identity and referrer.get("active") is not False:
+            by_referrer[identity] = _zero_referrer_row(referrer)
 
     return list(by_referrer.values())
 

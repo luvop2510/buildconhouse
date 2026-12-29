@@ -23,6 +23,7 @@ from services.pricing import per_line_net_amounts
 from services.analytics.kitchen_referrals import kitchen_referral_records
 from services.analytics.filters import AnalyticsFilter, FloorAccessError, build_match
 from services.analytics.furniture import gather_furniture_reference_records
+from services.referrer_identity import hydrate_referrers, referrer_visible_on_floor
 from services.analytics.lead_referrals import gather_acquired_people
 
 router = APIRouter(prefix="/sales-data", tags=["sales-data"])
@@ -129,6 +130,7 @@ async def sales_overview(
     quotations = await _confirmed_quotations(floor_ids, date_from, date_to)
 
     if referrer_type:
+        await hydrate_referrers(db, quotations)
         quotations = [q for q in quotations if q.get("referrer_type") == referrer_type]
 
     total_revenue = round(sum(q.get("grand_total", 0) for q in quotations), 2)
@@ -241,6 +243,10 @@ async def referrer_detail(
             "id": referrer_id, "name": sample.get("referrer_name") or "Unknown",
             "type": sample.get("referrer_type"), "phone": None, "company": None,
         }
+
+    for person in acquired["people"]:
+        if any(referrer_visible_on_floor(referrer, floor) for floor in person.get("floor_ids", [])):
+            person.update(referrer_name=referrer["name"], referrer_type=referrer["type"])
 
     trend_map: dict[str, float] = defaultdict(float)
     for q in quotations:

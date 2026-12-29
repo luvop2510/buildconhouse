@@ -25,6 +25,7 @@ from services.kitchen_projects import KitchenProjectService
 from services.kitchen_projects import current_status
 from services.kitchen_workflow import current as kitchen_current
 from services.purchase_stages import active_quantity, normalized_stage
+from services.referrer_identity import hydrate_referrers, referrer_query, referrer_visible_on_floor
 
 SOURCES = {
     "customer": ("customers", "/api/customers", ("name",), ("phone",)),
@@ -185,6 +186,11 @@ def current_data(kind, row, stage):
         data.update({key: row[key] for key in ("due_at", "snoozed_until", "followup_date", "next_followup_at", "notebook_status", "next_action") if row.get(key)})
     elif kind == "furniture":
         data.update({key: row[key] for key in ("total_payable_rmb", "balance_rmb") if row.get(key) is not None})
+    reference = (row.get("lead") or {}) if kind == "kitchen" and not row.get("referrer_id") else row
+    for field in ("referrer_name", "referrer_company"):
+        value = reference.get(field)
+        if value:
+            data[field] = value
     return data
 
 
@@ -271,8 +277,28 @@ class CustomerSearchService:
         if not term:
             return {"rows": [], "total": 0, "page": page, "limit": limit}
         scopes = await self.scopes(user)
+        floors = sorted({floor for _, floor, _ in scopes})
+        partners = []
+        if floors:
+            partners = await self.db.referrers.find(
+                {"$and": [referrer_query({"floor_id": {"$in": floors}}),
+                          search_clause(term, ("name", "company"), ())]},
+                {"_id": 0, "id": 1, "floor_id": 1, "shared_across_floors": 1, "excluded_floor_ids": 1},
+            ).max_time_ms(5000).limit(MAX_ROWS + 1).to_list(MAX_ROWS + 1)
+            if len(partners) > MAX_ROWS:
+                raise HTTPException(422, "Too many matching references. Refine the customer search.")
+        partners_by_floor = {
+            floor: [partner["id"] for partner in partners if referrer_visible_on_floor(partner, floor)]
+            for floor in floors
+        }
+
         async def matching_rows(kind, floor, actor):
             clause = search_clause(term, SOURCES[kind][2], SOURCES[kind][3])
+            partners = partners_by_floor[floor]
+            if partners and kind != "order":
+                clause["$or"].append({"referrer_id": {"$in": partners}})
+                if kind == "kitchen":
+                    clause["$or"].append({"lead.referrer_id": {"$in": partners}})
             if kind == "kitchen":
                 # Kitchen's customer contact snapshot can predate an explicit
                 # customer edit. Search/hydrate the canonical contact while the
@@ -387,9 +413,15 @@ class CustomerSearchService:
                 highest[row["floor_id"]] = max(highest.get(row["floor_id"], 0), rank.get(stage, 0))
         candidates = [entry for entry in candidates if entry[0] in {"kitchen", "followup"} or rank.get(entry[3], 0) == highest[entry[1]["floor_id"]]]
 
+        quotes = {(row["floor_id"], row["id"]): row for candidate, row, _ in linked if candidate == "quotation"}
+        await hydrate_referrers(self.db, [row for candidate, row, _ in linked if candidate != "kitchen"])
+
         async def record(source_kind, row, source_actor, stage):
             # Reuse Kitchen's own canonical-contact and stage/financial redaction.
             value = await KitchenProjectService(self.db).get(source_actor, row["id"]) if source_kind == "kitchen" else row
+            if source_kind == "order" and not value.get("referrer_id"):
+                quote = quotes.get((row["floor_id"], row.get("quotation_id")), {})
+                value = {**value, **{key: quote[key] for key in ("referrer_name", "referrer_company") if key in quote}}
             contact_row = {**row, "customer": value.get("customer", row.get("customer", {}))} if source_kind == "kitchen" else row
             source_summary = {**summary(source_kind, contact_row), "stage": stage}
             if source_kind == "kitchen":
@@ -399,6 +431,8 @@ class CustomerSearchService:
         contacts = [row for candidate, row, _ in linked if candidate == "customer"]
         contact = next((row for row in contacts if row["id"] == canonical), None) or next((row for row in contacts if row["id"] == customer_id), None)
         customer = summary("customer", contact) if contact else summary(kind, source)
+        if contact and contact.get("referrer_name"):
+            customer["referrer_name"] = contact["referrer_name"]
         if not contact and kind == "kitchen":
             project_record = next((record for record in records if record["kind"] == kind and record["summary"]["id"] == identity), None)
             if project_record:

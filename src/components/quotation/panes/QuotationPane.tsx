@@ -161,6 +161,8 @@ function CustomerDetails() {
 function CompactHeaderFields() {
   const b = useBuilder();
   const customer = b.customers.find((c) => c.id === b.s.customerId);
+  const { referrerId, referrerType } = b.s.header;
+  const referrerName = b.referrers.find(referrer => referrer.id === referrerId)?.name ?? b.s.header.referrerName;
 
   return (
     <View style={styles.compactFields} testID="compact-quotation-fields">
@@ -189,7 +191,7 @@ function CompactHeaderFields() {
       >
         <Text style={styles.fieldLabel}>Referred by</Text>
         <View style={styles.customerValueRow}>
-          <Text style={styles.fieldValue}>{[b.s.header.referrerName, referrerCode(b.s.header.referrerId, b.s.header.referrerType, b.s.header.referrerName)].filter(Boolean).join(" · ") || "None"}</Text>
+          <Text style={styles.fieldValue}>{[referrerName, referrerCode(referrerId, referrerType, referrerName)].filter(Boolean).join(" · ") || "None"}</Text>
           <Feather name="chevron-down" size={12} color={colors.onSurfaceMuted} />
         </View>
       </Pressable>

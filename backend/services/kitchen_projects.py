@@ -25,7 +25,7 @@ from services import kitchen_workflow as workflow
 from services.canonical_customers import (
     LIVE_CUSTOMER, linked_customer_ids, normalized_name, normalized_phone, reuse_customer_for_floor,
 )
-from services.referrer_identity import referrer_query
+from services.referrer_identity import hydrate_referrers, referrer_query
 
 MAX_AGGREGATE_BYTES = 12 * 1024 * 1024
 POLICY_ID = "kitchen-policy"
@@ -397,11 +397,18 @@ class KitchenProjectService:
                 raise HTTPException(409, "Kitchen policy changed; refresh before saving") from exc
         return {k: v for k, v in updated.items() if k != "_id"}
 
+    async def _hydrate_project_referrers(self, projects):
+        references = [row for project in projects for row in (
+            project, project.get("lead"), project.get("visit"), project.get("customer"),
+        ) if row]
+        await hydrate_referrers(self.db, references, floor_id=access.KITCHEN_FLOOR)
+
     async def public(self, project, user, policy, *, summary=False, replayed=False, can_update=None):
         result = {k: copy.deepcopy(v) for k, v in project.items() if k not in {"_id", "command_receipts", "creation_fingerprint", "customer_phone_normalized", "customer_name_normalized"}}
         if not summary:
             customers = await self._current_customers([project["customer_id"]])
             result["customer"] = customers.get(project["customer_id"], result["customer"])
+            await self._hydrate_project_referrers([result])
         if summary:
             version_fields = {"id", "number", "response", "approval_date", "shared_date", "handoff_date", "handoff_status", "presentation_date", "received_date",
                               "received_status", "sent_status", "amount", "design_version_id", "workflow_cycle", "attachment_id", "url", "requirements", "budget_discussion", "attachment_ids", "final_attachment_id", "pdf_options", "kitchen_type", "upload_date"}
@@ -1199,6 +1206,7 @@ class KitchenProjectService:
             query["$or"] = [{field: term} for field in ("name", "phone", "address")]
         total = await self.db.customers.count_documents(query)
         rows = await self.db.customers.find(query, CUSTOMER_PROJECTION).sort([("name", 1), ("id", 1)]).skip((page - 1) * limit).limit(limit).to_list(limit)
+        await hydrate_referrers(self.db, rows, floor_id=access.KITCHEN_FLOOR)
         return {"rows": rows, "total": total, "page": page, "limit": limit}
 
     async def assignees(self, user):
@@ -1347,4 +1355,5 @@ class KitchenProjectService:
                 self._current_customers([row["customer_id"] for row in rows]))
             for row in rows:
                 row["customer"] = customers.get(row["customer_id"], row["customer"])
+            await self._hydrate_project_referrers(rows)
             return {"rows": [await self.public(row, user, policy, summary=True, can_update=can_update) for row in rows], "total": total, "page": page, "limit": limit}
