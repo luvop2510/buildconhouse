@@ -13,3 +13,5 @@ The user confirmed the migrated Forge Railway production service. Updated deploy
 ## 2026-12-29 — Interior and architect profiles
 
 The user requested name-only creation, editing under existing permissions, and current profile details throughout linked workflows. Both profile types use the existing MongoDB indexes with optional contact fields. Edits preserve the ID and use a revision check, including for legacy rows with no revision. Read linked labels from the current profile in batches and preserve saved labels for unlinked history. Keep profile updates separate from changes to the linked customer, quotation, or order. No new design preferences were stated.
+
+The release audit flagged the existing Expo transitive dependency pin for node-forge. Updating the existing override to 1.6.0 cleared npm audit without upgrading Expo or changing the release gate.
