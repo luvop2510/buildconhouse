@@ -75,7 +75,7 @@ pathspec==1.1.1
 pillow @ https://github.com/python-pillow/Pillow/archive/f1d7ae17507a9131ee5f7599dd045a6ef4d40e08.zip#sha256=bf58f4274c3f6e80a33aa2dee3c5211974a3775107c28717bbf1984c8f8436ec
 python-pptx==1.0.2
 PyMuPDF==1.28.0
-platformdirs==4.10.0
+platformdirs==4.13.5
 pluggy==1.6.0
 propcache==0.5.2
 proto-plus==1.28.0
