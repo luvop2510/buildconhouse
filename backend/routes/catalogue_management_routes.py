@@ -99,7 +99,7 @@ class Part(BaseModel):
 
 
 def _dto(job: dict) -> dict:
-    excluded = {"_id", "claim", "lease_until", "fingerprint", "preview_id", "missing_from_source"}
+    excluded = {"_id", "claim", "lease_until", "fingerprint", "preview_id", "missing_from_source", "source_archive_key"}
     return {"id": job["_id"], "preview_token": job.get("preview_id"),
             **{key: value for key, value in job.items() if key not in excluded}}
 
@@ -152,7 +152,7 @@ async def options(floor_id: Floor, user: UserPublic = Depends(get_current_user))
 @router.post("/brands")
 async def add_brand(floor_id: Floor, body: Name, user: UserPublic = Depends(get_current_user)):
     await require_capabilities(db, user.id, floor_id, "catalogue_brands")
-    brand = await get_or_create_brand(db, floor_id, body.name)
+    brand = await get_or_create_brand(db, floor_id, body.name, restore_archived=True)
     await catalog_service.refresh_after_product_creation()
     return brand
 

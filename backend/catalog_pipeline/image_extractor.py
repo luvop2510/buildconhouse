@@ -67,6 +67,8 @@ NS = {
     "rel": "http://schemas.openxmlformats.org/package/2006/relationships",
     "wb":  "http://schemas.openxmlformats.org/spreadsheetml/2006/main",
     "a":   "http://schemas.openxmlformats.org/drawingml/2006/main",
+    "rich": "http://schemas.microsoft.com/office/spreadsheetml/2017/richdata",
+    "rich_rel": "http://schemas.microsoft.com/office/spreadsheetml/2022/richvaluerel",
 }
 RASTER_EXT = {"png": "image/png", "jpg": "image/jpeg", "jpeg": "image/jpeg", "webp": "image/webp"}
 
@@ -433,6 +435,7 @@ def extract_images_from_xlsx_ex(
     xlsx_bytes: bytes, *, optimize: bool = True,
     selected_sheet: str | None = None, selected_rows: set[int] | None = None,
     selected_column: int | None = None, invalid_rows: set[int] | None = None,
+    rich_image_paths: dict[str, str] | None = None,
 ) -> Iterator[tuple[str, int, int, ExtractedImage]]:
     """Yield (sheet_name, anchor_row_1based, anchor_col_0based, ExtractedImage)
     for every embedded image the supplier ships, with each image classified
@@ -474,6 +477,8 @@ def extract_images_from_xlsx_ex(
     except Exception as e:
         logger.warning("xlsx workbook parse failed: %s", e)
         return
+    if rich_image_paths is None:
+        rich_image_paths = read_xlsx_rich_image_paths(z)
 
     # Note: we DO NOT dedupe by sha1 across the entire workbook. The same
     # image may legitimately anchor at multiple positions (Vitra ships one
@@ -485,6 +490,12 @@ def extract_images_from_xlsx_ex(
     for sheet_name, sheet_path in sheet_map.items():
         if selected_sheet is not None and sheet_name != selected_sheet:
             continue
+        if rich_image_paths:
+            for row, column, image in _extract_cell_images(
+                z, sheet_path, rich_image_paths, optimize=optimize, selected_rows=selected_rows,
+                selected_column=selected_column, invalid_rows=invalid_rows,
+            ):
+                yield sheet_name, row, column, image
         rels_path = sheet_path.rsplit("/", 1)[0] + "/_rels/" + sheet_path.rsplit("/", 1)[1] + ".rels"
         try:
             sheet_rels = z.read(rels_path)
@@ -586,6 +597,84 @@ def extract_images_from_xlsx_ex(
                     reverse=True,
                 )[0]
                 yield sheet_name, row_idx, col_idx, best
+
+
+def read_xlsx_rich_image_paths(archive: zipfile.ZipFile) -> dict[str, str]:
+    """Map one-based cell value-metadata references to local image parts."""
+    try:
+        metadata = ET.fromstring(archive.read("xl/metadata.xml"))
+        structures = ET.fromstring(archive.read("xl/richData/rdrichvaluestructure.xml"))
+        values = ET.fromstring(archive.read("xl/richData/rdrichvalue.xml"))
+        relations = ET.fromstring(archive.read("xl/richData/richValueRel.xml"))
+        targets = ET.fromstring(archive.read("xl/richData/_rels/richValueRel.xml.rels"))
+    except (KeyError, ET.ParseError):
+        return {}
+
+    image_slots = {
+        str(structure_index): value_index
+        for structure_index, structure in enumerate(structures.findall("rich:s", NS))
+        if structure.get("t") == "_localImage"
+        for value_index, key in enumerate(structure.findall("rich:k", NS))
+        if key.get("n") == "_rvRel:LocalImageIdentifier"
+    }
+    targets_by_id = {
+        target.get("Id"): _resolve_relative("xl/richData/", target.get("Target", ""))
+        for target in targets
+        if target.get("Type", "").endswith("/image") and target.get("TargetMode") != "External"
+    }
+    paths_by_relation = {
+        str(index): targets_by_id.get(relation.get(f"{{{NS['r']}}}id"), "")
+        for index, relation in enumerate(relations.findall("rich_rel:rel", NS))
+    }
+    paths_by_value = {}
+    for index, value in enumerate(values.findall("rich:rv", NS)):
+        slot = image_slots.get(value.get("s"))
+        cells = value.findall("rich:v", NS)
+        if slot is None or slot >= len(cells):
+            continue
+        path = paths_by_relation.get(cells[slot].text, "")
+        # Keep a broken relationship visible as an invalid image on its row.
+        paths_by_value[str(index)] = path if path.startswith("xl/media/") else ""
+
+    rich_types = {
+        str(index)
+        for index, item in enumerate(metadata.findall("wb:metadataTypes/wb:metadataType", NS), 1)
+        if item.get("name") == "XLRICHVALUE"
+    }
+    rich_blocks = metadata.findall("wb:futureMetadata[@name='XLRICHVALUE']/wb:bk", NS)
+    paths_by_block = {}
+    for index, block in enumerate(rich_blocks):
+        reference = block.find(".//rich:rvb", NS)
+        if reference is not None and reference.get("i") in paths_by_value:
+            paths_by_block[str(index)] = paths_by_value[reference.get("i")]
+    return {
+        str(index): paths_by_block[record.get("v")]
+        for index, block in enumerate(metadata.findall("wb:valueMetadata/wb:bk", NS), 1)
+        for record in block.findall("wb:rc", NS)
+        if record.get("t") in rich_types and record.get("v") in paths_by_block
+    }
+
+
+def _extract_cell_images(archive, sheet_path, paths, *, optimize, selected_rows, selected_column, invalid_rows):
+    from openpyxl.utils.cell import coordinate_to_tuple
+
+    with archive.open(sheet_path) as source:
+        for _, element in ET.iterparse(source, events=("end",)):
+            if element.tag == f"{{{NS['wb']}}}c" and element.get("vm") in paths and element.get("r"):
+                row, column = coordinate_to_tuple(element.get("r"))
+                column -= 1
+                if (selected_rows is None or row in selected_rows) and (selected_column is None or column == selected_column):
+                    path = paths[element.get("vm")]
+                    try:
+                        raw = archive.read(path)
+                    except KeyError:
+                        raw = b""
+                    image = _decode_supplier_image(raw, path.rsplit(".", 1)[-1], optimize=optimize) if raw else None
+                    if image is not None:
+                        yield row, column, image
+                    elif invalid_rows is not None:
+                        invalid_rows.add(row)
+            element.clear()
 
 
 def _resolve_relative(base: str, target: str) -> str:

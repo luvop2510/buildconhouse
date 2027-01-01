@@ -17,6 +17,13 @@ export type MustBuyAccessory = ConcealedPart & {
   finish?: string | null;
 };
 
+export type MustBuyGroup = {
+  label: string;
+  skus: string[];
+  options: MustBuyAccessory[];
+  unresolved: string[];
+};
+
 export type ProductConfigurationOption = {
   id: string; sku: string; label: string; price: number; mrp: number;
   finish?: string | null; image?: string | null;
@@ -44,6 +51,7 @@ export type ProductVariant = {
   concealed_part_options?: MustBuyAccessory[];
   must_buy_unresolved?: string[];
   must_buy_skus?: string[];
+  must_buy_groups?: MustBuyGroup[];
   series?: string | null;
   configuration_options?: ProductConfigurationOption[];
 };
@@ -98,6 +106,7 @@ export type Product = {
   concealed_part_options?: MustBuyAccessory[];
   must_buy_unresolved?: string[];
   must_buy_skus?: string[];
+  must_buy_groups?: MustBuyGroup[];
   /** Same-finish WC choices such as With bidet / Without bidet. */
   configuration_options?: ProductConfigurationOption[];
 };

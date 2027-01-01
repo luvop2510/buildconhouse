@@ -27,7 +27,7 @@ import { color as ds } from "@/src/design/tokens";
 import { useBp } from "@/src/design/responsive";
 import { useBuilder } from "../context/BuilderContext";
 import { productImageList, resolveVariantImages } from "../helpers/media";
-import { catalogAvailability, defaultIncludedParts, mustBuyAccessories, productConcealedPart, selectedProductSpecs, unresolvedMustBuyAccessories } from "../helpers/concealedParts";
+import { catalogAvailability, defaultIncludedParts, mustBuyGroups, productConcealedPart, selectedProductSpecs } from "../helpers/concealedParts";
 import { variantDescriptor } from "../helpers/pricing";
 import type { Product, ProductVariant } from "../helpers/types";
 import { catalogPriceUnknown, manualCatalogPrice } from "../helpers/catalogSource";
@@ -41,6 +41,7 @@ function productAsVariant(product: Product): ProductVariant {
     variant_label: product.variant_label ?? null,
     price: product.price, mrp: product.mrp, stock: product.stock ?? 0,
     price_unknown: product.price_unknown,
+    listing_id: product.listing_id,
     catalog_mrp_override: product.catalog_mrp_override,
     catalog_mrp_only_override: product.catalog_mrp_only_override,
     dimensions: product.dimensions ?? null, material: product.material ?? null,
@@ -53,6 +54,7 @@ function productAsVariant(product: Product): ProductVariant {
     concealed_part_options: product.concealed_part_options,
     must_buy_unresolved: product.must_buy_unresolved,
     must_buy_skus: product.must_buy_skus,
+    must_buy_groups: product.must_buy_groups,
     series: product.series,
     configuration_options: product.configuration_options ?? [],
   };
@@ -105,7 +107,8 @@ export function ProductModal() {
   }, []);
 
   const [chosenVariant, setSelectedVariant] = useState<ProductVariant | null>(null);
-  const selectedVariant = chosenVariant ? product?.variants?.find((variant) => variant.id === chosenVariant.id && variant.sku === chosenVariant.sku) ?? chosenVariant : null;
+  const selectedVariant = chosenVariant ? product?.variants?.find(variant => variant.id === chosenVariant.id
+    && variant.sku === chosenVariant.sku && variant.listing_id === chosenVariant.listing_id) ?? chosenVariant : null;
   const embeddedVariant = selectedVariant && selectedVariant.sku !== product?.sku && (!selectedVariant.id || selectedVariant.id === product?.id) ? selectedVariant : null;
   const [qty, setQty] = useState(1);
   const [priceOverride, setPriceOverride] = useState<string>("");
@@ -122,13 +125,13 @@ export function ProductModal() {
   const selectableVariants = useMemo(() => {
     if (!product) return [];
     const variants = product.family_variants?.length ? product.family_variants : product.variants || [];
-    return variants.some((variant) => variant.sku === product.sku)
+    return variants.some(variant => variant.sku === product.sku && (!variant.listing_id || variant.listing_id === product.listing_id))
       ? variants
       : [productAsVariant(product), ...variants];
   }, [product]);
   const selectedProduct = useMemo(() => {
     if (!product || !selectedVariant) return product;
-    const variant = product.variants?.find((candidate) => candidate.id === selectedVariant.id && candidate.sku === selectedVariant.sku) ?? selectedVariant;
+    const variant = selectedVariant;
     const variantColour = variant.colour ?? variant.color ?? product.colour;
     return {
       ...product,
@@ -142,7 +145,7 @@ export function ProductModal() {
       size: variant.size ?? product.size,
       price: variant.price ?? product.price,
       price_unknown: variant.price_unknown ?? product.price_unknown,
-      listing_id: variant.listing_id,
+      listing_id: variant.listing_id ?? (variant.id === product.id && variant.sku === product.sku ? product.listing_id : null),
       catalog_entries: variant.id === product.id ? product.catalog_entries : undefined,
       mrp: variant.mrp ?? product.mrp,
       catalog_mrp_override: variant.catalog_mrp_override,
@@ -227,7 +230,7 @@ export function ProductModal() {
     }
   };
 
-  const selectionKey = `${staff?.id || ""}:${activeFloorId}:${product?.id || ""}:${selectedProduct?.id || ""}:${selectedProduct?.sku || ""}`;
+  const selectionKey = `${staff?.id || ""}:${activeFloorId}:${product?.id || ""}:${selectedProduct?.id || ""}:${selectedProduct?.sku || ""}:${selectedProduct?.listing_id || ""}`;
   const includesEmbeddedVariants = isTile && !embeddedVariant && product?.id === selectedProduct?.id && product?.variants?.some(
     (variant) => variant.sku !== product.sku && (!variant.id || variant.id === product.id),
   );
@@ -248,8 +251,9 @@ export function ProductModal() {
   // Reset when another product opens; a saved association is a same-product edit.
   useEffect(() => {
     if (!product) { resetProductIdRef.current = null; return; }
-    if (resetProductIdRef.current === product.id) return;
-    resetProductIdRef.current = product.id;
+    const productKey = `${product.id}:${product.listing_id ?? ""}`;
+    if (resetProductIdRef.current === productKey) return;
+    resetProductIdRef.current = productKey;
     setSelectedVariant(b.initialModalVariant);
     setQty(1);
     setPriceOverride("");
@@ -324,9 +328,8 @@ export function ProductModal() {
   const includedParts = defaultIncludedParts(product, selectedVariant);
   const availability = catalogAvailability(product, selectedVariant);
   const concealedPart = productConcealedPart(selectedProduct, selectedVariant);
-  const requiredAccessories = mustBuyAccessories(product, selectedVariant);
-  const missingAccessories = unresolvedMustBuyAccessories(product, selectedVariant);
-  const hasImportedAccessories = requiredAccessories.length > 0 || missingAccessories.length > 0;
+  const requiredGroups = mustBuyGroups(product, selectedVariant);
+  const hasImportedAccessories = requiredGroups.length > 0;
   const categoryName = b.categoryById[selectedProduct.category_id] ?? selectedProduct.catalog_entry?.category_name;
   const configurationOptions = selectedProduct.configuration_options || [];
 
@@ -503,16 +506,17 @@ export function ProductModal() {
                     </View> : null}
                     <View style={styles.variantRow}>
                       {selectableVariants.map((v) => {
-                        const on = selectedProduct.sku === v.sku;
+                        const on = selectedProduct.sku === v.sku && (!v.listing_id || v.listing_id === selectedProduct.listing_id);
                         return (
                           <Pressable
-                            key={v.sku}
+                            key={v.listing_id ?? v.sku}
                             accessibilityRole="button"
                             accessibilityState={{ selected: on }}
                             accessibilityLabel={`${variantDescriptor(v) || v.sku}${on ? ", selected" : ""}`}
                             onPress={() => {
                               if (on) return;
-                              setSelectedVariant(v.sku === product.sku ? null : v);
+                              const isBase = v.sku === product.sku && (!v.listing_id || v.listing_id === product.listing_id);
+                              setSelectedVariant(isBase ? null : v);
                               setActiveImageIdx(0);
                               setPriceOverride("");
                             }}
@@ -623,13 +627,14 @@ export function ProductModal() {
                 {hasImportedAccessories ? (
                   <View style={styles.autoParts} testID="pm-must-buy-accessories">
                     <Text style={styles.sectionLabel}>Required accessories</Text>
-                    {missingAccessories.length > 0 ? (
-                      <Text style={styles.autoPartText}>Unavailable · {missingAccessories.join(", ")}</Text>
-                    ) : (
-                      <Text style={styles.autoPartText}>{requiredAccessories.length === 1
-                        ? `${requiredAccessories[0].name} · ${requiredAccessories[0].sku} · Added automatically`
-                        : "Choose one compatible accessory when you add this product."}</Text>
-                    )}
+                    {requiredGroups.map(({ label, options, unresolved }, index) => (
+                      <View key={`${label}:${index}`}>
+                        <Text style={styles.autoPartText}>{label} · {options.length === 1
+                          ? `${options[0].name} · ${options[0].sku} · Added automatically`
+                          : options.length ? "Choose one when adding the product" : "Unavailable"}</Text>
+                        {unresolved.length ? <Text style={styles.autoPartHint}>Unavailable codes · {unresolved.join(", ")}</Text> : null}
+                      </View>
+                    ))}
                   </View>
                 ) : null}
                 {(includedParts.length > 0 || (!hasImportedAccessories && concealedPart?.sku)) ? (

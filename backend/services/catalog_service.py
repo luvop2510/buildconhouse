@@ -487,6 +487,8 @@ def _apply_media(product: dict, snapshot: CatalogSnapshot) -> None:
 
     rows = _dedup_media(list(snapshot.media_by_product.get(product.get("id"), ())))
     _apply_media_to_product(product, rows)
+    if image := (product.get("catalog_entry") or {}).get("image_url"):
+        product["hero_image_url"] = image
 
 
 def _primary_product_image(snapshot: CatalogSnapshot, product_id: str, family_key: Optional[str] = None) -> Optional[str]:
@@ -740,9 +742,13 @@ def must_buy_listing(candidate: dict) -> dict | None:
 
 
 def _must_buy_options(product: dict, snapshot: CatalogSnapshot) -> dict:
-    articles = product.get("must_buy_skus") or []
+    entry = product.get("catalog_entry") or {}
+    groups = entry.get("must_buy_groups")
+    if groups is None:
+        groups = product.get("must_buy_groups")
+    articles = list(dict.fromkeys(code for group in groups for code in group["skus"])) if groups is not None else product.get("must_buy_skus") or []
     if not articles:
-        return {}
+        return {"must_buy_groups": [], "must_buy_skus": [], "concealed_part_options": [], "must_buy_unresolved": []} if groups is not None else {}
     options = []
     unknown = []
     for sku in articles:
@@ -764,7 +770,12 @@ def _must_buy_options(product: dict, snapshot: CatalogSnapshot) -> dict:
             "image": _primary_product_image(snapshot, item["id"]), "category_id": category_id, "category": category,
             "series": item.get("series"), "brand_id": brand_id, "brand_name": brand,
         })
-    return {"must_buy_skus": articles, "concealed_part_options": options, "must_buy_unresolved": unknown}
+    result = {"must_buy_skus": articles, "concealed_part_options": options, "must_buy_unresolved": unknown}
+    if groups is not None:
+        by_sku = {option["sku"]: option for option in options}
+        result["must_buy_groups"] = [{**group, "options": [by_sku[sku] for sku in group["skus"] if sku in by_sku],
+            "unresolved": [sku for sku in group["skus"] if sku not in by_sku]} for group in groups]
+    return result
 
 
 def _hydrate_concealed_part(product: dict, snapshot: CatalogSnapshot) -> None:
@@ -874,7 +885,7 @@ def _family_variants(product: dict, snapshot: CatalogSnapshot, summaries: dict[s
     family without having to reconstruct that membership themselves.
     """
     if product.get("family_key"):
-        rows = _family_siblings(snapshot, product)
+        rows = _family_listing_siblings(snapshot, product) if product.get("catalog_entry") else _family_siblings(snapshot, product)
     else:
         rows = [product]
     return [
@@ -925,7 +936,9 @@ def product_photo_urls(product: dict, snapshot: CatalogSnapshot) -> list[str]:
 
     candidates = dict.fromkeys(url for url in (hero, *gallery) if url)
     ordered = sorted(candidates, key=priority, reverse=True)
-    return list(dict.fromkeys([*ordered, *(url for url in product.get("images") or [] if isinstance(url, str) and url.strip())]))
+    listing_image = (product.get("catalog_entry") or {}).get("image_url")
+    return list(dict.fromkeys([*([listing_image] if listing_image else []), *ordered,
+        *(url for url in product.get("images") or [] if isinstance(url, str) and url.strip())]))
 
 
 _TILE_PRODUCT_PHOTO_ROLES = {"hero", "gallery", "swatch"}
@@ -1045,6 +1058,9 @@ def _product_listing(product: dict, entry: dict) -> dict:
     for field in ("category_id", "subcategory", "name", "description"):
         if field in entry and (field == "subcategory" or entry[field] is not None):
             row[field] = entry[field]
+    for field in ("grohe_source_order", "grohe_category_order", "grohe_group_order", "grohe_finish_order", "grohe_chrome_group"):
+        if entry.get(field) is not None:
+            row[field] = entry[field]
     row["source_price_unspecified"] = entry.get("mrp") is None
     if not product.get("catalog_mrp_override") and entry.get("mrp") is not None:
         row.update(price=entry["mrp"], mrp=entry["mrp"], price_status="known", price_source="supplier")
@@ -1082,17 +1098,22 @@ def _listing_products(snapshot: CatalogSnapshot, products: tuple[dict, ...] | No
 
 def _family_listing_siblings(snapshot: CatalogSnapshot, product: dict) -> list[dict]:
     siblings = []
+    variant = (product.get("catalog_entry") or {}).get("listing_variant")
     for sibling in _family_siblings(snapshot, product):
         if sibling["id"] == product["id"]:
             siblings.append(product)
             continue
         entry = next((entry for entry in sibling.get("catalog_entries") or []
-                      if entry.get("category_id") == product.get("category_id")), None)
+                      if entry.get("category_id") == product.get("category_id")
+                      and (variant is None or entry.get("listing_variant") == variant)), None)
+        if variant is not None and entry is None:
+            continue
         siblings.append(_product_listing(sibling, entry) if entry else sibling)
     return siblings
 
 
-def _unique_listings(rows: list[dict], *, per_category: bool = False, per_placement: bool = False) -> list[dict]:
+def _unique_listings(rows: list[dict], *, per_category: bool = False, per_placement: bool = False,
+                     listing_variants: bool = True) -> list[dict]:
     """Keep the first matching source placement, retaining every row on the SKU."""
     seen = set()
     out = []
@@ -1105,6 +1126,9 @@ def _unique_listings(rows: list[dict], *, per_category: bool = False, per_placem
             )))
         else:
             key = (product_id, row.get("category_id")) if per_category else product_id
+        variant = (row.get("catalog_entry") or {}).get("listing_variant")
+        if listing_variants and variant is not None:
+            key = (key, variant)
         if key in seen:
             continue
         seen.add(key)
@@ -1161,7 +1185,8 @@ def _matches_filters(product: dict, *, brand_id: Optional[str], category_id: Opt
 def _family_card_key(product: dict) -> tuple:
     return (product.get("family_key") or f"solo:{product['id']}", product.get("floor_id"),
             product.get("brand_id"), product.get("category_id"),
-            tile_family_price_kind(product) if product.get("floor_id") == "ground-floor" else "")
+            tile_family_price_kind(product) if product.get("floor_id") == "ground-floor" else "",
+            (product.get("catalog_entry") or {}).get("listing_variant"))
 
 
 def _one_per_family(products: list[dict]) -> list[dict]:
@@ -1281,7 +1306,7 @@ async def list_products_page(
 
 async def list_brands_with_counts(floor_ids: Optional[list[str]] = None) -> list[dict]:
     snapshot = await get_catalog_snapshot()
-    products = _unique_listings(_listing_products(snapshot))
+    products = _unique_listings(_listing_products(snapshot), listing_variants=False)
     products = products if floor_ids is None else [
         p for p in products if p.get("floor_id") in floor_ids
     ]
@@ -1298,7 +1323,7 @@ async def list_brands_with_counts(floor_ids: Optional[list[str]] = None) -> list
 async def list_categories_with_counts(brand_id: Optional[str], floor_ids: Optional[list[str]] = None) -> list[dict]:
     snapshot = await get_catalog_snapshot()
     counts = Counter(
-        row.get("category_id") for row in _unique_listings(_listing_products(snapshot), per_category=True)
+        row.get("category_id") for row in _unique_listings(_listing_products(snapshot), per_category=True, listing_variants=False)
         if (not brand_id or row.get("brand_id") == brand_id)
         and (floor_ids is None or row.get("floor_id") in floor_ids)
     )
@@ -1427,12 +1452,12 @@ async def hierarchy_rows(floor_ids: Optional[list[str]] = None) -> tuple[list[di
     groups: dict[tuple, dict] = {}
     # One SKU may be placed in multiple sections of the same worksheet.
     # Keep each hierarchy branch while counting repeated rows in it once.
-    products = _unique_listings(_listing_products(snapshot), per_placement=True)
+    products = _unique_listings(_listing_products(snapshot), per_placement=True, listing_variants=False)
     products = products if floor_ids is None else [
         p for p in products if p.get("floor_id") in floor_ids
     ]
     category_counts = Counter((p.get("brand_id"), p.get("category_id")) for p in
-                              _unique_listings(products, per_category=True))
+                              _unique_listings(products, per_category=True, listing_variants=False))
     for product in products:
         key = (
             product.get("brand_id"), product.get("category_id"), product.get("subcategory"),
@@ -1495,7 +1520,7 @@ async def list_family_groups(
         and _matches_search(row, pattern)
     ]
     products.sort(key=lambda row: _source_sort_key(row, snapshot))
-    products = _unique_listings(products)
+    products = _unique_listings(products, listing_variants=not order_summary)
     if order_summary and len(products) > limit:
         raise HTTPException(413, "This catalog view has too many products to reorder in one edit")
     groups: dict[tuple[str, str | None, str | None, str | None], dict] = {}
@@ -1576,7 +1601,7 @@ async def list_family_groups(
         if sample_product and group.get("catalog_entry"):
             sample_product = {**sample_product, "category_id": group["category_id"], "catalog_entry": group["catalog_entry"]}
         group["sample_image"] = (
-            group["variants"][0]["image"] if group.get("floor_id") == _TILE_FLOOR_ID
+            group["variants"][0]["image"] if group.get("floor_id") == _TILE_FLOOR_ID or (group.get("catalog_entry") or {}).get("image_url")
             else _primary_product_image(snapshot, group["sample_product_id"])
         )
         group["configuration_options"] = _configuration_options(sample_product, snapshot) if sample_product else []

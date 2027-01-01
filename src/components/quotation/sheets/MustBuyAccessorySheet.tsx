@@ -8,19 +8,24 @@ import { useBuilder } from "../context/BuilderContext";
 export function MustBuyAccessorySheet() {
   const { accessoryChoice, resolveAccessoryChoice } = useBuilder();
   if (!accessoryChoice) return null;
+  const step = accessoryChoice.selected.length;
+  const group = accessoryChoice.groups[step];
+  const hasMultipleSteps = accessoryChoice.groups.length > 1;
   return (
     <Overlay
       open onClose={() => resolveAccessoryChoice()}
       title="Choose a required accessory"
-      subtitle={accessoryChoice.productName}
+      subtitle={[accessoryChoice.productName, hasMultipleSteps ? `${step + 1} of ${accessoryChoice.groups.length}` : ""].filter(Boolean).join(" · ")}
       testID="must-buy-accessory-sheet"
     >
-      {accessoryChoice.options.map((part) => (
+      <Text style={type.bodyStrong}>{group.label}</Text>
+      {group.unresolved.length ? <Text style={type.caption}>Unavailable · {group.unresolved.join(", ")}</Text> : null}
+      {group.options.map((part) => (
         <Pressable
           key={part.product_id}
           accessibilityRole="button"
-          accessibilityLabel={`Add ${part.name}, ${part.sku}, ${money(part.unit_price)}`}
-          onPress={() => resolveAccessoryChoice(part.product_id)}
+          accessibilityLabel={`Choose ${part.name}, ${part.sku}, ${money(part.unit_price)}`}
+          onPress={() => resolveAccessoryChoice(part.product_id, step)}
           style={({ pressed }) => [styles.option, pressed && { backgroundColor: colors.surfaceSecondary }]}
           testID={`must-buy-option-${part.sku}`}
         >

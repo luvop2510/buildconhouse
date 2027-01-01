@@ -61,11 +61,12 @@ export function VariantChip({
 }
 
 export function VariantSwatchStrip({
-  product, onSelect, activeSku, paddingLeft = 54,
+  product, onSelect, activeSku, activeListing, paddingLeft = 54,
 }: {
   product: Product;
   onSelect: (v: ProductVariant) => void;
   activeSku?: string | null;
+  activeListing?: string | null;
   paddingLeft?: number;
 }) {
   const variants = product.variants || [];
@@ -78,12 +79,12 @@ export function VariantSwatchStrip({
     >
       {variants.map((v) => (
         <VariantChip
-          key={v.sku}
+          key={v.listing_id ?? v.sku}
           variant={v}
           basePrice={product.price}
           testID={`variant-${v.sku}`}
           onPress={() => onSelect(v)}
-          active={activeSku === v.sku}
+          active={activeSku === v.sku && (!v.listing_id || v.listing_id === activeListing)}
         />
       ))}
     </ScrollView>

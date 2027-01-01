@@ -14,6 +14,7 @@ import math
 from pathlib import Path
 import re
 from typing import Iterable
+from zipfile import ZipFile
 
 from .base import MISSING
 from .resource_limits import MAX_PDF_PAGES, MAX_ROWS, MAX_SOURCE_BYTES, MAX_WORKSHEET_COLUMNS, validate_source
@@ -64,6 +65,7 @@ PDF_PRICE = re.compile(r"(?P<sku>[A-Za-z0-9][A-Za-z0-9./_+-]{1,199})\s+(?P<price
 MIXED_TILE_HEADERS = ("SR.", "NAME", "IMAGE", "SIZE", "RATE PER PCS", "COMPANY NAME")
 MIXED_TILE_BRAND_LABELS = {"sanit": "sanitdesign", "orbitimpex": "obit"}
 REVIEWED_TILE_HEADERS = ("SR.", "PRODUCT NAME", "IMAGE", "PRODUCT SIZE", "FINISHES", "BOX IN PIS", "BOX SQFT")
+GROHE_MRP_HEADERS = ("sr_no", "finish", "must_buy_concealed", "article_no", "product_discription", "product_image", "mrp")
 
 
 @dataclass(frozen=True)
@@ -188,6 +190,43 @@ def _must_buy_articles(value, fmt: str) -> list[str]:
     return list(dict.fromkeys(codes))
 
 
+_GROHE_ACCESSORY_CODE = re.compile(r"\b(?=[A-Z0-9]{8,10}\b)(?=[A-Z0-9]*\d)[A-Z0-9]+\b", re.I)
+
+
+def _grohe_mrp_accessories(value, fmt: str) -> tuple[list[dict], list[str], str]:
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        return [{"label": "Concealed", "skus": [_article(value, fmt)]}], [], ""
+    source = _text(value, "must_buy_skus")
+    if source.casefold().strip(" -") in {"", "none", "n/a", "na", "not required", "no"}:
+        return [], [], ""
+    if _header(source) == "new" or source.casefold().startswith("note |"):
+        return [], [], source
+
+    # Two source cells repeat every label and contain two runs of article numbers.
+    cleaned = re.sub(r"\bMust Must Buy Buy\b", "Must Buy", source, flags=re.I)
+    cleaned = re.sub(r"\|\s*\|", "|", cleaned)
+    cleaned = re.sub(r"\b(Concealed|Ceaserstone) \1\b", r"\1", cleaned, flags=re.I)
+    notes = source if cleaned != source else ""
+    groups, optional = [], []
+    parts = re.split(r"\b(?:Must Buy\s*\|\s*|(?=Upgrades\s*\||For Extra outlet\b))", cleaned, flags=re.I)
+    for part in filter(str.strip, parts):
+        label, separator, content = part.strip().partition("|")
+        if not separator:
+            content = label
+            label = "Must Buy" if cleaned.casefold().startswith("must buy") else "Concealed"
+        codes = list(dict.fromkeys(_GROHE_ACCESSORY_CODE.findall(content)))
+        if not codes:
+            raise ValueError("Enter the exact article numbers for this Must Buy entry.")
+        if label.strip().casefold() == "upgrades" or content.casefold().startswith("for extra outlet"):
+            optional.extend(codes)
+            notes = source
+        else:
+            groups.append({"label": label.strip(), "skus": codes})
+            if _GROHE_ACCESSORY_CODE.sub("", content).strip(" /,;"):
+                notes = source
+    return groups, list(dict.fromkeys(optional)), notes
+
+
 def _number(value, *, percent: bool = False) -> float:
     if isinstance(value, str):
         value = value.strip()
@@ -243,7 +282,8 @@ def new_product_issues(fields: dict, floor_id: str, *, allow_unpriced: bool = Fa
     return [f"{label} is required for a new product." for label in absent]
 
 
-def _parse_row(row: int, sheet: str, cells: list[tuple[str, str, object, str, str]], floor_id: str, operation: str, brand: str | None) -> dict:
+def _parse_row(row: int, sheet: str, cells: list[tuple[str, str, object, str, str]], floor_id: str, operation: str,
+               brand: str | None, *, grohe_mrp: bool = False) -> dict:
     output = {"row": row, "sheet": sheet, "sku": "", "fields": {}, "errors": [], "image_hashes": []}
     fields, errors = output["fields"], output["errors"]
     specs = {}
@@ -251,6 +291,8 @@ def _parse_row(row: int, sheet: str, cells: list[tuple[str, str, object, str, st
         if _blank(value):
             if key == "must_buy_skus" and operation in {"add", "sync", "update"}:
                 fields[key] = []
+                if grohe_mrp:
+                    fields["must_buy_groups"] = []
             continue
         if not key or key == "serial":
             continue
@@ -264,7 +306,16 @@ def _parse_row(row: int, sheet: str, cells: list[tuple[str, str, object, str, st
             if cell_type in {"f", "e"}:
                 raise ValueError("Paste a value in place of a formula or spreadsheet error.")
             if key == "must_buy_skus":
-                fields[key] = _must_buy_articles(value, fmt)
+                if grohe_mrp:
+                    groups, optional, notes = _grohe_mrp_accessories(value, fmt)
+                    fields["must_buy_groups"] = groups
+                    fields[key] = list(dict.fromkeys(sku for group in groups for sku in group["skus"]))
+                    if optional:
+                        specs["supplier_accessory_skus"] = optional
+                    if notes:
+                        specs["usage_notes"] = notes
+                else:
+                    fields[key] = _must_buy_articles(value, fmt)
             elif key == "sku":
                 output["sku"] = _article(value, fmt)
             elif key == "department":
@@ -483,7 +534,8 @@ def _add_continuation(previous: dict, text: str) -> None:
 
 def _tabular_rows(records, sheet: str, floor_id: str, operation: str, brand: str | None, *,
                   overrides: dict | None = None, price_unit: str | None = None, header_row: int | None = None,
-                  merged_names: dict | None = None) -> tuple[list[dict], list[tuple[int | None, str]], dict] | None:
+                  merged_names: dict | None = None, image_cells: set | None = None,
+                  grohe_mrp: bool = False) -> tuple[list[dict], list[tuple[int | None, str]], dict] | None:
     found = _detect_headers(iter(records), operation, overrides or {}, header_row)
     if not found:
         return None
@@ -501,10 +553,17 @@ def _tabular_rows(records, sheet: str, floor_id: str, operation: str, brand: str
               if key in {"image", "dimension_image"} or use_bag_image and _header(label) in {"bag", "bags"}]
     previous = None
     for row_number, record in enumerate(records, start=start + 1):
-        cells = [(*mapping[index], value, fmt, cell_type)
-                 for index, (value, fmt, cell_type) in enumerate(record) if index < len(mapping)]
+        cells = []
+        for index, (value, fmt, cell_type) in enumerate(record[:len(mapping)]):
+            key, label = mapping[index]
+            if key in {"image", "dimension_image"} and image_cells and (row_number, index + 1) in image_cells:
+                value = None
+            cells.append((key, label, value, fmt, cell_type))
         useful = {key for key, _, value, _, _ in cells if key and not _blank(value)}
         if not useful:
+            continue
+        if grohe_mrp and useful == {"serial"} and any(key == "serial" and _header(value) == "total"
+                                                       for key, _, value, _, _ in cells):
             continue
         if (previous and useful <= {"name", "description", "usage_notes"}
                 and operation in {"add", "update", "sync"}):
@@ -521,7 +580,10 @@ def _tabular_rows(records, sheet: str, floor_id: str, operation: str, brand: str
                     reference = merged_names.get(index + 1, ())
                     if carried := next((item for lower, upper, item in reference if lower <= row_number <= upper), None):
                         cells[index] = (key, label, *carried)
-        row = _parse_row(row_number, sheet, cells, floor_id, operation, brand)
+        row = _parse_row(row_number, sheet, cells, floor_id, operation, brand, grohe_mrp=grohe_mrp)
+        if grohe_mrp and operation in {"add", "sync", "update"}:
+            row["fields"].setdefault("category", sheet.strip())
+            row["reviewed_source"] = "grohe_mrp_2026_27"
         if conflicts:
             row["errors"].append("Map each catalogue field to a single source column.")
         _complete_supplier_row(row, floor_id, operation, brand, price_unit, bag_column=bag_column, flex="sku" not in keys)
@@ -716,29 +778,36 @@ def _reviewed_workbook(path, data, *, floor_id, brand, operation, worksheet, hea
     return result
 
 
-def _merged_values(worksheet) -> dict:
-    from openpyxl.utils.cell import range_boundaries
+def _worksheet_metadata(worksheet, rich_image_paths: dict[str, str]) -> tuple[dict, set[tuple[int, int]]]:
+    from openpyxl.utils.cell import coordinate_to_tuple, range_boundaries
     from xml.etree.ElementTree import iterparse
 
-    # Read just vertical merge metadata. The streaming sheet reader leaves merged
-    # children empty and avoids opening drawing media before the image budget.
+    # The streaming reader leaves merged children empty and reports native
+    # in-cell pictures as spreadsheet errors instead of exposing their metadata.
     ranges = []
+    image_cells = set()
     with worksheet._get_source() as source:
         for _, element in iterparse(source, events=("end",)):
             if element.tag.endswith("}mergeCell") and element.get("ref"):
                 left, top, right, bottom = range_boundaries(element.get("ref"))
                 if left == right and top < bottom:
                     ranges.append((left, top, bottom))
+            elif element.tag.endswith("}c") and element.get("vm") in rich_image_paths and element.get("r"):
+                image_cells.add(coordinate_to_tuple(element.get("r")))
             element.clear()
-    return {(column, top): bottom for column, top, bottom in ranges}
+    return {(column, top): bottom for column, top, bottom in ranges}, image_cells
 
 
 def _xlsx(path: Path, floor_id: str, operation: str, brand: str | None, sheet: str | None, include_images: bool,
           overrides: dict, price_unit: str | None, header_row: int | None) -> CatalogueExtraction:
     from openpyxl import load_workbook
 
+    from .image_extractor import read_xlsx_rich_image_paths
+
     data = path.read_bytes()
     validate_source(data, path.name)
+    with ZipFile(io.BytesIO(data)) as archive:
+        rich_image_paths = read_xlsx_rich_image_paths(archive)
     result = CatalogueExtraction()
     targets = []
     try:
@@ -753,7 +822,19 @@ def _xlsx(path: Path, floor_id: str, operation: str, brand: str | None, sheet: s
                     and ws.title != "Instructions" and not (ws.title == "Product Photos" and default in workbook.sheetnames)
                 ]
                 for worksheet in worksheets:
-                    headers = tuple(next(worksheet.values, ()))
+                    first_row, second_row = (list(islice(worksheet.values, 2)) + [(), ()])[:2]
+                    headers = tuple(first_row)
+                    grohe_mrp = (
+                        floor_id == "first-floor" and (brand or "").casefold() == "grohe"
+                        and header_row in {None, 2} and bool(headers)
+                        and _header(headers[0]) == _header(worksheet.title)
+                        and tuple(_header(value) for value in second_row[:7]) == GROHE_MRP_HEADERS
+                    )
+                    worksheet_overrides = overrides
+                    if grohe_mrp:
+                        # This supplier workbook places the photos in column E
+                        # and the descriptions in column F, reversing their labels.
+                        worksheet_overrides = {"product_discription": "image", "product_image": "name", **overrides}
                     if not overrides and not header_row:
                         if floor_id == "ground-floor" and operation != "prices" and headers == MIXED_TILE_HEADERS:
                             extracted = _mixed_tiles_workbook(data, worksheet, brand=brand, operation=operation,
@@ -766,7 +847,7 @@ def _xlsx(path: Path, floor_id: str, operation: str, brand: str | None, sheet: s
                             result.images.update(extracted.images)
                             result.warnings.extend(extracted.warnings)
                             continue
-                    merges = _merged_values(worksheet)
+                    merges, image_cells = _worksheet_metadata(worksheet, rich_image_paths)
                     merged_values = defaultdict(list)
 
                     def records():
@@ -777,8 +858,9 @@ def _xlsx(path: Path, floor_id: str, operation: str, brand: str | None, sheet: s
                                     merged_values[column].append((number + 1, bottom, value))
                             yield output
 
-                    parsed = _tabular_rows(records(), worksheet.title, floor_id, operation, brand, overrides=overrides,
-                                           price_unit=price_unit, header_row=header_row, merged_names=merged_values)
+                    parsed = _tabular_rows(records(), worksheet.title, floor_id, operation, brand, overrides=worksheet_overrides,
+                                           price_unit=price_unit, header_row=header_row, merged_names=merged_values,
+                                           image_cells=image_cells, grohe_mrp=grohe_mrp)
                     if parsed is None:
                         continue
                     rows, images, review = parsed
@@ -802,11 +884,11 @@ def _xlsx(path: Path, floor_id: str, operation: str, brand: str | None, sheet: s
     if total[0] > MAX_TOTAL_IMAGE_BYTES:
         raise ValueError("Decoded images exceed the import limit. Split the workbook into smaller files.")
     for title, rows, images in targets:
-        _attach_workbook_images(data, result, title, rows, images, total)
+        _attach_workbook_images(data, result, title, rows, images, total, rich_image_paths=rich_image_paths)
     return result
 
 
-def _attach_workbook_images(data, result, sheet, rows, columns, total) -> None:
+def _attach_workbook_images(data, result, sheet, rows, columns, total, *, rich_image_paths) -> None:
     from .image_extractor import extract_images_from_xlsx_ex
 
     targets = {row["row"]: row for row in rows}
@@ -816,6 +898,7 @@ def _attach_workbook_images(data, result, sheet, rows, columns, total) -> None:
     exact_column = columns[0][0] if len(columns) == 1 else None
     for _, row_number, column, image in extract_images_from_xlsx_ex(
         data, selected_sheet=sheet, selected_rows=set(targets), selected_column=exact_column, invalid_rows=invalid,
+        rich_image_paths=rich_image_paths,
     ):
         role = role_by_column.get(column, role_by_column.get(None))
         if role is None:

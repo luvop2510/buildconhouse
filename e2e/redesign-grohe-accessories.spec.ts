@@ -13,6 +13,7 @@ test('critical Grohe finishes update exact details and add only the required acc
   });
   const fixed = accessory('BODY-1', 'Standard body', 100);
   const alternatives = [fixed, accessory('BODY-2', 'Deep body', 250)];
+  const covers = [accessory('PLATE-1', 'Standard cover plate', 70), accessory('PLATE-2', 'Wide cover plate', 75)];
   const chrome = {
     id: 'chrome', sku: 'CHROME-123', name: 'Wall mixer', series: 'Essence',
     stock: 7, price: 1000, mrp: 1000, finish: 'Chrome', image: photo('chrome'),
@@ -21,7 +22,11 @@ test('critical Grohe finishes update exact details and add only the required acc
   const graphite = {
     ...chrome, id: 'graphite', sku: 'GRAPHITE-123', price: 1600, mrp: 1600,
     stock: 0, finish: 'Hard Graphite Matte', image: photo('graphite'),
-    specs: { availability: 'Coming Soon' }, concealed_part_options: alternatives,
+    specs: { availability: 'Coming Soon' },
+    must_buy_groups: [
+      { label: 'Concealed body', skus: alternatives.map(part => part.sku), options: alternatives, unresolved: [] },
+      { label: 'Cover plate', skus: covers.map(part => part.sku), options: covers, unresolved: [] },
+    ],
   };
   const categories = [{ id: 'mixers', name: 'Mixers' }, { id: 'parts', name: 'Parts' }];
   const family = {
@@ -77,15 +82,19 @@ test('critical Grohe finishes update exact details and add only the required acc
   await expect(choices.getByTestId('must-buy-option-BODY-1')).toContainText('Standard body');
   await expect(choices.getByTestId('must-buy-option-BODY-2')).toContainText('₹250.00');
   await expect(choices.getByTestId('must-buy-option-BODY-2').locator('img')).toHaveAttribute('src', alternatives[1].image);
+  await choices.getByTestId('must-buy-option-BODY-2').click();
+  await expect(choices.getByText('Cover plate', { exact: true })).toBeVisible();
   await choices.getByTestId('must-buy-accessory-sheet-close').click();
   await expect(choices).toBeHidden();
   expect(items).toHaveLength(2);
   await expect(graphiteFinish).toHaveAccessibleName(/Hard Graphite Matte, selected/);
   await page.getByTestId('pm-add-close').click();
   await choices.getByTestId('must-buy-option-BODY-2').click();
+  await choices.getByTestId('must-buy-option-PLATE-2').click();
   await expect(choices).toBeHidden();
-  await expect.poll(() => items.map(({ sku }) => sku)).toEqual([chrome.sku, fixed.sku, graphite.sku, 'BODY-2']);
+  await expect.poll(() => items.map(({ sku }) => sku)).toEqual([chrome.sku, fixed.sku, graphite.sku, 'BODY-2', 'PLATE-2']);
   expect(items[3]).toMatchObject({ unit_price: 250, qty: 1, included_for_line_id: items[2].id });
+  expect(items[4]).toMatchObject({ unit_price: 75, qty: 1, included_for_line_id: items[2].id });
   expect(items[2]).toMatchObject({ image: graphite.image, finish: graphite.finish, unit_price: 1600 });
-  expect(items.reduce((total, line) => total + line.unit_price * line.qty, 0)).toBe(2950);
+  expect(items.reduce((total, line) => total + line.unit_price * line.qty, 0)).toBe(3025);
 });

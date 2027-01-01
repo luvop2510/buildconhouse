@@ -73,7 +73,7 @@ def _tile_price_kind_expression():
 
 
 def listing_pipeline(filters=None, *, floor_ids=None, q=None, per_category=False, per_placement=False,
-                     deduplicate=True, family_kind=False):
+                     deduplicate=True, family_kind=False, listing_variants=True):
     """Match floor before joins; expand source placements before user filters."""
     from services import catalog_service as catalog
     query = {"active": True, **floor_query(floor_ids)}
@@ -112,6 +112,9 @@ def listing_pipeline(filters=None, *, floor_ids=None, q=None, per_category=False
         {"$set": {"_placement": {"$cond": [{"$gt": [{"$size": {"$ifNull": ["$catalog_entries", []]}}, 0]}, "$catalog_entries", [None]]}}},
         {"$unwind": "$_placement"},
         {"$set": {**{key: {"$ifNull": [f"$_placement.{key}", f"${key}"]} for key in ("category_id", "name", "description")},
+            **{key: {"$ifNull": [f"$_placement.{key}", f"${key}"]} for key in (
+                "grohe_source_order", "grohe_category_order", "grohe_group_order", "grohe_finish_order", "grohe_chrome_group",
+            )},
             "subcategory": {"$cond": [{"$ne": [{"$type": "$_placement.subcategory"}, "missing"]}, "$_placement.subcategory", "$subcategory"]},
             "listing_id": {"$ifNull": ["$_placement.entry_id", "$$REMOVE"]},
             "catalog_entry": {"$ifNull": ["$_placement", "$$REMOVE"]},
@@ -128,11 +131,11 @@ def listing_pipeline(filters=None, *, floor_ids=None, q=None, per_category=False
             ]}, 0, 1]},
             "_source_catalog": {"$cond": [{"$ne": [{"$ifNull": ["$grohe_source_order", None]}, None]},
                                             "", {"$ifNull": ["$_placement.source_catalog", ""]}]},
-            "_source_category_order": {"$ifNull": ["$grohe_category_order", 0]},
-            "_source_chrome_rank": {"$cond": [{"$eq": ["$grohe_chrome_group", True]}, 0, 1]},
-            "_source_order": {"$ifNull": ["$grohe_group_order", {"$ifNull": ["$_placement.source_order", 0]}]},
-            "_source_finish_order": {"$ifNull": ["$grohe_finish_order", 0]},
-            "_source_row": {"$ifNull": ["$grohe_source_order", 0]},
+            "_source_category_order": {"$ifNull": ["$_placement.grohe_category_order", "$grohe_category_order", 0]},
+            "_source_chrome_rank": {"$cond": [{"$eq": [{"$ifNull": ["$_placement.grohe_chrome_group", "$grohe_chrome_group"]}, True]}, 0, 1]},
+            "_source_order": {"$ifNull": ["$_placement.grohe_group_order", "$grohe_group_order", "$_placement.source_order", 0]},
+            "_source_finish_order": {"$ifNull": ["$_placement.grohe_finish_order", "$grohe_finish_order", 0]},
+            "_source_row": {"$ifNull": ["$_placement.grohe_source_order", "$grohe_source_order", 0]},
             "_brand_order": {"$ifNull": ["$_brand.catalog_order", 999]},
             "_sort_price": {"$ifNull": [listing_price, 0]},
         }},
@@ -159,15 +162,18 @@ def listing_pipeline(filters=None, *, floor_ids=None, q=None, per_category=False
         **({"_family_price_kind": {"$ifNull": ["$tile_family_price_kind", _tile_price_kind_expression()]}} if family_kind else {}),
         "images": {"$slice": [{"$ifNull": ["$images", []]}, 1]},
         **{f"_placement.{field}": 1 for field in ("source_catalog", "source_order")},
-        **{f"catalog_entry.{field}": 1 for field in ("entry_id", "source_catalog", "sheet_name", "sheet_order", "row_number", "source_order", "serial_number", "category_id", "category_name", "source_sku", "subcategory", "mrp", "price_status", "name", "description", "source_status_note")},
+        **{f"catalog_entry.{field}": 1 for field in ("entry_id", "source_catalog", "sheet_name", "sheet_order", "row_number", "source_order", "serial_number", "category_id", "category_name", "source_sku", "subcategory", "mrp", "price_status", "name", "description", "source_status_note", "listing_variant")},
     }})
     # Facet buckets deduplicate their own (field value, SKU) identities. Keep
     # source occurrence metadata and price extrema until those aggregations.
     if not deduplicate:
         return pipeline
-    identity = {"id": "$id", "category": "$category_id"} if per_category else "$id"
+    identity = {"id": "$id"}
+    if listing_variants:
+        identity["variant"] = {"$ifNull": ["$catalog_entry.listing_variant", None]}
+    if per_category:
+        identity["category"] = "$category_id"
     if per_placement:
-        identity = {"id": "$id"}
         for field in ("category_id", "subcategory", "series", "family_key", "family_name"):
             identity[field] = {"$cond": [
                 {"$in": [{"$ifNull": [f"${field}", None]}, [None, ""]]},
@@ -182,7 +188,8 @@ def listing_pipeline(filters=None, *, floor_ids=None, q=None, per_category=False
 
 
 def family_group_key():
-    return {"key": {"$ifNull": ["$family_key", {"$concat": ["solo:", "$id"]}]}, "floor": "$floor_id", "brand": "$brand_id", "category": "$category_id"}
+    return {"key": {"$ifNull": ["$family_key", {"$concat": ["solo:", "$id"]}]}, "floor": "$floor_id", "brand": "$brand_id", "category": "$category_id",
+            "listing_variant": {"$ifNull": ["$catalog_entry.listing_variant", None]}}
 
 
 def _catalog_family_group_key():
@@ -234,8 +241,12 @@ async def context(products, *, product_ids=None, floor_ids=None, listing_rows=No
         by_id = {p["id"]: p for p in [*products, *related]}
     else:
         by_id = {p["id"]: p for p in products}
-    must_buy = {(row.get("floor_id"), row.get("brand_id"), code) for row in by_id.values()
-                for code in row.get("must_buy_skus") or []}
+    must_buy = set()
+    for row in by_id.values():
+        floor, brand = row.get("floor_id"), row.get("brand_id")
+        must_buy.update((floor, brand, code) for code in row.get("must_buy_skus") or [])
+        must_buy.update((floor, brand, code) for entry in row.get("catalog_entries") or []
+                        for group in entry.get("must_buy_groups") or [] for code in group["skus"])
     if must_buy:
         grouped = defaultdict(set)
         for floor, brand, code in must_buy:
@@ -330,7 +341,7 @@ async def reference_counts(name, arguments):
     categories = name == "list_categories_with_counts"
     field = "category_id" if categories else "brand_id"
     filters = {"brand_id": arguments.get("brand_id")} if categories else {}
-    counts = await bounded(aggregate(listing_pipeline(filters, floor_ids=arguments.get("floor_ids"), per_category=categories) + [{"$group": {"_id": f"${field}", "count": {"$sum": 1}}}]), MAX_REFERENCE_ROWS, "Catalog reference counts")
+    counts = await bounded(aggregate(listing_pipeline(filters, floor_ids=arguments.get("floor_ids"), per_category=categories, listing_variants=False) + [{"$group": {"_id": f"${field}", "count": {"$sum": 1}}}]), MAX_REFERENCE_ROWS, "Catalog reference counts")
     by_id = {row["_id"]: row["count"] for row in counts}
     collection = db.categories if categories else db.brands
     rows = await bounded(collection.find(
@@ -350,7 +361,7 @@ async def ordered_scope_members(scope):
     from services.catalog_product_order import MAX_ORDER_PRODUCTS
 
     base = listing_pipeline({"brand_id": scope["brand_id"], "category_id": scope["category_id"]},
-                            floor_ids=[scope["floor_id"]], family_kind=True)
+                            floor_ids=[scope["floor_id"]], family_kind=True, listing_variants=False)
     rows = await aggregate(base + [
         {"$limit": MAX_ORDER_PRODUCTS + 1},
         {"$sort": source_sort()},
@@ -420,7 +431,8 @@ async def _order_cards(base, groups, order, arguments):
 
 async def families(arguments):
     filters = {key: arguments.get(key) for key in ("brand_id", "category_id", "subcategory", "series", "finish", "colour", "size")}
-    base = listing_pipeline(filters, floor_ids=arguments.get("floor_ids"), q=arguments.get("q"), family_kind=True)
+    base = listing_pipeline(filters, floor_ids=arguments.get("floor_ids"), q=arguments.get("q"), family_kind=True,
+                            listing_variants=not arguments.get("order_summary"))
     sort = arguments.get("sort")
     stages, accumulators, order = _family_sort_stages(sort, arguments.get("ranked_product_ids") or [], arguments.get("user_id"))
     if arguments.get("order_summary"):
@@ -452,8 +464,8 @@ async def families(arguments):
     response = await run_in_memory("list_family_groups", page_snapshot, {**arguments, "skip": 0})
     # Mongo applies sort before paging. Hydration may see a different (page
     # only) mix of source products and usage rows, so keep that selected order.
-    positions = {row["sample"]["id"]: index for index, row in enumerate(selected)}
-    response["items"].sort(key=lambda row: positions[row["sample_product_id"]])
+    positions = {(row["sample"]["id"], row["sample"].get("listing_id")): index for index, row in enumerate(selected)}
+    response["items"].sort(key=lambda row: positions[(row["sample_product_id"], row.get("listing_id"))])
     response["total"] = result["total"][0]["value"] if result.get("total") else 0
     return response
 

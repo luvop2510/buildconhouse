@@ -69,3 +69,28 @@ def test_must_buy_rejects_unverified_accessory_rates_in_preview_and_hydration(pr
         assert result["must_buy_unresolved"] == ["BODY"]
         assert preview["action"] == "rejected"
         assert preview["errors"] == ["Unresolved Must Buy article(s): BODY"]
+
+
+def test_reviewed_grohe_placement_uses_its_own_image_and_all_required_groups():
+    from services.catalog_service import _family_card_key, _listing_products, _unique_listings
+
+    cascade = {"entry_id": "cascade", "listing_variant": "Cascade", "category_id": "mixers",
+               "name": "Cascade", "image_url": "https://images.example/cascade.png",
+               "must_buy_groups": [{"label": "Concealed", "skus": ["CASCADE"]}]}
+    rainfall = {"entry_id": "rainfall", "listing_variant": "Rainfall", "category_id": "mixers",
+                "name": "Rainfall", "image_url": "https://images.example/rainfall.png",
+                "must_buy_groups": [{"label": "Concealed", "skus": ["RAINFALL"]},
+                                    {"label": "Cover plates", "skus": ["COVER", "MISSING"]}]}
+    trim = product("trim", "TRIM", must_buy_skus=["CASCADE"], catalog_entries=[cascade, rainfall])
+    snapshot = _build_snapshot([trim, product("rough-in", "RAINFALL"), product("cover", "COVER"),
+                                product("other-brand", "MISSING", brand="other")], [], [], [], [])
+    placements = _unique_listings(_listing_products(snapshot, (trim,)))
+    assert [item["listing_id"] for item in placements] == ["cascade", "rainfall"]
+    assert len({_family_card_key(item) for item in placements}) == 2
+    selected = hydrate_product(placements[1], snapshot)
+    assert selected["hero_image_url"] == rainfall["image_url"]
+    assert [group["label"] for group in selected["must_buy_groups"]] == ["Concealed", "Cover plates"]
+    assert [[option["sku"] for option in group["options"]] for group in selected["must_buy_groups"]] == [
+        ["RAINFALL"], ["COVER"],
+    ]
+    assert selected["must_buy_groups"][1]["unresolved"] == ["MISSING"]

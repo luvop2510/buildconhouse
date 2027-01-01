@@ -131,7 +131,7 @@ const graphite = {
   ],
 };
 const addAccessory = (lines, variant, selection) => addProductAndConcealedPart(
-  lines, chrome, variant, "Master Bath", id, [], 2, undefined, selection,
+  lines, chrome, variant, "Master Bath", id, [], 2, undefined, selection ? [selection] : undefined,
 );
 const single = addAccessory([], undefined);
 assert.deepEqual(single.map(line => [line.sku, line.qty]), [["TRIM-1", 2], ["BODY-2", 2]]);
@@ -147,4 +147,16 @@ assert.deepEqual(reselected.map(line => [line.sku, line.qty]), [["TRIM-BLACK", 4
 const different = addAccessory(reselected, graphite, "option-one");
 assert.deepEqual(different.map(line => [line.sku, line.qty]), [["TRIM-BLACK", 4], ["ACC-2", 4], ["TRIM-BLACK", 2], ["ACC-1", 2]]);
 assert.equal(addAccessory(single, { ...graphite, must_buy_unresolved: ["MISSING"] }, "option-two"), single);
+
+const groupedListing = {
+  ...chrome, listing_id: "mixer-and-cover", must_buy_groups: [
+    { label: "Concealed body", skus: [selected.sku], options: [selected], unresolved: [] },
+    { label: "Cover plate", skus: ["ACC-1", "ACC-2", "MISSING"], options: graphite.concealed_part_options, unresolved: ["MISSING"] },
+  ],
+};
+const addGrouped = (variant, picks) => addProductAndConcealedPart([], groupedListing, variant, "Master Bath", id, [], 3, undefined, picks);
+assert.deepEqual(addGrouped(undefined, ["option-two"]).map(line => [line.sku, line.qty]), [["TRIM-1", 3], ["BODY-2", 3], ["ACC-2", 3]]);
+assert.deepEqual(addGrouped(undefined), []);
+assert.deepEqual(addGrouped({ ...groupedListing, listing_id: "concealed-only", must_buy_groups: groupedListing.must_buy_groups.slice(0, 1) }).map(line => line.sku), ["TRIM-1", "BODY-2"]);
+assert.deepEqual(addGrouped({ ...groupedListing, listing_id: "unavailable", must_buy_groups: [{ label: "Cover plate", skus: ["MISSING"], options: [], unresolved: ["MISSING"] }] }), []);
 console.log("Required accessory selection, exact finish, quantities, totals, and missing code checks passed");

@@ -377,7 +377,8 @@ type CardProps = {
 
 function ProductGridCardImpl({ product, compact, width, favourite, addedQty, onToggleFav, onQuickAdd, onOpenModal }: CardProps) {
   const [chosenVariant, setSelectedVariant] = useState<ProductVariant | null>(null);
-  const selectedVariant = chosenVariant ? product.variants?.find((variant) => variant.id === chosenVariant.id && variant.sku === chosenVariant.sku) ?? chosenVariant : null;
+  const selectedVariant = chosenVariant ? product.variants?.find(variant => variant.id === chosenVariant.id
+    && variant.sku === chosenVariant.sku && variant.listing_id === chosenVariant.listing_id) ?? chosenVariant : null;
   const badges: { label: string; tone: "popular" | "frequent" | "recent" }[] = [];
   if (product.popular) badges.push({ label: "Popular", tone: "popular" });
   else if (product.frequently_used) badges.push({ label: "Frequently used", tone: "frequent" });
@@ -468,6 +469,7 @@ function ProductGridCardImpl({ product, compact, width, favourite, addedQty, onT
             product={product}
             onSelect={setSelectedVariant}
             activeSku={selectedVariant?.sku ?? product.sku}
+            activeListing={selectedVariant?.listing_id ?? product.listing_id}
             paddingLeft={0}
           />}
         </View>

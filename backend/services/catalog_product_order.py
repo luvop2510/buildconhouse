@@ -176,9 +176,25 @@ async def _update_grohe_category_ranks(database, scope, order, session):
     if ids:
         # Save ranks with the category order so browsing can use its normal
         # catalogue queries on both the cached and larger-catalogue paths.
+        def rank_for(category, fallback):
+            return {"$let": {"vars": {"rank": {"$indexOfArray": [{"$literal": ids}, category]}},
+                             "in": {"$cond": [{"$gte": ["$$rank", 0]}, "$$rank", fallback]}}}
+
         await database.products.update_many({
-            **scope, "active": True, "grohe_source_order": {"$ne": None}, "category_id": {"$in": ids},
-        }, [{"$set": {"grohe_category_order": {"$indexOfArray": [{"$literal": ids}, "$category_id"]}}}], session=session)
+            **scope, "active": True, "$or": [
+                {"grohe_source_order": {"$ne": None}, "category_id": {"$in": ids}},
+                {"catalog_entries.grohe_source_order": {"$ne": None}, "catalog_entries.category_id": {"$in": ids}},
+            ],
+        }, [{"$set": {
+            "grohe_category_order": rank_for("$category_id", "$grohe_category_order"),
+            "catalog_entries": {"$cond": [{"$isArray": "$catalog_entries"}, {"$map": {
+                "input": "$catalog_entries", "as": "entry", "in": {"$cond": [
+                    {"$ne": [{"$ifNull": ["$$entry.grohe_source_order", None]}, None]},
+                    {"$mergeObjects": ["$$entry", {"grohe_category_order": rank_for("$$entry.category_id", "$$entry.grohe_category_order")}]},
+                    "$$entry",
+                ]},
+            }}, "$$REMOVE"]},
+        }}], session=session)
 
 
 async def save_category_order(database, scope, body, actor_id, current_ids):
@@ -214,8 +230,14 @@ async def save_category_order(database, scope, body, actor_id, current_ids):
 async def save_grohe_category_source_order(database, scope):
     async def save(session):
         rows = await database.products.aggregate([
-            {"$match": {**scope, "active": True, "grohe_source_order": {"$ne": None}}},
-            {"$group": {"_id": "$category_id", "first": {"$min": "$grohe_source_order"}}},
+            {"$match": {**scope, "active": True}},
+            {"$unwind": {"path": "$catalog_entries", "preserveNullAndEmptyArrays": True}},
+            {"$project": {
+                "category": {"$ifNull": ["$catalog_entries.category_id", "$category_id"]},
+                "order": {"$ifNull": ["$catalog_entries.grohe_source_order", "$grohe_source_order"]},
+            }},
+            {"$match": {"order": {"$ne": None}}},
+            {"$group": {"_id": "$category", "first": {"$min": "$order"}}},
             {"$sort": {"first": 1, "_id": 1}},
         ], session=session).to_list(2001)
         source_order = {"source_category_ids": [row["_id"] for row in rows]}

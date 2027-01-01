@@ -44,8 +44,8 @@ import { restoreSingleCatalogChoice } from "../helpers/catalogFilters";
 import { suggestedProductArea } from "../helpers/areas";
 import { godownQuotationPrice } from "../helpers/godown";
 import type { GodownLot } from "@/src/api/godownStock";
-import { addProductAndConcealedPart, catalogAvailability, mustBuyAccessories, syncDefaultIncludedParts, unresolvedMustBuyAccessories, wcCombinations } from "../helpers/concealedParts";
-import type { MustBuyAccessory } from "../helpers/types";
+import { addProductAndConcealedPart, catalogAvailability, mustBuyGroups, syncDefaultIncludedParts, wcCombinations } from "../helpers/concealedParts";
+import type { MustBuyGroup } from "../helpers/types";
 import {
   Brand, BuilderRow, BuilderState, Category, Customer, DEFAULT_ROOMS, DescSheetState, DiscountSheetState,
   INITIAL_BUILDER_STATE, Line, PickerTab, Product, ProductVariant,
@@ -95,7 +95,7 @@ function familyCardToProduct(family: CatalogFamily): Product | null {
     category_id: family.category_id,
     brand_id: family.brand_id,
     family_key: family.family_key || null,
-    listing_id: family.listing_id,
+    listing_id: representative.listing_id ?? family.listing_id,
     catalog_entry: family.catalog_entry,
     catalog_entries: family.catalog_entries,
     price_unknown: family.price_unknown ?? representative.price_unknown,
@@ -118,6 +118,7 @@ function familyCardToProduct(family: CatalogFamily): Product | null {
     concealed_part_options: representative.concealed_part_options,
     must_buy_unresolved: representative.must_buy_unresolved,
     must_buy_skus: representative.must_buy_skus,
+    must_buy_groups: representative.must_buy_groups,
     configuration_options: family.configuration_options ?? [],
     variants,
   };
@@ -127,9 +128,10 @@ export { familyCardToProduct, type CatalogFamily };
 
 type AccessoryChoice = {
   productName: string;
-  options: MustBuyAccessory[];
+  groups: MustBuyGroup[];
+  selected: string[];
   generation: number;
-  commit: (productId: string) => void;
+  commit: (productIds: string[]) => void;
 };
 
 // -----------------------------------------------------------------------------
@@ -268,7 +270,7 @@ export type BuilderApi = {
   referrerSwitcherOpen: boolean; setReferrerSwitcherOpen: (v: boolean) => void;
   addFromProduct: (p: Product, variant?: ProductVariant, quantity?: number, notes?: string, onAccessoryAdded?: () => void) => boolean;
   accessoryChoice: AccessoryChoice | null;
-  resolveAccessoryChoice: (productId?: string) => void;
+  resolveAccessoryChoice: (productId?: string, step?: number) => void;
   updateLine: (id: string, patch: Partial<Line>, coalesceKey?: string) => void;
   replaceLineProduct: (id: string, product: Product, variant?: ProductVariant) => void;
   removeLine: (id: string) => void;
@@ -1371,31 +1373,45 @@ export function BuilderProvider({ onFinalize, onStartNew, onReturnToQuotations, 
 
   const applyHistory = history.apply;
   const requestAccessoryChoice = useCallback((product: Product, variant: ProductVariant | undefined, commit: AccessoryChoice["commit"]) => {
-    const missing = unresolvedMustBuyAccessories(product, variant);
-    if (missing.length) {
-      toast.error(`Required accessories are unavailable · ${missing.join(", ")}`);
+    const groups = mustBuyGroups(product, variant);
+    const unavailable = groups.filter(group => group.options.length === 0);
+    if (unavailable.length) {
+      const missing = unavailable.flatMap(group => group.unresolved.length ? group.unresolved : group.skus);
+      toast.error(["Required accessories are unavailable", missing.join(", ")].filter(Boolean).join(" · "));
       return true;
     }
-    const options = mustBuyAccessories(product, variant);
     const generation = documentGeneration.current;
     if (pendingAccessoryChoice.current?.generation === generation) return true;
-    if (options.length < 2) return false;
-    const choice = { productName: variant?.name || product.name, options, generation, commit };
+    const choiceGroups = groups.filter(group => group.options.length > 1);
+    if (!choiceGroups.length) return false;
+    const choice = { productName: variant?.name || product.name, groups: choiceGroups, selected: [], generation, commit };
     pendingAccessoryChoice.current = choice;
     setAccessoryRequest(choice);
     return true;
   }, []);
-  const resolveAccessoryChoice = useCallback((productId?: string) => {
+  const resolveAccessoryChoice = useCallback((productId?: string, step?: number) => {
     const choice = pendingAccessoryChoice.current;
     if (!choice) return;
+    if (productId && choice.generation === documentGeneration.current) {
+      if (step !== choice.selected.length || !choice.groups[step]?.options.some(part => part.product_id === productId)) return;
+      const selected = [...choice.selected, productId];
+      if (selected.length < choice.groups.length) {
+        const next = { ...choice, selected };
+        pendingAccessoryChoice.current = next;
+        setAccessoryRequest(next);
+        return;
+      }
+      pendingAccessoryChoice.current = null;
+      setAccessoryRequest(null);
+      choice.commit(selected);
+      return;
+    }
     pendingAccessoryChoice.current = null;
     setAccessoryRequest(null);
-    if (choice.generation === documentGeneration.current && productId
-        && choice.options.some(part => part.product_id === productId)) choice.commit(productId);
   }, []);
 
   const commitProductAdd = useCallback((p: Product, variant: ProductVariant | undefined, room: string,
-      quantity: number, notes?: string, accessoryProductId?: string) => {
+      quantity: number, notes?: string, accessoryProductIds?: string[]) => {
     Haptics.selectionAsync();
     playAddProductSound();
     applyHistory((cur) => {
@@ -1409,7 +1425,7 @@ export function BuilderProvider({ onFinalize, onStartNew, onReturnToQuotations, 
         lines: addProductAndConcealedPart(
           cur.lines, p, variant, room,
           (productId) => `${productId}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-          quotationProductImages(p, variant), quantity, notes, accessoryProductId,
+          quotationProductImages(p, variant), quantity, notes, accessoryProductIds,
         ).map((line) => existingIds.has(line.id) || line.area ? line : {
           ...line,
           area: suggestedProductArea(line.name, categoryById[line.category_id || ""]),
@@ -1425,13 +1441,13 @@ export function BuilderProvider({ onFinalize, onStartNew, onReturnToQuotations, 
       return false;
     }
     const room = stateRef.current.activeRoom;
-    if (requestAccessoryChoice(p, variant, (accessoryProductId) => {
+    if (requestAccessoryChoice(p, variant, (accessoryProductIds) => {
       if (!stateRef.current.rooms.includes(room)) {
         toast.error("The selected room has changed. Add the product again.");
         return;
       }
-      commitProductAdd(p, variant, room, quantity, notes, accessoryProductId);
-      toast.success(`${variant?.name || p.name} and its accessory added to quotation`);
+      commitProductAdd(p, variant, room, quantity, notes, accessoryProductIds);
+      toast.success(`${variant?.name || p.name} added with required accessories`);
       onAccessoryAdded?.();
     })) return false;
     commitProductAdd(p, variant, room, quantity, notes);
@@ -1787,7 +1803,7 @@ export function BuilderProvider({ onFinalize, onStartNew, onReturnToQuotations, 
     }
   }, [activeFloorId]);
 
-  const applyLineReplacement = useCallback((id: string, target: Product, variant?: ProductVariant, accessoryProductId?: string) => {
+  const applyLineReplacement = useCallback((id: string, target: Product, variant?: ProductVariant, accessoryProductIds?: string[]) => {
     Haptics.selectionAsync();
     applyHistory((c) => {
       const idx = c.lines.findIndex((l) => l.id === id);
@@ -1832,7 +1848,7 @@ export function BuilderProvider({ onFinalize, onStartNew, onReturnToQuotations, 
         lines: syncDefaultIncludedParts(
           next, replacement, target, selectedForDefaults,
           (productId) => `${productId}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-          accessoryProductId,
+          accessoryProductIds,
         ),
       };
     });
@@ -1841,13 +1857,13 @@ export function BuilderProvider({ onFinalize, onStartNew, onReturnToQuotations, 
     const original = stateRef.current.lines.find(line => line.id === id);
     if (!original || original.included_for_line_id) return;
     if (original.product_id === (variant?.id ?? target.id) && original.sku === (variant?.sku ?? target.sku)) return;
-    if (requestAccessoryChoice(target, variant, (accessoryProductId) => {
+    if (requestAccessoryChoice(target, variant, (accessoryProductIds) => {
       const current = stateRef.current.lines.find(line => line.id === id);
       if (!current || current.product_id !== original.product_id || current.sku !== original.sku) {
         toast.error("The quotation line changed. Choose the product again.");
         return;
       }
-      applyLineReplacement(id, target, variant, accessoryProductId);
+      applyLineReplacement(id, target, variant, accessoryProductIds);
     })) return;
     applyLineReplacement(id, target, variant);
   }, [applyLineReplacement, requestAccessoryChoice]);

@@ -1,5 +1,7 @@
 from io import BytesIO
 from base64 import b64encode
+from hashlib import sha256
+from zipfile import ZipFile
 
 import fitz
 from openpyxl import Workbook, load_workbook
@@ -101,6 +103,83 @@ def test_xlsx_deduplicates_embedded_images_and_ignores_other_sheets(tmp_path):
     assert first["image_hashes"][0] == second["image_hashes"][0]
     assert first["image_roles"] == {first["image_hashes"][1]: "dimension"}
     assert result.images[second["image_hashes"][0]].mime == "image/png"
+
+
+def test_grohe_mrp_workbook_reads_swapped_headings_and_excel_cell_images(tmp_path):
+    source = BytesIO()
+    book = Workbook()
+    sheet = book.active
+    sheet.title = " HAND SHOWER"
+    sheet.append([" HAND SHOWER"])
+    sheet.append(["Sr.\nNo.", "Finish", "Must Buy  Concealed ", "Article\nNo.", "Product Discription", "Product Image", "MRP"])
+    sheet.append([1, "Chrome", "Must Buy | Concealed | 29025002 Must Buy | Cover Plates | 106067BM00/106067BN00", "00001A", "#VALUE!", "Hand Shower", 3200])
+    sheet.append([2, "Chrome", "Must Buy | Concealed | 45984001 Upgrades | 48462000", "00002A", "#VALUE!", "Round Shower", 4200])
+    sheet.append(["TOTAL"])
+    book.save(source)
+
+    workbook_ns = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
+    rich_ns = "http://schemas.microsoft.com/office/spreadsheetml/2017/richdata"
+    rel_ns = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+    package_rel_ns = "http://schemas.openxmlformats.org/package/2006/relationships"
+    pictures = {"image1.png": _png("red"), "image2.png": _png("blue")}
+    path = tmp_path / "grohe.xlsx"
+    with ZipFile(source) as original, ZipFile(path, "w") as updated:
+        for member in original.namelist():
+            data = original.read(member)
+            if member == "xl/worksheets/sheet1.xml":
+                data = data.replace(b'r="E3" t="e"', b'r="E3" t="e" vm="2"')
+                data = data.replace(b'r="E4" t="e"', b'r="E4" t="e" vm="1"')
+            updated.writestr(member, data)
+        updated.writestr("xl/metadata.xml", f"""
+            <metadata xmlns="{workbook_ns}" xmlns:rv="{rich_ns}">
+              <metadataTypes><metadataType name="XLRICHVALUE"/></metadataTypes>
+              <futureMetadata name="XLRICHVALUE">
+                <bk><extLst><ext><rv:rvb i="1"/></ext></extLst></bk>
+                <bk><extLst><ext><rv:rvb i="0"/></ext></extLst></bk>
+              </futureMetadata>
+              <valueMetadata><bk><rc t="1" v="0"/></bk><bk><rc t="1" v="1"/></bk></valueMetadata>
+            </metadata>
+        """)
+        updated.writestr("xl/richData/rdrichvaluestructure.xml", f"""
+            <rvStructures xmlns="{rich_ns}">
+              <s t="_localImage"><k n="CalcOrigin"/><k n="_rvRel:LocalImageIdentifier"/></s>
+            </rvStructures>
+        """)
+        updated.writestr("xl/richData/rdrichvalue.xml", f"""
+            <rvData xmlns="{rich_ns}"><rv s="0"><v>5</v><v>1</v></rv><rv s="0"><v>5</v><v>0</v></rv></rvData>
+        """)
+        updated.writestr("xl/richData/richValueRel.xml", f"""
+            <richValueRels xmlns="http://schemas.microsoft.com/office/spreadsheetml/2022/richvaluerel" xmlns:r="{rel_ns}">
+              <rel r:id="rId17"/><rel r:id="rId23"/>
+            </richValueRels>
+        """)
+        updated.writestr("xl/richData/_rels/richValueRel.xml.rels", f"""
+            <Relationships xmlns="{package_rel_ns}">
+              <Relationship Id="rId23" Type="{rel_ns}/image" Target="../media/image2.png"/>
+              <Relationship Id="rId17" Type="{rel_ns}/image" Target="../media/image1.png"/>
+            </Relationships>
+        """)
+        for filename, picture in pictures.items():
+            updated.writestr(f"xl/media/{filename}", picture)
+
+    result = read_catalogue(path, floor_id="first-floor", operation="add", brand="Grohe")
+
+    first, second = result.rows
+    assert first["reviewed_source"] == "grohe_mrp_2026_27"
+    assert first["sku"] == "00001A"
+    assert first["fields"] == {
+        "finish": "Chrome", "name": "Hand Shower", "mrp": 3200, "category": "HAND SHOWER",
+        "must_buy_skus": ["29025002", "106067BM00", "106067BN00"],
+        "must_buy_groups": [
+            {"label": "Concealed", "skus": ["29025002"]},
+            {"label": "Cover Plates", "skus": ["106067BM00", "106067BN00"]},
+        ],
+    }
+    assert not first["errors"] and not second["errors"]
+    assert first["image_hashes"] == [sha256(pictures["image2.png"]).hexdigest()]
+    assert second["image_hashes"] == [sha256(pictures["image1.png"]).hexdigest()]
+    assert second["fields"]["must_buy_skus"] == ["45984001"]
+    assert second["fields"]["specs"]["supplier_accessory_skus"] == ["48462000"]
 
 
 def _png(colour):
