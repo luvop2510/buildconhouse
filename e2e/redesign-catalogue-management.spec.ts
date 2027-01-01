@@ -135,6 +135,53 @@ test("critical catalogue owner previews chunked price updates, confirms once and
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1)).toBe(true);
 });
 
+test("critical catalogue adds products to an existing brand and recovers an interrupted large upload", async ({ page }) => {
+  await mockSession(page, root, false, { floorId: "first-floor" });
+  const source = Buffer.alloc(24 * 1024 * 1024 + 17, 37);
+  const job = { id: "large-workbook", status: "upload", operation: "add", filename: "brand-products.xlsx",
+    size_bytes: source.length, brand_name: brand.name, created_by: "audit-owner" };
+  const attempt = new Map<number, number>();
+  let starts = 0;
+  await page.route("**/api/catalog/management/**", route => {
+    const request = route.request();
+    const path = new URL(request.url()).pathname.replace("/api/catalog/management", "");
+    if (path === "/options") return route.fulfill({ json: { ...dimensions, brands: [brand], categories: [], capabilities: allCapabilities } });
+    if (path === "/jobs") {
+      starts++;
+      expect(request.postDataJSON()).toMatchObject({ operation: "add", brand_id: brand.id, size_bytes: source.length });
+      return route.fulfill({ json: job });
+    }
+    if (path.includes("/parts/")) {
+      const index = Number(path.split("/").at(-1));
+      const offset = index * dimensions.part_bytes;
+      expect(Buffer.from(request.postDataJSON().data_base64, "base64")).toEqual(source.subarray(offset, offset + dimensions.part_bytes));
+      const count = (attempt.get(index) ?? 0) + 1;
+      attempt.set(index, count);
+      if (index === 5 && count === 1) return route.fulfill({ status: 429 });
+      return route.fulfill({ json: { ok: true } });
+    }
+    if (path.endsWith("/preview")) {
+      expect(attempt.size).toBe(49);
+      job.status = "preview";
+      return route.abort("connectionreset");
+    }
+    return route.fulfill({ json: { ...job, summary: { add: 1 }, rows: [{ row: 2, sku: "NEW-123", action: "add" }] } });
+  });
+
+  await page.goto(root);
+  await select(page, "catalogue-workbook-brand", brand.name);
+  const chooser = page.waitForEvent("filechooser");
+  await page.getByRole("button", { name: "Choose workbook" }).click();
+  await (await chooser).setFiles({ name: job.filename, mimeType: templateMime, buffer: source });
+  await page.getByRole("button", { name: "Upload and preview" }).click();
+  await expect(page.getByText(/The workbook upload was interrupted/)).toBeVisible({ timeout: 20_000 });
+  await page.getByRole("button", { name: "Resume upload" }).click();
+  await expect(page.getByText("Preview changes", { exact: true })).toBeVisible();
+  expect(attempt.get(0)).toBe(1);
+  expect(attempt.get(5)).toBe(2);
+  expect(starts).toBe(1);
+});
+
 test("critical catalogue employee sees only granted department and product creation actions", async ({ page }) => {
   const accessGrants = [
     { floor_id: "first-floor", resource: "catalogue_view", actions: ["view"] },

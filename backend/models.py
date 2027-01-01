@@ -475,6 +475,11 @@ class ConcealedPart(BaseModel):
     qty: float = Field(default=1, gt=0)
 
 
+class MustBuyGroup(BaseModel):
+    label: str
+    skus: list[str]
+
+
 class CatalogEntry(BaseModel):
     """An exact supplier workbook placement of a canonical, sellable SKU."""
     entry_id: str
@@ -498,6 +503,14 @@ class CatalogEntry(BaseModel):
     price_raw: Any = None
     discontinued_source: bool = False
     source_status_note: Optional[str] = None
+    must_buy_groups: Optional[list[MustBuyGroup]] = None
+    grohe_source_order: Optional[int] = None
+    grohe_category_order: Optional[int] = None
+    grohe_group_order: Optional[int] = None
+    grohe_finish_order: Optional[int] = None
+    grohe_chrome_group: Optional[bool] = None
+    image_url: Optional[str] = None
+    listing_variant: Optional[str] = None
 
 
 class Product(TimestampedModel):
@@ -538,6 +551,13 @@ class Product(TimestampedModel):
     must_buy_concealed: bool = False
     concealed_sku: Optional[str] = None
     concealed_skus: list[str] = []          # plural when a trimset needs more than one rough-in
+    must_buy_skus: list[str] = Field(default_factory=list)
+    must_buy_groups: Optional[list[MustBuyGroup]] = None
+    grohe_source_order: Optional[int] = None
+    grohe_category_order: Optional[int] = None
+    grohe_group_order: Optional[int] = None
+    grohe_finish_order: Optional[int] = None
+    grohe_chrome_group: Optional[bool] = None
     # The editable, quotation-ready default. Legacy SKU fields remain for
     # import compatibility and are backfilled into this field by migration.
     concealed_part: Optional[ConcealedPart] = None

@@ -14,12 +14,15 @@ import { ConfirmDialog } from "@/src/components/ds";
 import { BottomSheet } from "@/src/components/BottomSheet";
 import { api } from "@/src/api/client";
 import { WhatsAppQuotationSheet, prepareQuotationWhatsAppDraft, type WhatsAppQuotationDraft } from "@/src/components/quotation/WhatsAppQuotationSheet";
+import { ChangeQuotationCustomerSheet } from "@/src/components/quotation/sheets/ChangeQuotationCustomerSheet";
+import { toast } from "@/src/components/Toast";
 import { downloadApiFile } from "@/src/utils/downloadFile";
 import { colors, money, radius, spacing, type } from "@/src/theme/tokens";
 import { useRequireFloorAccess } from "@/src/hooks/use-floor-access";
 import { useActionAccess } from "@/src/hooks/use-permissions";
 import { useAuth } from "@/src/state/auth";
 import { quotationDisplayStatus } from "@/src/utils/quotationStatus";
+import { quotationActivityDate } from "@/src/utils/quotationActivityDate";
 import { quotationLoadMessage, type QuotationCompletion } from "@/src/components/quotation/helpers/loadQuotation";
 import { wcCombinations } from "@/src/components/quotation/helpers/concealedParts";
 
@@ -30,6 +33,7 @@ type Quotation = {
   customer_outcome?: "won" | "lost" | null;
   customer_id?: string; referrer_id?: string | null; referrer_name?: string | null; referrer_type?: string | null;
   updated_at?: string;
+  phone_snapshot?: string | null;
   sent_at?: string | null; sent_by_name?: string | null; first_followup_due_date?: string | null;
   first_followup_interval_days?: number | null;
   items: Line[]; rooms: string[]; subtotal: number; discount_total: number;
@@ -54,17 +58,19 @@ function savedDiscountPercent(line: Line) {
 const NEXT_STATUS: Record<string, string> = {
   pending_approval: "approved",
 };
+const REASSIGNABLE_STATUSES = new Set(["draft", "pending_approval", "sent"]);
 
 type PoStub = { id: string; number: string; brand_name?: string | null; status: string; grand_total: number };
 
 export default function QuotationDetail() {
   const floorReady = useRequireFloorAccess("first-floor");
-  const { id } = useLocalSearchParams<{ id: string }>();
+  const { id, changeCustomer } = useLocalSearchParams<{ id: string; changeCustomer?: string }>();
   const router = useRouter();
   const { isPhone } = useBp();
   const isTablet = !isPhone;
   const { staff } = useAuth();
   const canMarkSent = useActionAccess("quotations", "update", !!staff && !["worker", "warehouse"].includes(staff.role));
+  const canCopy = useActionAccess("quotations", "create", !!staff && !["worker", "warehouse"].includes(staff.role));
   const canExport = useActionAccess("quotations", "export");
 
   const [q, setQ] = useState<Quotation | null>(null);
@@ -74,6 +80,7 @@ export default function QuotationDetail() {
   const [deleteOpen, setDeleteOpen] = useState(false);
   const [pdfOptionsOpen, setPdfOptionsOpen] = useState(false);
   const [markSentOpen, setMarkSentOpen] = useState(false);
+  const [changeCustomerOpen, setChangeCustomerOpen] = useState(changeCustomer === "1");
   const [markSentError, setMarkSentError] = useState<string | null>(null);
   const [markingSent, setMarkingSent] = useState(false);
   const sentRequest = useRef(false);
@@ -157,6 +164,11 @@ export default function QuotationDetail() {
     void load();
     return () => { activeRef.current = false; requestRef.current += 1; abortRef.current?.abort(); };
   }, [load]);
+  useEffect(() => {
+    if (changeCustomer !== "1") return;
+    setChangeCustomerOpen(true);
+    router.setParams({ changeCustomer: "" });
+  }, [changeCustomer, router]);
 
   const openPdf = async (includeDimensions: boolean) => {
     const name = (q?.customer_name || "Customer").replace(/[\\\\/:*?\"<>|]/g, "").trim().replace(/\s+/g, " ") || "Customer";
@@ -239,6 +251,9 @@ export default function QuotationDetail() {
     </View>
   );
 
+  const canReplace = canMarkSent && !q.customer_outcome && q.purchase_completion_status !== "completed"
+    && !linkedPos.length && REASSIGNABLE_STATUSES.has(q.status);
+
   return (
     <SafeAreaView style={{ flex: 1, backgroundColor: colors.surface }} edges={isPhone ? [] : ["top"]}>
       <ScrollView contentContainerStyle={[
@@ -278,7 +293,7 @@ export default function QuotationDetail() {
           {q.purchase_completion_status === "completed" ? <Text style={[type.caption, { color: colors.success, marginTop: spacing.sm }]}>100% completed</Text> : null}
           <Text accessibilityRole="header" aria-level={2} style={[type.titleLg, { marginTop: 10 }]} numberOfLines={2}>{q.customer_name || "Unknown customer"}</Text>
           <Text style={[type.bodyMuted, { marginTop: 4 }]}>
-            Prepared by {q.created_by_name} · {new Date(q.created_at).toLocaleDateString("en-IN", { day: "numeric", month: "long", year: "numeric" })}
+            Prepared by {q.created_by_name} · Last activity {quotationActivityDate(q)}
           </Text>
           {q.sent_at ? <Text accessibilityLiveRegion="polite" style={type.bodyMuted} testID="quotation-sent-at">
             Sent {new Date(q.sent_at).toLocaleDateString("en-IN", { day: "numeric", month: "short", year: "numeric", timeZone: "Asia/Kolkata" })}
@@ -308,6 +323,8 @@ export default function QuotationDetail() {
             ) : null}
           </View>
           <View style={{ marginTop: spacing.md, flexDirection: "row", flexWrap: "wrap", gap: spacing.sm }}>
+            {q.updated_at && (canCopy || canReplace) ? <Button label="Change customer / Copy quotation" icon="users"
+              variant="secondary" testID="open-quotation-customer-change" onPress={() => setChangeCustomerOpen(true)} /> : null}
             {canMarkSent && q.status === "draft" && !q.customer_outcome ? (
               <Button label="Mark as sent" icon="check" disabled={!q.items.length}
                 onPress={() => { setMarkSentError(null); setMarkSentOpen(true); }} testID="mark-quotation-sent" />
@@ -471,6 +488,20 @@ export default function QuotationDetail() {
         </Card>
       </ScrollView>
       <WhatsAppQuotationSheet draft={whatsappDraft} onClose={() => setWhatsappDraft(null)} onSent={() => void load(true)} />
+      {changeCustomerOpen && q.updated_at && (canCopy || canReplace) ? <ChangeQuotationCustomerSheet key={q.id}
+        quotation={q} canCopy={canCopy} canReplace={canReplace} onClose={() => setChangeCustomerOpen(false)}
+        onComplete={(updated, action) => {
+          if (!activeRef.current || contextRef.current !== context) return;
+          setChangeCustomerOpen(false);
+          if (action === "copy") {
+            toast.success(`Created ${updated.number}`);
+            router.replace(`/(admin)/quotations/${encodeURIComponent(updated.id)}` as any);
+          } else {
+            setQ(updated);
+            toast.success("Quotation customer replaced");
+            void load(true);
+          }
+        }} /> : null}
       <MarkQuotationSentSheet visible={markSentOpen} error={markSentError} saving={markingSent}
         onClose={() => { if (!sentRequest.current) setMarkSentOpen(false); }}
         onConfirm={followupDays => void markSent(followupDays)} />

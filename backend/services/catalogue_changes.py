@@ -8,17 +8,30 @@ from unicodedata import normalize
 from uuid import uuid4
 
 from fastapi import HTTPException
-from pymongo import UpdateOne
+from pymongo import ReturnDocument, UpdateOne
 
 from catalog_policy import MANUAL_CATALOG_SOURCE, removed_brand_document
 from catalog_pipeline.self_service_files import _normalized_unit, new_product_issues
-from models import Brand, Category, Product
+from models import Brand, Category, Product, now_iso
 
 TEXT_FIELDS = frozenset((
     "name", "subcategory", "series", "collection", "description", "finish", "finish_code",
     "colour", "size", "dimensions", "material", "warranty", "family_name", "family_key", "variant_label",
 ))
-PRODUCT_FIELDS = TEXT_FIELDS | {"category", "mrp", "price", "specs", "concealed_skus", "accessory_skus"}
+GROHE_ORDER_FIELDS = {
+    "grohe_source_order", "grohe_category_order", "grohe_group_order", "grohe_finish_order", "grohe_chrome_group",
+}
+GROHE_FINISHES = ("Chrome", "Hard Graphite Glossy", "Hard Graphite Matte", "Rose Gold Matte", "Rose Gold Glossy")
+GROHE_PRICE_LIST = "grohe_mrp_2026_27"
+GROHE_CATEGORIES = (
+    "CONCEALED BODY", "SHOWERS", "SINGLE LEVER", "THM", "SMART CONTROL", "SPOUT", "B-SPOUT",
+    "HAND SHOWER", "SHOWER HOSES", "UNION-HOLDER", "BODY JET", "WALL MOUNTED", "TANK & PLATE",
+    "TRIGGER & ANGLE VALVE", "KITCHEN TAP", "WC", "BASINS", "BASIN MIXER SMALL", "BASIN MIXER TALL",
+    "ARM", "RAIL ANS SET", "3-HOLE BASIN MIXER", "SENSOR TAP", "SINKS KI", "BATH", "accessories",
+)
+PRODUCT_FIELDS = TEXT_FIELDS | GROHE_ORDER_FIELDS | {
+    "category", "mrp", "price", "specs", "concealed_skus", "accessory_skus", "must_buy_skus", "must_buy_groups",
+}
 RATE_FIELDS = {"mrp", "price", "price_status"}
 MATCH_FIELDS = RATE_FIELDS | {"id", "sku", "active", "updated_at", "catalog_version", "category_id",
                 "catalog_mrp_override", "catalog_mrp_only_override", "catalog_entries.mrp"}
@@ -50,6 +63,40 @@ def catalogue_price_changes(product: dict, delta: dict) -> bool:
     return any(key in specs and specs[key] != previous.get(key) for key in ("offer_rate", "price_unit", "rate_per_sqft"))
 
 
+def _reviewed_placements(row, product, categories, *, additive, create_categories, errors):
+    placements = []
+    existing_entries = (product.get("catalog_entries") or [product]) if product and additive else []
+    names = defaultdict(set)
+    for source in row["grohe_placements"]:
+        fields = source["fields"]
+        names[fields.get("category")].add(fields.get("name"))
+    for source in row["grohe_placements"]:
+        fields = source["fields"]
+        name = fields.get("category", "")
+        category = categories.get(name.casefold())
+        if category is None and name and create_categories:
+            category = {"name": name}
+        if category is None:
+            errors.append(f"Category does not exist for this brand: {name}")
+            continue
+        if any(category.get("id") and entry.get("category_id") == category["id"]
+               and (entry.get("source_catalog") != GROHE_PRICE_LIST or entry.get("name") == fields.get("name"))
+               for entry in existing_entries):
+            continue
+        order = fields["grohe_source_order"]
+        identity = sha256(f"{GROHE_PRICE_LIST}:{row['sku']}:{source['sheet']}:{source['row']}".encode()).hexdigest()[:32]
+        entry = {"entry_id": identity, "source_catalog": GROHE_PRICE_LIST, "source_sku": row["sku"],
+                 "sheet_name": source["sheet"], "sheet_order": fields["grohe_category_order"],
+                 "row_number": source["row"], "source_order": order,
+                 "price_status": "known" if fields.get("mrp") is not None else "unspecified",
+                 "must_buy_groups": fields.get("must_buy_groups", []),
+                 **{key: fields[key] for key in LISTING_FIELDS | GROHE_ORDER_FIELDS | {"mrp"} if key in fields}}
+        if len(names[name]) > 1:
+            entry["listing_variant"] = fields.get("name")
+        placements.append({"category": category, "entry": entry, "image_hashes": source.get("image_hashes", [])})
+    return placements
+
+
 def preview_rows(job: dict, rows: list[dict], existing: dict, categories: dict, grants: set[str]) -> list[dict]:
     """Build an immutable, exact SKU plan with row-level validation outcomes."""
     operation = job["operation"]
@@ -66,12 +113,22 @@ def preview_rows(job: dict, rows: list[dict], existing: dict, categories: dict, 
         action = "unchanged"
         delta = {}
         category = None
+        placements = []
         photos = list(dict.fromkeys(row.get("image_hashes", [])))
         if duplicates[sku] > 1:
             errors.append("Duplicate article number in the source.")
         if not sku:
             errors.append("Product name or catalogue article number is required.")
-        if product and product.get("active") is False:
+        is_grohe = job["floor_id"] == "first-floor" and (job.get("brand_name") or "").casefold() == "grohe"
+        discontinued = is_grohe and (fields.get("specs") or {}).get("availability") == "Discontinued"
+        reviewed_grohe = is_grohe and bool(row.get("grohe_placements"))
+        reimport = bool(product and product.get("active") is False and (
+            product.get("catalog_brand_retired_at") and operation in {"add", "sync"}
+            or product.get("grohe_catalogue_retired_at") and is_grohe
+            and (operation == "sync" or reviewed_grohe and operation == "add")
+        ))
+        reactivate = reimport and not discontinued
+        if product and product.get("active") is False and not reimport:
             errors.append("Article number belongs to an inactive product.")
         if not product and operation in {"prices", "update", "images"}:
             errors.append("Article number has no matching product in this brand.")
@@ -120,12 +177,23 @@ def preview_rows(job: dict, rows: list[dict], existing: dict, categories: dict, 
             elif product:
                 action = "image"
         if operation in {"add", "sync", "update"}:
-            if product and operation == "add":
+            if (product and operation == "add" and not reactivate) or (not product and discontinued):
                 photos = []
             elif not errors:
                 delta = {key: value for key, value in fields.items() if key in PRODUCT_FIELDS}
+                if reactivate:
+                    delta["active"] = True
+                    for retirement in ("grohe_catalogue_retired_at", "catalog_brand_retired_at"):
+                        if product.get(retirement):
+                            delta[retirement] = None
+                    if "mrp" in fields:
+                        delta.setdefault("price", fields["mrp"])
+                elif discontinued:
+                    delta["active"] = False
                 if reviewed_granoland:
                     delta["price_status"] = fields["price_status"]
+                elif is_grohe and ("price" in delta or not product and "mrp" in delta):
+                    delta["price_status"] = "known"
                 label = delta.pop("category", None)
                 if row.get("family_category_id"):
                     category = categories_by_id.get(row["family_category_id"])
@@ -138,6 +206,10 @@ def preview_rows(job: dict, rows: list[dict], existing: dict, categories: dict, 
                             category = {"name": label}
                         else:
                             errors.append("Category does not exist for this brand.")
+                if reactivate:
+                    errors.extend(new_product_issues(
+                        {**fields, **({"category": category["name"]} if category else {})}, job["floor_id"],
+                    ))
                 if not product:
                     errors.extend(new_product_issues(
                         {**fields, **({"category": category["name"]} if category else {})},
@@ -152,10 +224,14 @@ def preview_rows(job: dict, rows: list[dict], existing: dict, categories: dict, 
                         for key in ("mrp", "price", "price_status"):
                             delta.pop(key, None)
                         delta["specs"].update(price_unit=saved_specs["price_unit"], needs_pricing=False)
-                    if "mrp" in delta and effective_mrp(product) == delta["mrp"]:
+                    if not reactivate and "mrp" in delta and effective_mrp(product) == delta["mrp"]:
                         delta.pop("mrp")
                     if "specs" in delta:
                         delta["specs"] = {**saved_specs, **delta["specs"]}
+                    if (reactivate and saved_specs.get("availability") == "Discontinued"
+                            and "availability" not in fields.get("specs", {})):
+                        delta["specs"] = {key: value for key, value in
+                                          delta.get("specs", saved_specs).items() if key != "availability"}
                     if category and category.get("id") == product.get("category_id"):
                         category = None
                     delta = {key: value for key, value in delta.items()
@@ -171,14 +247,25 @@ def preview_rows(job: dict, rows: list[dict], existing: dict, categories: dict, 
                         delta["catalog_mrp_only_override"] = True
                     if "price" in delta and product.get("has_catalogue_placements"):
                         delta["catalog_offer_override"] = True
-                    for key in LISTING_FIELDS & delta.keys():
-                        values = {entry.get(key, product.get(key)) for entry in product.get("catalog_entries") or []}
-                        if len(values) > 1:
-                            errors.append(f"Catalogue placements have different {key} values. Review them individually.")
-                    if category and len({entry.get("category_id") for entry in product.get("catalog_entries") or []}) > 1:
-                        errors.append("This article has placements under several categories. Review them individually.")
+                    if not reactivate and not reviewed_grohe:
+                        entries = product.get("catalog_entries") or []
+                        for key in LISTING_FIELDS & delta.keys():
+                            values = {entry.get(key, product.get(key)) for entry in entries}
+                            if len(values) > 1:
+                                errors.append(f"Catalogue placements have different {key} values. Review them individually.")
+                        if category and len({entry.get("category_id") for entry in entries}) > 1:
+                            errors.append("This article has placements under several categories. Review them individually.")
                     if delta or category or photos:
                         action = "update"
+        if reviewed_grohe and (action in {"add", "update"} or product and product.get("active") is not False and operation == "add") and not errors:
+            additive = operation == "add" and not reactivate and product is not None
+            placements = _reviewed_placements(row, product, categories, additive=additive, errors=errors,
+                create_categories=job.get("create_categories") and "catalogue_categories" in grants)
+            if additive and placements:
+                if effective_mrp(product) != fields.get("mrp") or product.get("finish") not in (None, fields.get("finish")):
+                    errors.append("This article has a different saved MRP or finish. Review it before adding a placement.")
+                photos = list(dict.fromkeys(digest for placement in placements for digest in placement["image_hashes"]))
+                action = "update"
         if photos and "catalogue_images" not in grants:
             errors.append("Importing images requires Manage Product Images permission.")
         if errors:
@@ -190,6 +277,7 @@ def preview_rows(job: dict, rows: list[dict], existing: dict, categories: dict, 
             "price_change": bool(product and catalogue_price_changes(product, delta) and action in {"update", "price"}),
             "previous_price": product.get("price") if product and "price" in delta else None,
             "errors": list(dict.fromkeys(errors)), "category": category,
+            "placements": placements, "reviewed_grohe": reviewed_grohe,
             "product_id": product.get("id") if product else None,
             "previous_mrp": effective_mrp(product) if product and "mrp" in delta else None,
             "expected_updated_at": product.get("updated_at") if product else None,
@@ -199,12 +287,118 @@ def preview_rows(job: dict, rows: list[dict], existing: dict, categories: dict, 
     return changes
 
 
+def prepare_grohe_rows(rows: list[dict]) -> list[dict]:
+    """Keep source order and use only explicit workbook family relationships."""
+    reviewed = all(row.get("reviewed_source") == GROHE_PRICE_LIST for row in rows)
+    if reviewed:
+        rank = {name.casefold(): index for index, name in enumerate(GROHE_CATEGORIES)}
+        rows = sorted(rows, key=lambda row: rank.get((row["fields"].get("category") or "").casefold(), len(rank)))
+    families = defaultdict(list)
+    category_order = {}
+    for order, row in enumerate(rows):
+        fields = row["fields"]
+        if not row["sku"]:
+            continue
+        fields["grohe_source_order"] = order
+        family = fields.get("family_key")
+        if not family:
+            fields.update(family_key=None, family_name=None)
+        category = (fields.get("category") or "").casefold()
+        fields["grohe_category_order"] = category_order.setdefault(category, order)
+        families[(category, family or ("article", row["sku"]))].append(fields)
+    priorities = {finish.casefold(): index for index, finish in enumerate(GROHE_FINISHES)}
+    for members in families.values():
+        has_chrome = any((fields.get("finish") or "").casefold() == "chrome"
+                         and (fields.get("specs") or {}).get("availability") != "Discontinued" for fields in members)
+        first = members[0]["grohe_source_order"]
+        for fields in members:
+            finish = (fields.get("finish") or "").casefold()
+            fields.update(grohe_group_order=first, grohe_chrome_group=has_chrome,
+                          grohe_finish_order=priorities.get(finish, len(priorities)))
+    if not reviewed:
+        return rows
+    groups = defaultdict(list)
+    for index, row in enumerate(rows):
+        groups[row["sku"] or ("unknown", index)].append(row)
+    combined = []
+    for placements in groups.values():
+        primary = placements[0]
+        fields = primary["fields"]
+        fields.setdefault("must_buy_groups", [])
+        fields.setdefault("must_buy_skus", [])
+        errors = [error for row in placements for error in row["errors"]]
+        if any(any(row["fields"].get(key) != fields.get(key) for key in ("mrp", "finish")) for row in placements[1:]):
+            errors.append("Repeated article has different source prices or finishes.")
+        combined.append({**primary, "grohe_placements": placements, "errors": list(dict.fromkeys(errors)),
+            "image_hashes": list(dict.fromkeys(digest for row in placements for digest in row["image_hashes"])),
+            "image_roles": {digest: role for row in placements for digest, role in row.get("image_roles", {}).items()}})
+    return combined
+
+
+def required_article_codes(row: dict) -> set[str]:
+    placement_groups = (group for placement in row.get("placements", []) for group in placement["entry"]["must_buy_groups"])
+    return set(row["delta"].get("must_buy_skus", [])) | {sku for group in placement_groups for sku in group["skus"]}
+
+
+def flag_unresolved_must_buy(changes: list[dict], saved: dict) -> list[str]:
+    """Reject rows whose exact linked articles or prices cannot be resolved."""
+    from services.catalog_service import must_buy_listing
+
+    saved_ready = {sku for sku, product in saved.items() if must_buy_listing(product)}
+    available = set(saved_ready)
+    for row in changes:
+        if row["action"] not in {"add", "update"} or row["sku"] not in saved:
+            continue
+        # A rejected update leaves the old saved SKU untouched. Accepted
+        # updates may archive the article or make a previously unknown rate valid.
+        candidate = {**saved[row["sku"]], **row["delta"]}
+        if row["delta"].get("active") is True:
+            candidate["catalog_entries"] = []
+        if must_buy_listing(candidate):
+            available.add(row["sku"])
+        else:
+            available.discard(row["sku"])
+    for row in changes:
+        if row["action"] != "add":
+            continue
+        candidate = {"active": True, "price": row["delta"].get("mrp"), **row["delta"]}
+        if must_buy_listing(candidate):
+            available.add(row["sku"])
+    while True:
+        changed = False
+        for row in changes:
+            if row.get("reviewed_grohe"):
+                continue
+            missing = [sku for sku in row["delta"].get("must_buy_skus", [])
+                       if sku not in available or sku == row["sku"]]
+            if row["action"] != "rejected" and row["delta"].get("active") is not False and missing:
+                row["errors"].append("Unresolved Must Buy article(s): " + ", ".join(missing))
+                row["action"] = "rejected"
+                if row["sku"] in saved_ready:
+                    available.add(row["sku"])
+                else:
+                    available.discard(row["sku"])
+                changed = True
+        if not changed:
+            break
+    warnings = []
+    for row in changes:
+        if not row.get("reviewed_grohe") or row["action"] == "rejected":
+            continue
+        for placement in row["placements"]:
+            entry = placement["entry"]
+            for group in entry["must_buy_groups"]:
+                if not (set(group["skus"]) - {row["sku"]}) & available:
+                    warnings.append(f"{entry['sheet_name']} row {entry['row_number']}: {row['sku']} requires {group['label']} ({', '.join(group['skus'])}), which is unavailable.")
+    return warnings
+
+
 async def scoped_brand(database, floor: str, *, brand_id: str | None = None, name: str | None = None, session=None):
     identity = {"id": brand_id} if brand_id else {"slug": slug_for(name or "")}
     return await database.brands.find_one({"floor_id": floor, **identity}, {"_id": 0}, session=session)
 
 
-async def get_or_create_brand(database, floor: str, name: str, session=None) -> dict:
+async def get_or_create_brand(database, floor: str, name: str, session=None, *, restore_archived=False) -> dict:
     identity = {"floor_id": floor, "slug": slug_for(name)}
     if removed_brand_document({"name": name, **identity}):
         raise HTTPException(422, "This brand is no longer distributed.")
@@ -213,6 +407,17 @@ async def get_or_create_brand(database, floor: str, name: str, session=None) -> 
     result = await database.brands.find_one(identity, {"_id": 0}, session=session)
     if result["name"].casefold() != name.casefold():
         raise HTTPException(409, "A different brand already uses this name or slug.")
+    if result.get("catalog_archived_at"):
+        if not restore_archived:
+            raise HTTPException(409, "This brand is archived. Use Add brand in Catalogue Management to reopen it first.")
+        result = await database.brands.find_one_and_update(
+            {**identity, "id": result["id"], "catalog_archived_at": result["catalog_archived_at"]},
+            {"$unset": {"catalog_archived_at": "", "catalog_archived_by": "", "catalog_archived_product_count": ""},
+             "$set": {"updated_at": now_iso()}},
+            projection={"_id": 0}, return_document=ReturnDocument.AFTER, session=session,
+        )
+        if not result:
+            raise HTTPException(409, "The brand changed. Reload Catalogue Management and try again.")
     return result
 
 
@@ -220,24 +425,35 @@ async def get_or_create_category(database, floor: str, brand: dict, name: str, s
     same_name = {"floor_id": floor, "brand_id": brand["id"], "name": {"$regex": f"^{escape(name)}$", "$options": "i"}}
     existing = await database.categories.find_one(same_name, {"_id": 0}, session=session)
     if existing:
-        return existing
+        if not existing.get("catalog_archived_at"):
+            return existing
+        # An explicit Add Category or reviewed import can bring back the
+        # same category without assigning historical products a new ID.
+        return await database.categories.find_one_and_update(
+            {**same_name, "id": existing["id"]}, {"$unset": {"catalog_archived_at": "", "catalog_archived_by": ""},
+                                                 "$set": {"updated_at": now_iso()}},
+            projection={"_id": 0}, return_document=ReturnDocument.AFTER, session=session,
+        )
     identity = category_scope(floor, brand, name)
     category = Category(name=name, brand_id=brand["id"], **identity).model_dump()
     await database.categories.update_one(identity, {"$setOnInsert": category}, upsert=True, session=session)
     result = await database.categories.find_one(identity, {"_id": 0}, session=session)
+    if result.get("catalog_archived_at"):
+        raise HTTPException(409, "This category is archived. Choose an active catalogue category.")
     if result["name"].casefold() != name.casefold() or result.get("brand_id") != brand["id"]:
         raise HTTPException(409, "A different category already uses this name or slug.")
     return result
 
 
 async def matching_products(database, floor: str, brand_id: str, skus: list[str], operation: str) -> dict:
-    fields = MATCH_FIELDS | (TEXT_FIELDS | {"specs", "concealed_skus", "catalog_offer_override",
-        "catalog_entries.category_id", *[f"catalog_entries.{key}" for key in LISTING_FIELDS]}
-        if operation in {"update", "sync"} else set())
+    fields = MATCH_FIELDS | (TEXT_FIELDS | GROHE_ORDER_FIELDS | {"specs", "concealed_skus", "must_buy_skus", "must_buy_groups",
+        "grohe_catalogue_retired_at", "catalog_brand_retired_at", "catalog_offer_override", "catalog_entries.category_id", "catalog_entries.source_catalog",
+        *[f"catalog_entries.{key}" for key in LISTING_FIELDS]}
+        if operation in {"add", "update", "sync"} else set())
     if operation in {"update", "sync", "images"}:
         fields |= {"catalogue_image_key", "dimension_image_urls"}
     if operation == "prices":
-        fields |= {"specs", "name", "catalog_offer_override"}
+        fields |= {"specs", "name", "catalog_offer_override", "catalog_entries.entry_id"}
     projection = {"_id": 0, **dict.fromkeys(fields, 1)}
     found = {}
     for start in range(0, len(skus), 250):
@@ -391,7 +607,9 @@ async def resolve_supplier_identities(database, floor: str, brand: dict, rows: l
 
 
 async def applicable_categories(database, floor: str, brand_id: str | None) -> dict:
-    cursor = database.categories.find({"floor_id": floor, "brand_id": {"$in": [None, brand_id]}}, {"_id": 0})
+    cursor = database.categories.find({
+        "floor_id": floor, "brand_id": {"$in": [None, brand_id]}, "catalog_archived_at": None,
+    }, {"_id": 0})
     rows = await cursor.to_list(2000)
     return {row["name"].casefold(): row for row in sorted(rows, key=lambda row: bool(row.get("brand_id")))}
 

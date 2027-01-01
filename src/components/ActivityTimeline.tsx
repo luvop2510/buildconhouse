@@ -33,6 +33,7 @@ const EVENT_META: Record<string, { icon: keyof typeof import("@expo/vector-icons
   "quotation.status_changed":     { icon: "activity",       tone: colors.info },
   "quotation.order_placed":       { icon: "check-circle",   tone: colors.success },
   "quotation.duplicated":         { icon: "copy",           tone: colors.onSurfaceMuted },
+  "quotation.customer_changed":   { icon: "users",          tone: colors.info },
   "purchase.created":             { icon: "shopping-cart",  tone: colors.info },
   "purchase.status_changed":      { icon: "activity",       tone: colors.info },
   "purchase.received":            { icon: "package",        tone: colors.success },

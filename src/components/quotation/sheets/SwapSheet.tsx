@@ -111,6 +111,7 @@ export function SwapSheet() {
               <VariantSwatchStrip
                 product={p}
                 activeSku={choice?.product.id === p.id ? (choice.variant?.sku ?? p.sku) : undefined}
+                activeListing={choice?.variant?.listing_id ?? p.listing_id}
                 onSelect={(v) => setChoice({ product: p, variant: v })}
               />
             </View>

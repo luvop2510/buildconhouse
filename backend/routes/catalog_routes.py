@@ -10,6 +10,7 @@ from uuid import NAMESPACE_URL, uuid5
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from pydantic import BaseModel, Field, ValidationError
+from pymongo import ReturnDocument
 from pymongo.errors import DuplicateKeyError
 
 from auth import ROLE_HIERARCHY, floor_for_write, floor_inherit, floor_query, floor_scope_ids, get_current_user, get_floor_scoped_or_404, require_min_role
@@ -80,8 +81,8 @@ async def _validate_diagram_media_urls(product_id: str, updates: dict) -> None:
 async def _require_product_relations_on_floor(brand_id: str, category_id: str, floor_id: str, *, chemical: bool = False) -> None:
     """Keep a product's denormalized catalog hierarchy within one floor."""
     brand, category = await asyncio.gather(
-        db.brands.find_one({"id": brand_id, "floor_id": floor_id}, {"_id": 0, "id": 1, "name": 1, "slug": 1}),
-        db.categories.find_one({"id": category_id, "floor_id": floor_id}, {"_id": 0, "id": 1, "brand_id": 1, "name": 1}),
+        db.brands.find_one({"id": brand_id, "floor_id": floor_id, "catalog_archived_at": None}, {"_id": 0, "id": 1, "name": 1, "slug": 1}),
+        db.categories.find_one({"id": category_id, "floor_id": floor_id, "catalog_archived_at": None}, {"_id": 0, "id": 1, "brand_id": 1, "name": 1}),
     )
     if brand and removed_brand_document(brand):
         raise HTTPException(status_code=400, detail="This brand is no longer distributed")
@@ -116,7 +117,12 @@ async def list_categories(
     When `brand_id` is passed, counts reflect ONLY that brand — this is what
     powers the left-rail "Categories under Hansgrohe" list.
     """
-    return await catalog_service.list_categories_with_counts(brand_id, floor_ids=floor_scope_ids(user))
+    floors = floor_scope_ids(user)
+    categories = await catalog_service.list_categories_with_counts(brand_id, floor_ids=floors)
+    if brand_id and floors and len(floors) == 1:
+        order = await product_order.read_category_order(db, product_order.category_order_scope(floors[0], brand_id))
+        categories = product_order.order_categories(categories, order)
+    return categories
 
 
 @router.post("/brands", response_model=Brand)
@@ -126,8 +132,9 @@ async def create_brand(
 ):
     if removed_brand_document(body.model_dump()):
         raise HTTPException(status_code=400, detail="This brand is no longer distributed")
-    if await db.brands.find_one({"slug": body.slug, "floor_id": floor_for_write(user)}):
-        raise HTTPException(status_code=409, detail="A brand with this slug already exists")
+    if saved := await db.brands.find_one({"slug": body.slug, "floor_id": floor_for_write(user)}):
+        detail = "A brand with this slug is archived." if saved.get("catalog_archived_at") else "A brand with this slug already exists"
+        raise HTTPException(409, detail)
     payload = body.model_dump()
     payload["floor_id"] = floor_for_write(user)
     brand = Brand(**payload)
@@ -136,15 +143,102 @@ async def create_brand(
     return brand
 
 
+@router.delete("/brands/{brand_id}")
+async def delete_catalog_brand(
+    brand_id: str,
+    confirmation: str = Query(min_length=1, max_length=200),
+    user: UserPublic = Depends(get_current_user),
+):
+    """Retire this brand and its active catalogue entries on the selected floor."""
+    if user.role != "owner":
+        raise HTTPException(403, "Only the owner can delete catalogue brands.")
+    floor = floor_for_write(user)
+    if floor not in {"first-floor", "ground-floor"}:
+        raise HTTPException(403, "Brand deletion is available on Ground and Sanitary floors.")
+    changed_at = datetime.now(timezone.utc).isoformat()
+
+    async def retire(session):
+        brand = await db.brands.find_one({"id": brand_id, "floor_id": floor}, session=session)
+        if not brand or removed_brand_document(brand):
+            raise HTTPException(404, "Brand not found")
+        if confirmation.strip() != brand["name"].strip():
+            raise HTTPException(422, "Enter the exact brand name to confirm deletion.")
+        if brand.get("catalog_archived_at"):
+            return brand.get("catalog_archived_product_count", 0)
+        if brand.get("slug") == "custom":
+            raise HTTPException(409, '“Custom” is used for one-off items and cannot be deleted.')
+
+        scope = {"floor_id": floor, "brand_id": brand_id}
+        product_ids = await db.products.distinct("id", scope, session=session)
+        sku_refs = await db.products.distinct("sku", {**scope, "active": True}, session=session)
+        category_ids = await db.categories.distinct("id", {**scope, "catalog_archived_at": None}, session=session)
+        stock = await db.godown_stock.find_one({
+            "floor_id": floor, "archived": {"$ne": True}, "$and": [
+                {"$or": [{"brand_id": brand_id}, {"product_id": {"$in": product_ids}}]},
+                {"$or": [{"available_qty": {"$gt": 0}}, {"loaned_out_qty": {"$gt": 0}}, {"quantity_missing": True}]},
+            ],
+        }, {"_id": 1}, session=session)
+        if stock:
+            raise HTTPException(409, "This brand has stock in Godown. Resolve the remaining stock before deleting it.")
+
+        reference_fields = ("accessory_ids", "compatible_ids", "related_ids", "variants.id", "concealed_part.product_id")
+        dependency = await db.products.find_one({
+            "floor_id": floor, "active": True, "brand_id": {"$ne": brand_id}, "$or": [
+                *({field: {"$in": product_ids}} for field in reference_fields),
+                {"concealed_part.product_id": None, "concealed_part.sku": {"$in": sku_refs}},
+                {"category_id": {"$in": category_ids}}, {"catalog_entries.category_id": {"$in": category_ids}},
+            ],
+        }, {"_id": 1}, session=session)
+        category_dependency = category_ids and await db.categories.find_one({
+            "floor_id": floor, "brand_id": {"$ne": brand_id}, "catalog_archived_at": None,
+            "parent_id": {"$in": category_ids},
+        }, {"_id": 1}, session=session)
+        if dependency or category_dependency:
+            raise HTTPException(409, "Another active catalogue item uses this brand’s products or categories. Move or update it before deleting the brand.")
+
+        products = await db.products.update_many({**scope, "active": True}, [
+            {"$set": {"active": False, "catalog_deleted_at": changed_at, "catalog_deleted_by": user.id,
+                      "catalog_brand_retired_at": changed_at, "updated_at": changed_at,
+                      "catalog_version": {"$add": [{"$ifNull": ["$catalog_version", 0]}, 1]}}},
+        ], session=session)
+        archived = {"catalog_archived_at": changed_at, "catalog_archived_by": user.id, "updated_at": changed_at}
+        await db.categories.update_many({**scope, "catalog_archived_at": None}, {"$set": archived}, session=session)
+        await db.brands.update_one({"_id": brand["_id"]}, {"$set": {
+            **archived, "catalog_archived_product_count": products.modified_count,
+        }}, session=session)
+        return products.modified_count
+
+    async with await db.client.start_session() as session:
+        retired = await session.with_transaction(retire, read_concern=ReadConcern("snapshot"),
+                                                 write_concern=WriteConcern("majority"))
+    await catalog_service.refresh_catalog_snapshot()
+    return {"ok": True, "retired_products": retired}
+
+
 @router.post("/categories", response_model=Category)
 async def create_category(
     body: CategoryCreate,
     user: UserPublic = Depends(require_min_role("purchase")),
 ):
-    if await db.categories.find_one({"slug": body.slug, "floor_id": floor_for_write(user)}):
-        raise HTTPException(status_code=409, detail="A category with this slug already exists")
+    floor = floor_for_write(user)
+    identity = {"slug": body.slug, "floor_id": floor}
+    if body.parent_id and not await db.categories.find_one({
+        "id": body.parent_id, "floor_id": floor, "catalog_archived_at": None,
+    }, {"_id": 1}):
+        raise HTTPException(422, "Choose an active parent category on this floor.")
+    if saved := await db.categories.find_one(identity):
+        if (not saved.get("catalog_archived_at") or saved.get("brand_id")
+                or saved["name"].casefold() != body.name.casefold() or saved.get("parent_id") != body.parent_id):
+            raise HTTPException(409, "A category with this slug already exists.")
+        restored = await db.categories.find_one_and_update(
+            {**identity, "id": saved["id"]}, {"$unset": {"catalog_archived_at": "", "catalog_archived_by": ""},
+                                             "$set": {"updated_at": datetime.now(timezone.utc).isoformat()}},
+            return_document=ReturnDocument.AFTER,
+        )
+        catalog_service.schedule_catalog_refresh()
+        return Category(**restored)
     payload = body.model_dump()
-    payload["floor_id"] = floor_for_write(user)
+    payload["floor_id"] = floor
     category = Category(**payload)
     await db.categories.insert_one(category.model_dump())
     catalog_service.schedule_catalog_refresh()
@@ -160,12 +254,21 @@ async def delete_empty_category(category_id: str, user: UserPublic = Depends(req
         category = await db.categories.find_one({"id": category_id, "floor_id": floor}, session=session)
         if not category:
             raise HTTPException(404, "Category not found")
+        if category.get("catalog_archived_at"):
+            return
+        if category.get("slug") == "custom":
+            raise HTTPException(409, '“Custom” is used for one-off items and cannot be deleted.')
         if await db.products.find_one({"floor_id": floor, "active": True, "$or": [
             {"category_id": category_id}, {"catalog_entries.category_id": category_id}]}, {"_id": 1}, session=session):
             raise HTTPException(409, "Move or delete the remaining products before deleting this category.")
-        if await db.categories.find_one({"floor_id": floor, "parent_id": category_id}, {"_id": 1}, session=session):
+        if await db.categories.find_one({
+            "floor_id": floor, "parent_id": category_id, "catalog_archived_at": None,
+        }, {"_id": 1}, session=session):
             raise HTTPException(409, "Remove the subcategories before deleting this category.")
-        await db.categories.delete_one({"_id": category["_id"]}, session=session)
+        changed_at = datetime.now(timezone.utc).isoformat()
+        await db.categories.update_one({"_id": category["_id"]}, {"$set": {
+            "catalog_archived_at": changed_at, "catalog_archived_by": user.id, "updated_at": changed_at,
+        }}, session=session)
     async with await db.client.start_session() as session:
         await session.with_transaction(remove, read_concern=ReadConcern("snapshot"), write_concern=WriteConcern("majority"))
     await catalog_service.refresh_catalog_snapshot()
@@ -318,6 +421,15 @@ async def catalog_hierarchy(user: UserPublic = Depends(get_current_user)):
             fam["image_quality"] = r.get("image_quality")
 
     # Flatten to arrays for JSON friendliness
+    floor_ids = floor_scope_ids(user)
+    orders = {}
+    if tree:
+        async for entry in db.catalog_category_orders.find({
+            "_id.brand_id": {"$in": list(tree)},
+            **({"_id.floor_id": {"$in": floor_ids}} if floor_ids is not None else {}),
+        }):
+            orders[entry["_id"]["brand_id"]] = entry
+
     def _flatten(d: dict) -> list:
         out = []
         for bid, b in d.items():
@@ -348,6 +460,12 @@ async def catalog_hierarchy(user: UserPublic = Depends(get_current_user)):
                     "subcategories": subs_out,
                 })
             cats_out.sort(key=lambda x: catalog_service._category_sort_key(x["category"]))
+            order = orders.get(bid)
+            if order:
+                by_category = {row["category"]["id"]: row for row in cats_out}
+                cats_out = [by_category[category["id"]] for category in product_order.order_categories(
+                    [row["category"] for row in cats_out], order,
+                )]
             out.append({
                 "brand": b["brand"],
                 "category_count": len(cats_out),
@@ -401,7 +519,7 @@ async def list_families(
         limit=limit,
         skip=skip,
         floor_ids=floors,
-        sort=("custom" if version else "popular") if sort == "default" else sort,
+        sort="custom" if sort == "default" and version else sort,
         user_id=user.id,
         ranked_product_ids=order.get("product_ids", []),
     )
@@ -436,7 +554,7 @@ async def get_catalog_product_order(
         snapshot = await catalog_service.list_family_groups(
             brand_id=scope["brand_id"], category_id=scope["category_id"], floor_ids=[scope["floor_id"]],
             subcategory=None, series=None, q=None, limit=product_order.MAX_ORDER_PRODUCTS, skip=0,
-            sort="custom" if version else "popular", user_id=user.id,
+            sort="custom" if version else "default", user_id=user.id,
             ranked_product_ids=order.get("product_ids", []), order_summary=True,
         )
         cards = snapshot["items"]
@@ -463,6 +581,46 @@ async def update_catalog_product_order(
     await product_order.require_catalog_scope(db, scope)
     version = await product_order.save_order(db, scope, body, user.id)
     return {"version": version, "can_reorder": True}
+
+
+@router.get(product_order.CATEGORY_ORDER_PATH)
+async def get_catalog_category_order(
+    response: Response,
+    brand_id: str = Query(..., min_length=1, max_length=200),
+    user: UserPublic = Depends(get_current_user),
+):
+    response.headers["Cache-Control"] = "no-store"
+    scope = _product_order_scope(user, brand_id, None)
+    await product_order.require_catalog_scope(db, scope)
+    floor = scope["floor_id"]
+    order, allowed, categories = await asyncio.gather(
+        product_order.read_category_order(db, product_order.category_order_scope(floor, brand_id)),
+        product_order.can_reorder_products(db, user, floor),
+        catalog_service.list_categories_with_counts(brand_id, floor_ids=[floor]),
+    )
+    return {"version": order.get("version", 0), "can_reorder": allowed,
+            "category_ids": [row["id"] for row in product_order.order_categories(categories, order)]}
+
+
+@router.put(product_order.CATEGORY_ORDER_PATH)
+async def put_catalog_category_order(
+    body: product_order.CatalogCategoryOrderUpdate,
+    response: Response,
+    brand_id: str = Query(..., min_length=1, max_length=200),
+    user: UserPublic = Depends(get_current_user),
+):
+    response.headers["Cache-Control"] = "no-store"
+    scope = _product_order_scope(user, brand_id, None)
+    floor = scope["floor_id"]
+    if not await product_order.can_reorder_products(db, user, floor):
+        raise HTTPException(403, "Catalog reordering requires owner or explicitly granted catalog access")
+    await product_order.require_catalog_scope(db, scope)
+    categories = await catalog_service.list_categories_with_counts(brand_id, floor_ids=[floor])
+    version = await product_order.save_category_order(
+        db, product_order.category_order_scope(floor, brand_id), body, user.id, [row["id"] for row in categories],
+    )
+    await catalog_service.refresh_catalog_snapshot()
+    return {"version": version}
 
 
 # ---------- Ranked search (Iteration 2A) ----------
@@ -779,7 +937,7 @@ async def _catalog_custom_body(body: CatalogCustomProductInput, user: UserPublic
     if body.chemical_packaging is not None:
         if floor_id != "ground-floor" or not body.brand_id:
             raise HTTPException(422, "Select a Ground Floor brand for Tiles Chemicals.")
-        brand = await db.brands.find_one({"id": brand_id, "floor_id": floor_id}, {"_id": 0})
+        brand = await db.brands.find_one({"id": brand_id, "floor_id": floor_id, "catalog_archived_at": None}, {"_id": 0})
         if not brand or removed_brand_document(brand):
             raise HTTPException(422, "Select an available Ground Floor brand.")
         category_id = body.category_id or (await get_or_create_category(db, floor_id, brand, TILES_CHEMICALS))["id"]

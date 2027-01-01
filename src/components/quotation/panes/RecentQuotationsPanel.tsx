@@ -12,6 +12,7 @@ import { colors, money, radius, spacing } from "@/src/theme/tokens";
 import { color as ds, statusTone } from "@/src/design/tokens";
 import { quotationDestination } from "@/src/utils/quotationNavigation";
 import { quotationDisplayStatus } from "@/src/utils/quotationStatus";
+import { quotationActivityDate } from "@/src/utils/quotationActivityDate";
 import { ConfirmDialog } from "@/src/components/ds";
 import { useAuth } from "@/src/state/auth";
 import { useActionAccess } from "@/src/hooks/use-permissions";
@@ -93,6 +94,7 @@ export function RecentQuotationsPanel() {
                 {q.customer_name || "—"}
                 {q.project_name ? ` · ${q.project_name}` : ""}
               </Text>
+              {q.updated_at || q.created_at ? <Text style={styles.sub}>{quotationActivityDate(q)}</Text> : null}
             </View>
             <View style={{ alignItems: "flex-end", gap: 2 }}>
               <Text style={styles.amt} numberOfLines={1}>{money(q.grand_total || 0)}</Text>

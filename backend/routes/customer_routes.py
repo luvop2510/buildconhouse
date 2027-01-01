@@ -22,6 +22,7 @@ from models import (
 from services.customer_completion import completed_customer_ids, confirmed_customer_ids
 from services.activity_log import log_event
 from services.floor_data_reset import VISIBLE_CUSTOMER
+from services.quotation_customer_change import portal_revisions
 from services.invite_service import generate_temp_password, get_invite_service, temp_password_expiry_iso
 
 router = APIRouter(tags=["customers"])
@@ -558,6 +559,11 @@ async def reset_customer_password(customer_id: str, user: UserPublic = Depends(r
 @router.get("/portal/quotations")
 async def portal_quotations(cust: CustomerPublic = Depends(get_current_customer)):
     docs = await db.quotations.find({"customer_id": cust.id}, {"_id": 0}).sort("created_at", -1).to_list(200)
+    for doc in docs:
+        if doc.get("customer_reassigned_at"):
+            doc["revisions"] = portal_revisions(doc)
+            doc.pop("customer_reassigned_at")
+        doc.pop("customer_change_phone", None)
     return docs
 
 
@@ -574,9 +580,18 @@ async def portal_quotations_page(
         query["$or"] = [{field: {"$regex": literal, "$options": "i"}} for field in ("number", "status")]
     projection = {
         "_id": 0,
-        **dict.fromkeys(("id", "number", "status", "grand_total", "created_at", "valid_until"), 1),
+        **dict.fromkeys(("id", "number", "status", "grand_total", "created_at", "updated_at", "valid_until"), 1),
         "item_count": {"$size": {"$ifNull": ["$items", []]}},
-        "revision_count": {"$size": {"$ifNull": ["$revisions", []]}},
+        "revision_count": {"$size": {"$filter": {
+            "input": {"$ifNull": ["$revisions", []]}, "as": "revision",
+            "cond": {"$or": [
+                {"$eq": [{"$ifNull": ["$customer_reassigned_at", None]}, None]},
+                {"$and": [
+                    {"$gte": ["$$revision.created_at", "$customer_reassigned_at"]},
+                    {"$eq": ["$$revision.snapshot.customer_id", "$customer_id"]},
+                ]},
+            ]},
+        }}},
     }
     items, total = await asyncio.gather(
         db.quotations.find(query, projection).sort([("created_at", -1), ("id", -1)]).skip(skip).limit(limit).to_list(limit),
@@ -598,8 +613,10 @@ async def portal_quotation_detail(quotation_id: str, cust: CustomerPublic = Depe
     brands_preview = await _brand_grouped_preview(doc)
     revisions = [
         {"revision_no": r.get("revision_no"), "created_at": r.get("created_at"), "reason": r.get("reason")}
-        for r in (doc.get("revisions") or [])
+        for r in portal_revisions(doc)
     ]
     doc["revisions"] = revisions
+    doc.pop("customer_reassigned_at", None)
+    doc.pop("customer_change_phone", None)
     doc["brands"] = brands_preview.get("brands", [])
     return doc

@@ -1,8 +1,5 @@
 import { formatDepartmentPhone } from "@/src/utils/phone";
-// Customer switcher — searchable list + inline "create new customer" form.
-// Opens from the topbar's Customer field. Switching preserves every line
-// item / room / discount already in the builder; only customer_id (and its
-// denormalised name snapshot) changes.
+// Choose or create a customer for an unsaved quotation.
 import { useRouter } from "expo-router";
 import Feather from "@expo/vector-icons/Feather";
 import { randomUUID } from "expo-crypto";

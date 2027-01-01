@@ -171,12 +171,14 @@ export function CatalogueWorkbook({
       ...(creatingBrand ? { brand_name: newBrand.trim(), create_brand: true } : { brand_id: brandId }),
       ...(canCreateCategory && createCategories ? { create_categories: true } : {}),
     };
-    let target = job;
+    // The previous upload may have reached preview before its response was lost.
+    let target = job ? await request.job(job.id) : null;
+    if (target) publish(target);
     if (!target && settings) {
       const signature = JSON.stringify(settings);
       if (selection.current?.signature !== signature) selection.current = { signature, key: randomUUID() };
       target = await request.start({ ...settings, key: selection.current.key });
-      if (!target.id) throw new Error("No import identity was returned.");
+      if (!target?.id) throw new Error("No import identity was returned.");
       publish(target);
     }
     if (!target || signal.aborted || target.status !== "upload") return;
@@ -184,7 +186,7 @@ export function CatalogueWorkbook({
     await sendCatalogueParts(asset, options.part_bytes, signal, (index, bytes) => request.putPart(target.id, index, bytes), setProgress);
     if (signal.aborted) return;
     publish(await request.command(target.id, "preview"));
-  }, "The upload stopped. Re-select the same file if needed, then retry this import.");
+  }, "The workbook upload was interrupted. Retry this import. If you reopen this page, choose the same workbook to continue.");
 
   const openHistory = () => run("history", async () => {
     const jobs = await request.history();
@@ -248,7 +250,7 @@ export function CatalogueWorkbook({
           setOperationId(item.id); setCreateCategories(false);
           if (creatingBrand && item.id !== "add" && item.id !== "sync") setBrandId("");
         } }))} /> : null}
-      <Dropdown testID="catalogue-workbook-brand" label={creatingBrand ? "Create a brand" : brand?.name || "Choose a brand"}
+      <Dropdown testID="catalogue-workbook-brand" label={creatingBrand ? "Create a brand" : brand?.name || "Choose an existing brand"}
         items={[...options.brands.map(item => ({ label: item.name, disabled: Boolean(job || busy), onPress: () => setBrandId(item.id) })),
           ...(canCreateBrand ? [{ label: "Create a brand", disabled: Boolean(job || busy), onPress: () => setBrandId(NEW_BRAND) }] : [])]} />
       {creatingBrand && canCreateBrand ? <TextField label="New brand name" value={newBrand} editable={!job && !busy} onChangeText={setNewBrand} maxLength={100} /> : null}
@@ -261,6 +263,9 @@ export function CatalogueWorkbook({
           disabled={!brand || Boolean(busy)} loading={busy === "prices"} onPress={() => void download("prices")} /> : null}
       </View>
       {allowed.length && (!job || job.status === "upload" && canActOnJob) ? <>
+        {!job && operation?.id === "add" && brand ? <Text style={type.bodyMuted}>
+          New products will be added to {brand.name}. Existing products keep their current details.
+        </Text> : null}
         <Text style={type.bodyMuted}>{operation?.id === "prices"
           ? "Upload a supplier workbook or fill the optional price template. Leave unchanged prices blank."
           : "Upload a supplier workbook or use the optional template. Embed each product photo on its product row."}</Text>

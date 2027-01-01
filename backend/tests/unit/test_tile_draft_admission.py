@@ -13,6 +13,8 @@ from services import mutation_admission
     ("DELETE", "/api/customers/customer-id", True),
     ("POST", "/api/quotations", False),
     ("PATCH", "/api/quotations/document-id", False),
+    ("PATCH", "/api/quotations/document-id/change-customer", True),
+    ("POST", "/api/quotations/document-id/change-customer", False),
     ("DELETE", "/api/quotations/document-id/whatsapp-draft", False),
 ])
 def test_admission_matches_tile_discard_and_preserves_other_routes(monkeypatch, method, path, exclusive):

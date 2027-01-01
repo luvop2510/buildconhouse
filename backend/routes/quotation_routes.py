@@ -9,7 +9,7 @@ from urllib.parse import quote
 from uuid import UUID, NAMESPACE_URL, uuid4, uuid5
 
 from fastapi import APIRouter, Depends, HTTPException, Query
-from fastapi.responses import StreamingResponse
+from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 from pymongo import ReturnDocument, UpdateOne
 from pymongo.errors import DuplicateKeyError
@@ -17,7 +17,7 @@ from starlette.concurrency import run_in_threadpool
 
 from services.referrer_identity import hydrate_referrers, resolve_referrer
 from auth import (
-    TILES_FLOOR_ID, accessible_floor_ids, floor_for_write, floor_inherit, floor_query,
+    TILES_FLOOR_ID, accessible_floor_ids, authorize_staff_resource, floor_for_write, floor_inherit, floor_query, floor_scope_ids,
     get_current_customer,
     get_current_user, get_floor_scoped_or_404, require_floor_access, require_min_role,
     tiles_floor_query,
@@ -35,6 +35,9 @@ from services.quotation_ppt import build_product_ppt, presentation_filename
 from services.quotation_excel import build_quotation_excel, quotation_excel_filename
 from services.tiles_quotation_excel import build_tiles_quotation_excel
 from services.quotation_list import list_projection, list_search
+from services.quotation_customer_change import (
+    SANITARY_FLOOR, ChangeQuotationCustomer, change_quotation_customer, portal_revisions,
+)
 from services.quotation_media import canonicalize_item_images as _canonicalize_item_images
 from services import catalog_service
 from services.customer_completion import completed_customer_ids
@@ -47,7 +50,7 @@ from services.domain_outbox import (
 )
 from services.followup_engine import quotation_send_schedule, reconcile_followups
 from services.mutation_admission import AdmissionBusy, admission, admission_busy_response
-from services.mutation_scopes import quotation_deletion_scope
+from services.mutation_scopes import customer_record_scope, quotation_deletion_scope
 from services.pricing import _resolve_line_rows, chemical_base_rate, net_amount_list, normalize_tile_line_item, per_line_net_amounts, saved_tile_unit_price, stamp_net_amounts
 from services.pagination import normalize_pagination
 from services.multi_filters import filter_values
@@ -358,7 +361,8 @@ async def list_quotations(
         complete_ids = await completed_customer_ids(db, completion_user)
         scoped = {"$and": [scoped, {"customer_id": {"$in" if completion == "completed" else "$nin": sorted(complete_ids)}}]}
     scoped = list_search(scoped, q)
-    docs = await db.quotations.find(scoped, list_projection(summary)).sort([("created_at", -1), ("id", -1)]).skip(skip).limit(limit).to_list(limit)
+    date_field = "updated_at" if doc_type not in TILES_DOC_TYPES and floor_scope_ids(user) == [SANITARY_FLOOR] else "created_at"
+    docs = await db.quotations.find(scoped, list_projection(summary)).sort([(date_field, -1), ("id", -1)]).skip(skip).limit(limit).to_list(limit)
     if summary:
         return [{**doc, **({"purchase_completion_status": "completed" if doc.get("customer_id") in complete_ids else "active"} if complete_ids is not None else {})} for doc in docs]
     await hydrate_referrers(db, docs)
@@ -454,7 +458,7 @@ async def _quotation_catalog_products(items: list[QuotationLineItem], user: User
         products = await db.products.find(floor_query(user, query),
             {"_id": 0, "id": 1, "sku": 1, "category_id": 1, "floor_id": 1, "specs": 1, "price": 1, "mrp": 1,
              "price_status": 1, "price_unknown": 1, "catalog_version": 1, "active": 1,
-             "variants.sku": 1, "catalog_archived_variants.sku": 1}).to_list(len(batch))
+             "grohe_catalogue_retired_at": 1, "catalog_brand_retired_at": 1, "variants.sku": 1, "catalog_archived_variants.sku": 1}).to_list(len(batch))
         products_by_id.update((product["id"], product) for product in products)
     return [products_by_id.get(item.product_id) for item in items]
 
@@ -498,6 +502,15 @@ def _apply_chemical_line_snapshot(item: QuotationLineItem, product: dict, doc_ty
     else:
         item.discount_pct = previous.get("discount_pct")
 
+
+
+def _require_active_catalogue_brand(product: dict) -> None:
+    if product.get("active") is not False:
+        return
+    if product.get("catalog_brand_retired_at"):
+        raise HTTPException(409, "This product’s brand is archived. Choose an active product.")
+    if product.get("floor_id") == SANITARY_FLOOR and product.get("grohe_catalogue_retired_at"):
+        raise HTTPException(409, "This Grohe article has been retired from the catalogue.")
 
 
 def _require_new_tile_line(item: QuotationLineItem, product: dict) -> None:
@@ -644,6 +657,7 @@ async def create_quotation(
             p = await _manual_stock_line(it, user)
         if not p:
             raise HTTPException(status_code=400, detail="One or more quotation products are unavailable on this floor.")
+        _require_active_catalogue_brand(p)
         _apply_chemical_line_snapshot(it, p, body.doc_type)
         if body.doc_type in TILES_DOC_TYPES:
             _require_new_tile_line(it, p)
@@ -1039,6 +1053,7 @@ class MarkQuotationSentInput(BaseModel):
 
 async def _record_quotation_sent(
     quotation_id: str, body: MarkQuotationSentInput, user: UserPublic, *, sent_at: datetime | None = None,
+    expected_source: tuple[str, str | None] | None = None,
 ) -> Quotation:
     from db import client
     from services.followup_engine import schedule_sent_quotation_followup
@@ -1053,6 +1068,8 @@ async def _record_quotation_sent(
         doc_type = doc.get("doc_type") or "standard"
         if doc_type == "tiles_selection":
             raise HTTPException(409, "Move this selection to a quotation before marking it as sent.")
+        if expected_source is not None and expected_source != (doc.get("customer_id"), doc.get("updated_at")):
+            raise HTTPException(409, "This quotation changed. Reopen it before marking it as sent.")
         if doc.get("status") == "sent" or doc.get("sent_at"):
             return doc, False
         if doc.get("customer_outcome") or doc.get("status", "draft") not in {"draft", "pending_approval"}:
@@ -1112,6 +1129,9 @@ async def update_quotation(
     user: UserPublic = Depends(require_min_role("sales")),
 ):
     doc = await get_floor_scoped_or_404(db.quotations, quotation_id, user, not_found="Quotation not found", projection={"_id": 0})
+    is_sanitary = doc.get("floor_id") == SANITARY_FLOOR and (doc.get("doc_type") or "standard") == "standard"
+    if is_sanitary and body.customer_id is not None and body.customer_id != doc.get("customer_id"):
+        raise HTTPException(409, "Choose Replace Customer or Create New Copy to change this quotation's customer.")
     is_ground_tiles_doc = doc.get("doc_type") in TILES_DOC_TYPES and doc.get("floor_id") == TILES_FLOOR_ID
     is_ground_tiles_quote = is_ground_tiles_doc and doc.get("doc_type") == "tiles_quotation"
 
@@ -1120,6 +1140,7 @@ async def update_quotation(
             raise HTTPException(409, "Save quotation changes before marking it as sent.")
         return await _record_quotation_sent(
             quotation_id, MarkQuotationSentInput(expected_updated_at=body.expected_updated_at), user,
+            expected_source=(doc["customer_id"], doc.get("updated_at")) if is_sanitary else None,
         )
     if body.status == "draft" and (doc.get("sent_at") or doc.get("status") == "sent"):
         raise HTTPException(409, "A sent quotation cannot return to draft.")
@@ -1143,7 +1164,7 @@ async def update_quotation(
         update["customer_name"] = new_customer["name"]
         # Refresh the frozen phone snapshot to the new customer's phone unless
         # this same request is also explicitly setting one.
-        if body.phone_snapshot is None:
+        if body.phone_snapshot is None and not doc.get("customer_change_phone"):
             update["phone_snapshot"] = new_customer.get("phone")
 
     usage_product_ids: list[str] = []
@@ -1163,15 +1184,24 @@ async def update_quotation(
         # order exactly the same.
         products = await _quotation_catalog_products(items_typed, user, floor_id=doc.get("floor_id"))
         previous_by_id = {raw["id"]: raw for raw in doc.get("items", [])}
-        retained_ground_line_ids: set[str] = set()
+        retained_line_ids: set[str] = set()
         for it, p in zip(items_typed, products, strict=True):
+            old = previous_by_id.get(it.id)
+            same_line = bool(old and it.id not in retained_line_ids and old.get("product_id") == it.product_id
+                             and old.get("sku") == it.sku)
+            if same_line:
+                retained_line_ids.add(it.id)
             if not p:
                 p = await _manual_stock_line(it, user, floor_id=doc.get("floor_id"))
+            if not p and is_sanitary and same_line:
+                # A saved or copied snapshot remains editable after its
+                # catalog or manual-stock source is no longer available.
+                it.category_id = old.get("category_id")
+                continue
             if not p:
                 raise HTTPException(status_code=400, detail="One or more quotation products are unavailable on this quotation's floor.")
-            old = previous_by_id.get(it.id)
-            same_line = bool(old and it.id not in retained_ground_line_ids and old.get("product_id") == it.product_id
-                             and old.get("sku") == it.sku)
+            if not same_line:
+                _require_active_catalogue_brand(p)
             _apply_chemical_line_snapshot(it, p, doc.get("doc_type", "standard"), old if same_line else None)
             if is_ground_tiles_doc or p.get("floor_id") == TILES_FLOOR_ID:
                 if not same_line:
@@ -1181,7 +1211,6 @@ async def update_quotation(
                         _require_verified_tile_price(it, p)
                 elif is_ground_tiles_doc and old.get("quantity_unit") == "Sq. Ft.":
                     _require_tile_box_coverage(it)
-                retained_ground_line_ids.add(it.id)
             if not it.category_id:
                 it.category_id = p.get("category_id")
         for it, p in zip(items_typed, products, strict=True):
@@ -1345,12 +1374,19 @@ async def update_quotation(
                 rev.snapshot[key] = doc.get(key)
         update["revisions"] = revisions + [rev.model_dump()]
 
-    update["updated_at"] = datetime.now(timezone.utc).isoformat()
+    report_autosave = is_sanitary and body.silent and any(
+        doc.get(field) != value for field, value in update.items() if field not in {"ui_state", "collapsed_rooms"}
+    )
+    update["updated_at"] = now_iso()
     selector = {"id": quotation_id}
-    if body.expected_updated_at is not None:
+    if is_sanitary:
+        # Even legacy saves without a version must belong to the customer
+        # and quotation version read before validating the edit.
+        selector.update(floor_id=SANITARY_FLOOR, customer_id=doc["customer_id"], updated_at=doc.get("updated_at"))
+    elif body.expected_updated_at is not None:
         selector["updated_at"] = body.expected_updated_at
     result = await db.quotations.update_one(selector, {"$set": update})
-    if body.expected_updated_at is not None and result.matched_count != 1:
+    if (is_sanitary or body.expected_updated_at is not None) and result.matched_count != 1:
         raise HTTPException(status_code=409, detail="This quotation changed elsewhere. Reopen the saved quotation before applying your draft.")
 
     fresh = await db.quotations.find_one({"id": quotation_id}, {"_id": 0})
@@ -1362,7 +1398,14 @@ async def update_quotation(
     if usage_product_ids:
         asyncio.create_task(_track_product_usage(user.id, usage_product_ids))
 
-    # Activity logging (non-silent only — silent = autosave)
+    if report_autosave:
+        await log_event(
+            event_type="quotation.saved", entity_type="quotation", entity_id=quotation_id,
+            actor=user, floor_id=SANITARY_FLOOR, customer_id=doc.get("customer_id"), quotation_id=quotation_id,
+            summary="Quotation updated", created_at=update["updated_at"], latest=True,
+        )
+
+    # Explicit saves retain the existing detailed event and revision history.
     if not body.silent:
         events: list[tuple[str, str, dict]] = []
         prev_items = doc.get("items", [])
@@ -1616,6 +1659,52 @@ async def delete_quotation(
 
     async with await client.start_session() as session:
         return await session.with_transaction(operation, read_concern=ReadConcern("snapshot"), write_concern=WriteConcern("majority"))
+
+
+async def _change_quotation_customer(
+    quotation_id: str, body: ChangeQuotationCustomer, user: UserPublic, *, action: Literal["replace", "copy"],
+) -> Quotation | JSONResponse:
+    from db import client
+
+    if body.action != action:
+        raise HTTPException(422, "Choose the intended quotation action.")
+    if floor_scope_ids(user) != [SANITARY_FLOOR]:
+        raise HTTPException(404, "Quotation not found")
+    if action == "copy":
+        await authorize_staff_resource(user, method="GET", path=f"/api/quotations/{quotation_id}", floor_id=SANITARY_FLOOR)
+    cross_floor = body.customer_floor_id is not None and body.customer_floor_id != SANITARY_FLOOR
+    contact_method = "POST" if body.new_customer or cross_floor else "GET"
+    await authorize_staff_resource(user, method=contact_method, path="/api/customers", floor_id=SANITARY_FLOOR)
+    if cross_floor:
+        operation = "quotation-cross-floor-customer-link"
+        try:
+            async with admission(db, exclusive=True, operation=operation, scope=customer_record_scope(body.customer_id)):
+                result, changed = await change_quotation_customer(db, client, quotation_id, body, user)
+        except AdmissionBusy as error:
+            return await admission_busy_response(db, error, operation=operation, exclusive=True)
+    else:
+        result, changed = await change_quotation_customer(db, client, quotation_id, body, user)
+    if changed:
+        event_type = "quotation.duplicated" if action == "copy" else "quotation.customer_changed"
+        summary = "Quotation copied" if action == "copy" else "Quotation customer replaced"
+        await log_event(event_type=event_type, entity_type="quotation", entity_id=result.id,
+                        actor=user, floor_id=SANITARY_FLOOR, customer_id=result.customer_id, quotation_id=result.id,
+                        summary=summary, created_at=result.updated_at)
+    return result
+
+
+@router.post("/{quotation_id}/change-customer", response_model=Quotation)
+async def copy_quotation_for_customer(
+    quotation_id: str, body: ChangeQuotationCustomer, user: UserPublic = Depends(require_min_role("sales")),
+):
+    return await _change_quotation_customer(quotation_id, body, user, action="copy")
+
+
+@router.patch("/{quotation_id}/change-customer", response_model=Quotation)
+async def replace_quotation_customer(
+    quotation_id: str, body: ChangeQuotationCustomer, user: UserPublic = Depends(require_min_role("sales")),
+):
+    return await _change_quotation_customer(quotation_id, body, user, action="replace")
 
 
 @router.post("/{quotation_id}/duplicate", response_model=Quotation)
@@ -2077,7 +2166,7 @@ async def portal_pdf_revision(
     doc = await db.quotations.find_one({"id": quotation_id, "customer_id": cust.id}, {"_id": 0})
     if not doc:
         raise HTTPException(status_code=404, detail="Quotation not found")
-    rev = next((r for r in (doc.get("revisions") or []) if r.get("revision_no") == revision_no), None)
+    rev = next((r for r in portal_revisions(doc) if r.get("revision_no") == revision_no), None)
     if not rev:
         raise HTTPException(status_code=404, detail="Revision not found")
     snapshot = rev.get("snapshot") or {}
@@ -2413,7 +2502,7 @@ async def _quotation_recipient(doc: dict):
     )
     if not customer:
         raise HTTPException(status_code=404, detail="Customer not found")
-    return doc, customer, whatsapp_phone(customer.get("phone"))
+    return doc, customer, whatsapp_phone(doc.get("phone_snapshot") if doc.get("customer_change_phone") else customer.get("phone"))
 
 
 @router.post("/{quotation_id}/whatsapp-draft")

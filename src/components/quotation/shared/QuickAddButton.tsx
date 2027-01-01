@@ -15,7 +15,7 @@ import { toast } from "@/src/components/Toast";
 import { colors, radius } from "@/src/theme/tokens";
 
 type Props = {
-  onAdd: () => void;
+  onAdd: () => boolean | void;
   toastText?: string;
   idleLabel?: string;
   addedLabel?: string;
@@ -57,7 +57,7 @@ export function QuickAddButton({
     if (addLocked.current) return;
     addLocked.current = true;
     unlockTimer.current = setTimeout(() => { addLocked.current = false; }, DUPLICATE_TAP_MS);
-    onAdd();
+    if (onAdd() === false) return;
     Haptics.selectionAsync();
     if (toastText) toast.success(toastText);
     setJustAdded(true);

@@ -99,7 +99,7 @@ class Part(BaseModel):
 
 
 def _dto(job: dict) -> dict:
-    excluded = {"_id", "claim", "lease_until", "fingerprint", "preview_id", "missing_from_source"}
+    excluded = {"_id", "claim", "lease_until", "fingerprint", "preview_id", "missing_from_source", "source_archive_key"}
     return {"id": job["_id"], "preview_token": job.get("preview_id"),
             **{key: value for key, value in job.items() if key not in excluded}}
 
@@ -113,7 +113,7 @@ async def _grants(floor, user):
 
 async def _brand(floor, brand_id):
     brand = await scoped_brand(db, floor, brand_id=brand_id)
-    if not brand or removed_brand_document(brand):
+    if not brand or brand.get("catalog_archived_at") or removed_brand_document(brand):
         raise HTTPException(404, "Brand not found in this department.")
     return brand
 
@@ -142,8 +142,8 @@ def _workbook(data: bytes, filename: str) -> Response:
 @router.get("/options")
 async def options(floor_id: Floor, user: UserPublic = Depends(get_current_user)):
     grants = await _grants(floor_id, user)
-    brands = await db.brands.find({"floor_id": floor_id}, {"_id": 0, "id": 1, "name": 1, "slug": 1}).sort("name", 1).to_list(2000)
-    categories = await db.categories.find({"floor_id": floor_id},
+    brands = await db.brands.find({"floor_id": floor_id, "catalog_archived_at": None}, {"_id": 0, "id": 1, "name": 1, "slug": 1}).sort("name", 1).to_list(2000)
+    categories = await db.categories.find({"floor_id": floor_id, "catalog_archived_at": None},
         {"_id": 0, "id": 1, "name": 1, "brand_id": 1}).sort("name", 1).to_list(3000)
     return {"capabilities": sorted(grants), "brands": [brand for brand in brands if not removed_brand_document(brand)],
             "categories": categories, "part_bytes": jobs.PART_BYTES, "max_bytes": MAX_SOURCE_BYTES}
@@ -152,7 +152,7 @@ async def options(floor_id: Floor, user: UserPublic = Depends(get_current_user))
 @router.post("/brands")
 async def add_brand(floor_id: Floor, body: Name, user: UserPublic = Depends(get_current_user)):
     await require_capabilities(db, user.id, floor_id, "catalogue_brands")
-    brand = await get_or_create_brand(db, floor_id, body.name)
+    brand = await get_or_create_brand(db, floor_id, body.name, restore_archived=True)
     await catalog_service.refresh_after_product_creation()
     return brand
 
@@ -169,7 +169,7 @@ async def add_category(floor_id: Floor, body: NewCategory, user: UserPublic = De
 async def add_product(floor_id: Floor, body: NewProduct, user: UserPublic = Depends(get_current_user)):
     await require_capabilities(db, user.id, floor_id, "catalogue_products_add")
     brand = await _brand(floor_id, body.brand_id)
-    category = await db.categories.find_one({"id": body.category_id, "floor_id": floor_id,
+    category = await db.categories.find_one({"id": body.category_id, "floor_id": floor_id, "catalog_archived_at": None,
                                            "brand_id": {"$in": [None, brand["id"]]}})
     if not category:
         raise HTTPException(422, "Choose a category in the selected brand or department.")

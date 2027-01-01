@@ -7,9 +7,10 @@ import { space } from "@/src/design/tokens";
 import { useFloorAccess } from "@/src/hooks/use-floor-access";
 import type { CustomerMatch } from "@/src/components/HomeCustomerSearch";
 
-export function CustomerIdentityChoice({ name, phone, onSelect, onSeparate, onClose, autoContinueIfNoMatches, prefetched }: {
+export function CustomerIdentityChoice({ name, phone, onSelect, onSeparate, onClose, autoContinueIfNoMatches, prefetched, excludeCustomerId }: {
   name: string; phone: string; onSelect: (match: CustomerMatch) => void; onSeparate: (hasMatches: boolean) => void; onClose: () => void;
   autoContinueIfNoMatches?: boolean; prefetched?: CustomerMatch[];
+  excludeCustomerId?: string | null;
 }) {
   const [loadedRows, setRows] = useState<CustomerMatch[] | null>(null);
   const rows = prefetched ?? loadedRows;
@@ -46,7 +47,8 @@ export function CustomerIdentityChoice({ name, phone, onSelect, onSeparate, onCl
           {rows.map(row => <Surface key={row.id} style={{ gap: space.x2 }}>
             <Txt v="bodyMid">{row.name}</Txt>
             <Txt v="sub">{[row.phone, floorNames[row.floor_id], row.address].filter(Boolean).join(" · ")}</Txt>
-            <Button label={`Use ${row.name}`} variant="secondary" onPress={() => onSelect(row)} />
+            {row.id === excludeCustomerId ? <Txt v="sub">Current quotation customer</Txt>
+              : <Button label={`Use ${row.name}`} variant="secondary" onPress={() => onSelect(row)} />}
           </Surface>)}
         </>}
       <Button label={rows?.length ? "Create separate customer" : "Create customer"} variant={rows?.length ? "secondary" : "primary"} disabled={!rows} onPress={() => onSeparate(Boolean(rows?.length))} />

@@ -8,8 +8,9 @@ const references = [
 ];
 const customer = { id: 'reference-customer', name: 'Reference Buyer', phone: '9999999999', address: 'Synthetic project address' };
 
-async function fixture(page: Page, tiles: boolean) {
-  const path = tiles ? '/tiles/quotation?id=reference-document' : '/quotations/new?quotationId=reference-document';
+async function fixture(page: Page, tiles: boolean, newSanitaryDraft = false) {
+  const path = newSanitaryDraft ? '/quotations/new?productId=draft-product'
+    : tiles ? '/tiles/quotation?id=reference-document' : '/quotations/new?quotationId=reference-document';
   const floor = tiles ? 'ground-floor' : 'first-floor';
   await mockSession(page, path, false);
   await page.route('**/api/categories**', route => route.fulfill({ json: [] }));
@@ -32,6 +33,20 @@ async function fixture(page: Page, tiles: boolean) {
   };
   const saved: Record<string, unknown>[] = [];
   let reads = 0;
+  if (newSanitaryDraft) {
+    await page.route('**/api/products/draft-product', route => route.fulfill({ json: {
+      id: 'draft-product', sku: 'DRAFT-1', name: 'Draft product', price: 100, mrp: 100, stock: 1,
+      brand_id: 'draft-brand', category_id: 'draft-category', images: [], variants: [],
+    } }));
+    await page.route('**/api/quotations', route => {
+      expect(route.request().method()).toBe('POST');
+      expect(route.request().headers()['x-floor-id']).toBe(floor);
+      const payload = route.request().postDataJSON();
+      saved.push(payload);
+      document = { ...document, ...payload };
+      return route.fulfill({ json: document });
+    });
+  }
   await page.route(/\/api\/quotations\/reference-document(?:\?.*)?$/, route => {
     expect(route.request().headers()['x-floor-id']).toBe(floor);
     if (route.request().method() === 'GET') { reads++; return route.fulfill({ json: document }); }
@@ -66,8 +81,8 @@ async function tilesDetails(page: Page) {
   await expect(control).toBeVisible();
 }
 
-test('sanitary quotation associates the chosen existing profile from another floor', async ({ page }) => {
-  const state = await fixture(page, false);
+test('sanitary quotation draft associates the chosen existing profile from another floor', async ({ page }) => {
+  const state = await fixture(page, false, true);
   const source = { id: 'ground-contact', floor_id: 'ground-floor', name: 'Confirmed Ground contact', phone: '9888801234' };
   await page.route('**/api/customer-search/candidates?**', route => route.fulfill({ json: [source] }));
   const requests: Record<string, unknown>[] = [];
@@ -87,9 +102,13 @@ test('sanitary quotation associates the chosen existing profile from another flo
   const picker = page.getByRole('dialog', { name: 'Check for an existing customer' });
   await expect(picker).toBeVisible();
   expect(requests).toHaveLength(0);
+  expect(state.saved).toHaveLength(0);
   await picker.getByRole('button', { name: 'Use Confirmed Ground contact', exact: true }).click();
   await expect(page.getByTestId('compact-hdr-customer')).toContainText('Confirmed Ground contact');
-  await expect.poll(() => state.saved.some(payload => payload.customer_id === 'linked-sanitary-contact')).toBe(true);
+  await expect.poll(() => state.saved[0]).toMatchObject({
+    customer_id: 'linked-sanitary-contact',
+    items: [expect.objectContaining({ product_id: 'draft-product' })],
+  });
   expect(requests).toEqual([expect.objectContaining({ identity_source_customer_id: source.id, identity_source_floor_id: source.floor_id })]);
 });
 

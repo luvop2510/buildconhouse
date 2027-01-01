@@ -31,8 +31,9 @@ class _Quotations:
         self.document = document
 
     async def update_one(self, query, update):
-        assert query == {"id": self.document["id"]}
+        assert query == {key: self.document[key] for key in ("id", "floor_id", "customer_id", "updated_at")}
         self.document.update(update["$set"])
+        return SimpleNamespace(matched_count=1)
 
     async def find_one(self, query, *_args, **_kwargs):
         assert query == {"id": self.document["id"]}

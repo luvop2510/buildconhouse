@@ -6,6 +6,8 @@ from typing import Annotated
 from fastapi import HTTPException
 from pydantic import BaseModel, Field, StringConstraints, field_validator
 from pymongo.errors import DuplicateKeyError
+from pymongo.read_concern import ReadConcern
+from pymongo.write_concern import WriteConcern
 
 from catalog_policy import removed_brand_document
 from models import now_iso
@@ -62,13 +64,13 @@ async def require_catalog_scope(database, scope: dict) -> None:
     floor_id = scope["floor_id"]
     if scope["brand_id"] is not None:
         brand = await database.brands.find_one(
-            {"id": scope["brand_id"], "floor_id": floor_id}, {"_id": 0, "name": 1, "slug": 1},
+            {"id": scope["brand_id"], "floor_id": floor_id, "catalog_archived_at": None}, {"_id": 0, "name": 1, "slug": 1},
         )
         if not brand or removed_brand_document(brand):
             raise HTTPException(404, "Catalog brand not found on this floor")
     if scope["category_id"] is not None:
         category = await database.categories.find_one(
-            {"id": scope["category_id"], "floor_id": floor_id}, {"_id": 0, "id": 1},
+            {"id": scope["category_id"], "floor_id": floor_id, "catalog_archived_at": None}, {"_id": 0, "id": 1},
         )
         if not category:
             raise HTTPException(404, "Catalog category not found on this floor")
@@ -131,3 +133,119 @@ async def save_order(database, scope: dict, body: CatalogProductOrderUpdate, act
     if current.get("version") == version and current.get("product_ids") == product_ids:
         return version
     raise HTTPException(409, "The catalog order changed. Reload it before saving again.")
+
+
+CATEGORY_ORDER_PATH = "/catalog/category-order"
+
+
+class CatalogCategoryOrderUpdate(BaseModel):
+    expected_version: int = Field(ge=0, strict=True)
+    category_ids: list[Annotated[str, StringConstraints(min_length=1, max_length=200)]] = Field(
+        min_length=1, max_length=2000,
+    )
+
+    @field_validator("category_ids")
+    @classmethod
+    def unique_categories(cls, category_ids: list[str]) -> list[str]:
+        if len(set(category_ids)) != len(category_ids):
+            raise ValueError("Category IDs must be unique")
+        return category_ids
+
+
+def category_order_scope(floor_id: str, brand_id: str) -> dict:
+    return {"floor_id": floor_id, "brand_id": brand_id}
+
+
+async def read_category_order(database, scope: dict, session=None) -> dict:
+    return await database.catalog_category_orders.find_one(
+        {"_id": scope}, {"_id": 0, "version": 1, "category_ids": 1, "source_category_ids": 1}, session=session,
+    ) or {}
+
+
+def _ranked_category_ids(order: dict) -> list[str]:
+    return list(dict.fromkeys([*order.get("category_ids", []), *order.get("source_category_ids", [])]))
+
+
+def order_categories(categories: list[dict], order: dict) -> list[dict]:
+    ranks = {category_id: index for index, category_id in enumerate(_ranked_category_ids(order))}
+    return sorted(categories, key=lambda row: ranks.get(row["id"], len(ranks)))
+
+
+async def _update_grohe_category_ranks(database, scope, order, session):
+    ids = _ranked_category_ids(order)
+    if ids:
+        # Save ranks with the category order so browsing can use its normal
+        # catalogue queries on both the cached and larger-catalogue paths.
+        def rank_for(category, fallback):
+            return {"$let": {"vars": {"rank": {"$indexOfArray": [{"$literal": ids}, category]}},
+                             "in": {"$cond": [{"$gte": ["$$rank", 0]}, "$$rank", fallback]}}}
+
+        await database.products.update_many({
+            **scope, "active": True, "$or": [
+                {"grohe_source_order": {"$ne": None}, "category_id": {"$in": ids}},
+                {"catalog_entries.grohe_source_order": {"$ne": None}, "catalog_entries.category_id": {"$in": ids}},
+            ],
+        }, [{"$set": {
+            "grohe_category_order": rank_for("$category_id", "$grohe_category_order"),
+            "catalog_entries": {"$cond": [{"$isArray": "$catalog_entries"}, {"$map": {
+                "input": "$catalog_entries", "as": "entry", "in": {"$cond": [
+                    {"$ne": [{"$ifNull": ["$$entry.grohe_source_order", None]}, None]},
+                    {"$mergeObjects": ["$$entry", {"grohe_category_order": rank_for("$$entry.category_id", "$$entry.grohe_category_order")}]},
+                    "$$entry",
+                ]},
+            }}, "$$REMOVE"]},
+        }}], session=session)
+
+
+async def save_category_order(database, scope, body, actor_id, current_ids):
+    if set(body.category_ids) != set(current_ids):
+        raise HTTPException(409, "Categories changed. Reload the catalog before saving the order.")
+    collection = database.catalog_category_orders
+    version = body.expected_version + 1
+    values = {"version": version, "category_ids": body.category_ids, "updated_by": actor_id, "updated_at": now_iso()}
+
+    def already_saved(current):
+        return current.get("version") == version and current.get("category_ids") == body.category_ids
+
+    async def save(session):
+        current = await read_category_order(database, scope, session)
+        if already_saved(current):
+            return version
+        if current.get("version", 0) != body.expected_version:
+            raise HTTPException(409, "Category order changed. Reload the catalog before saving again.")
+        await collection.update_one({"_id": scope}, {"$set": values}, upsert=True, session=session)
+        await _update_grohe_category_ranks(database, scope, {**current, **values}, session)
+        return version
+
+    try:
+        async with await database.client.start_session() as session:
+            return await session.with_transaction(save, read_concern=ReadConcern("snapshot"),
+                                                  write_concern=WriteConcern("majority"))
+    except DuplicateKeyError:
+        if already_saved(await read_category_order(database, scope)):
+            return version
+        raise HTTPException(409, "Category order changed. Reload the catalog before saving again.") from None
+
+
+async def save_grohe_category_source_order(database, scope):
+    async def save(session):
+        rows = await database.products.aggregate([
+            {"$match": {**scope, "active": True}},
+            {"$unwind": {"path": "$catalog_entries", "preserveNullAndEmptyArrays": True}},
+            {"$project": {
+                "category": {"$ifNull": ["$catalog_entries.category_id", "$category_id"]},
+                "order": {"$ifNull": ["$catalog_entries.grohe_source_order", "$grohe_source_order"]},
+            }},
+            {"$match": {"order": {"$ne": None}}},
+            {"$group": {"_id": "$category", "first": {"$min": "$order"}}},
+            {"$sort": {"first": 1, "_id": 1}},
+        ], session=session).to_list(2001)
+        source_order = {"source_category_ids": [row["_id"] for row in rows]}
+        await database.catalog_category_orders.update_one(
+            {"_id": scope}, {"$set": source_order}, upsert=True, session=session,
+        )
+        order = await read_category_order(database, scope, session)
+        await _update_grohe_category_ranks(database, scope, order, session)
+
+    async with await database.client.start_session() as session:
+        await session.with_transaction(save, read_concern=ReadConcern("snapshot"), write_concern=WriteConcern("majority"))

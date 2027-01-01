@@ -20,13 +20,15 @@ from pymongo.errors import DuplicateKeyError
 
 from catalog_pipeline.isolated_parser import _stop_parser
 from catalog_pipeline.self_service_files import _header
-from catalog_policy import removed_brand_document
+from catalog_policy import MANUAL_CATALOG_SOURCE, removed_brand_document
 from db import db
 from media_storage import get_media_storage
+from media_storage.base import StorageObjectExists
 from media_storage.factory import private_bucket, public_bucket
 from models import Product, ProductMedia, now_iso
 from services import catalog_service
 from services.catalogue_changes import (
+    flag_unresolved_must_buy, prepare_grohe_rows, required_article_codes,
     LISTING_FIELDS, MATCH_FIELDS, RATE_FIELDS, applicable_categories, before_values, catalogue_price_changes, effective_mrp, get_or_create_brand, get_or_create_category,
     matching_products, new_product, preview_rows, resolve_reviewed_tile_identities, resolve_supplier_identities, save_preview, scoped_brand, slug_for,
 )
@@ -36,6 +38,7 @@ from services.mutation_scopes import CATALOG
 
 logger = logging.getLogger("forge.catalogue_management")
 PART_BYTES = 512 * 1024
+MEDIA_CONCURRENCY = 8
 LEASE = timedelta(minutes=6)
 UPLOAD_TTL = timedelta(days=2)
 WORK_PHASES = ("queued", "applying", "rolling_back")
@@ -76,13 +79,17 @@ async def store_part(job: dict, index: int, data: bytes) -> None:
 
 async def _assemble(job: dict, destination: Path) -> str:
     digest = sha256()
+    count = 0
+    parts = db.catalogue_import_parts.find({"job_id": job["_id"]}, {"_id": 0, "index": 1, "data": 1})
     with destination.open("wb") as target:
-        for index in range(number_of_parts(job)):
-            part = await db.catalogue_import_parts.find_one({"_id": part_id(job, index)}, {"data": 1})
-            if not part:
+        async for part in parts.sort("index", 1).batch_size(8):
+            if part["index"] != count:
                 raise ValueError("An uploaded file part has expired. Start a new upload.")
             target.write(part["data"])
             digest.update(part["data"])
+            count += 1
+    if count != number_of_parts(job):
+        raise ValueError("An uploaded file part has expired. Start a new upload.")
     return digest.hexdigest()
 
 
@@ -116,22 +123,38 @@ async def _extract(job: dict, directory: Path) -> dict:
     return result
 
 
-async def _stage_media(directory: Path, images: dict, used: set[str]) -> dict:
+async def _stage_media(directory: Path, images: dict, used: set[str], selector: dict | None = None) -> dict:
     if not used:
         return {}
     storage = get_media_storage()
     bucket = private_bucket()
-    stored = {}
-    for digest in sorted(used):
+    async def stage(digest):
         metadata = images[digest]
         data = (directory / digest).read_bytes()
         if sha256(data).hexdigest() != digest:
             raise ValueError("An extracted image failed its integrity check.")
         key = _asset_key(digest, metadata["mime"])
-        if not await storage.exists(bucket=bucket, key=key):
-            await storage.upload(bucket=bucket, key=key, data=data, content_type=metadata["mime"])
-        stored[digest] = {**metadata, "digest": digest, "storage_key": key,
-                          "size_bytes": len(data), "sha1": sha1(data).hexdigest()}
+        try:
+            await storage.upload(bucket=bucket, key=key, data=data, content_type=metadata["mime"], upsert=False)
+        except StorageObjectExists:
+            pass
+        return digest, {**metadata, "digest": digest, "storage_key": key,
+                        "size_bytes": len(data), "sha1": sha1(data).hexdigest()}
+
+    stored = {}
+    digests = sorted(used)
+    for start in range(0, len(digests), MEDIA_CONCURRENCY):
+        if selector and start % (MEDIA_CONCURRENCY * 8) == 0:
+            lease = await db.catalogue_imports.update_one(selector, {"$set": {"lease_until": now() + LEASE}})
+            if not lease.matched_count:
+                raise RuntimeError("Catalogue job claim is no longer current.")
+        outcomes = await asyncio.gather(*(stage(digest) for digest in digests[start:start + MEDIA_CONCURRENCY]),
+                                        return_exceptions=True)
+        for outcome in outcomes:
+            if isinstance(outcome, BaseException):
+                raise outcome
+            digest, metadata = outcome
+            stored[digest] = metadata
     return stored
 
 
@@ -143,7 +166,7 @@ def _asset_key(digest: str, mime: str) -> str:
 async def _audit_image_rows(job: dict, changes: list[dict], rows: list[dict], products: dict, images: dict) -> None:
     if job["operation"] not in {"images", "update", "sync"}:
         return
-    ready = [row for row in changes if row["action"] in {"image", "update"} and row["image_hashes"]]
+    ready = [row for row in changes if row["action"] in {"image", "update"} and row["image_hashes"] and not row.get("reviewed_grohe")]
     if not ready:
         return
     storage = get_media_storage()
@@ -191,8 +214,11 @@ async def _publish_media(assets: list[dict]) -> list[dict]:
             data = await storage.download(bucket=private_bucket(), key=key)
             if sha256(data).hexdigest() != asset["digest"]:
                 raise ValueError("An imported image failed its integrity check.")
-            uploaded = await storage.upload(bucket=bucket, key=key, data=data, content_type=asset["mime"])
-            url = uploaded.public_url
+            try:
+                uploaded = await storage.upload(bucket=bucket, key=key, data=data, content_type=asset["mime"], upsert=False)
+                url = uploaded.public_url
+            except StorageObjectExists:
+                url = storage.get_public_url(bucket=bucket, key=key)
         if not url:
             raise ValueError("Image storage did not return a catalogue URL.")
         published.append({**asset, "bucket": bucket, "public_url": url})
@@ -227,7 +253,7 @@ async def _read_workbook(job: dict, directory: Path) -> tuple[dict, dict]:
 async def _preview(job: dict, selector: dict, grants: set[str]) -> dict:
     floor_id = job["floor_id"]
     brand = await scoped_brand(db, floor_id, brand_id=job.get("brand_id"), name=job["brand_name"])
-    if brand and removed_brand_document(brand):
+    if brand and (brand.get("catalog_archived_at") or removed_brand_document(brand)):
         raise ValueError("This brand is no longer distributed.")
     if brand and not job.get("brand_id") and brand["name"].casefold() != job["brand_name"].casefold():
         raise ValueError("A different brand already uses this name or slug.")
@@ -238,6 +264,10 @@ async def _preview(job: dict, selector: dict, grants: set[str]) -> dict:
         result, remembered_mapping = await _read_workbook(job, directory)
         await db.catalogue_imports.update_one(selector, {"$set": {"stage": "validating", "lease_until": now() + LEASE}})
         rows = result["rows"]
+        source_rows = len(rows)
+        if (floor_id == "first-floor" and job["brand_name"].casefold() == "grohe"
+                and job["operation"] in {"add", "sync"} and job["filename"].casefold().endswith((".xlsx", ".csv"))):
+            rows = prepare_grohe_rows(rows)
         if brand and floor_id == "ground-floor" and job["operation"] != "prices":
             await resolve_reviewed_tile_identities(db, floor_id, brand["id"], rows)
         if brand:
@@ -250,11 +280,16 @@ async def _preview(job: dict, selector: dict, grants: set[str]) -> dict:
         categories = await applicable_categories(db, floor_id, brand["id"] if brand else None)
         preview_id = job["claim"]
         changes = preview_rows({**job, "_id": f"{job['_id']}:{preview_id}"}, rows, existing, categories, grants)
+        linked = set().union(*(required_article_codes(row) for row in changes))
+        if linked:
+            saved = await matching_products(db, floor_id, brand["id"], sorted(linked), "prices") if brand else {}
+            result["warnings"].extend(flag_unresolved_must_buy(changes, saved))
         await _audit_image_rows(job, changes, rows, existing, result["images"])
         allowed = [row for row in changes if row["action"] not in {"rejected", "unchanged"}]
         if any(row["image_hashes"] for row in allowed):
             await db.catalogue_imports.update_one(selector, {"$set": {"stage": "processing_images", "lease_until": now() + LEASE}})
-        staged = await _stage_media(directory, result["images"], {digest for row in allowed for digest in row["image_hashes"]})
+        staged = await _stage_media(directory, result["images"],
+                                    {digest for row in allowed for digest in row["image_hashes"]}, selector)
         for row, source in zip(changes, rows, strict=True):
             row.update(job_id=job["_id"], preview_id=preview_id)
             hashes = row.pop("image_hashes")
@@ -272,12 +307,13 @@ async def _preview(job: dict, selector: dict, grants: set[str]) -> dict:
         **remembered_mapping, "status": "preview", "stage": "ready", "preview_id": preview_id,
         "brand_id": brand["id"] if brand else None, "warnings": result["warnings"],
         "source_sha256": result["source_sha256"], "categories_to_create": len({
-            row["category"]["name"] for row in allowed if row.get("category") and not row["category"].get("id")
+            category["name"] for row in allowed for category in _preview_categories(row) if not category.get("id")
         }),
         "summary": dict(Counter(row["action"] for row in changes)),
         "mappings": result.get("mappings", []),
         "preview_counts": {
             "products_detected": len(changes),
+            "source_rows": source_rows,
             "existing_products": sum(bool(row["product_id"]) for row in changes),
             "new_variants": sum(row["new_variant"] for row in changes),
             "price_changes": sum(row["price_change"] for row in changes),
@@ -310,7 +346,7 @@ async def _add_assets(row: dict, product: dict, job: dict, session) -> tuple[lis
             dimensions.append(asset["public_url"])
             primary = False
         else:
-            primary = hero_key is None
+            primary = hero_key is None and not row.get("preserve_primary")
             if primary:
                 hero_key = asset["storage_key"]
             role = "hero" if primary else "gallery"
@@ -331,6 +367,46 @@ async def _add_assets(row: dict, product: dict, job: dict, session) -> tuple[lis
     return created_ids, fields
 
 
+def _preview_categories(row: dict) -> list[dict]:
+    return ([row["category"]] if row.get("category") else []) + [placement["category"] for placement in row.get("placements", [])]
+
+
+async def _placement_category(floor, brand, category, session):
+    if not category.get("id"):
+        return await get_or_create_category(db, floor, brand, category["name"], session)
+    current = await db.categories.find_one({"id": category["id"], "floor_id": floor, "catalog_archived_at": None,
+        "brand_id": {"$in": [None, brand["id"]]}}, session=session)
+    if not current:
+        raise HTTPException(409, "The selected category was removed.")
+    return current
+
+
+async def _grohe_entries(floor, brand, row, old, append, session):
+    entries = list(old.get("catalog_entries") or []) if append else []
+    if append and not entries:
+        category = await db.categories.find_one({"id": old["category_id"], "floor_id": floor}, {"name": 1}, session=session)
+        entries.append({"entry_id": f"existing:{old['id']}", "source_catalog": MANUAL_CATALOG_SOURCE,
+                        "sheet_name": "Existing catalog", "sheet_order": 0, "row_number": 1, "source_order": 0,
+                        "category_id": old["category_id"], "category_name": (category or {}).get("name", ""),
+                        **{key: old[key] for key in LISTING_FIELDS if key in old}})
+    urls = {asset["digest"]: asset["public_url"] for asset in row["assets"] if asset["role"] != "dimension"}
+    categories = {}
+    saved_placements = {(entry.get("source_catalog"), entry.get("entry_id")) for entry in entries}
+    for placement in row["placements"]:
+        entry = placement["entry"]
+        if (entry["source_catalog"], entry["entry_id"]) in saved_placements:
+            raise HTTPException(409, "This supplier row already identifies a different saved listing. Review the workbook before replacing it.")
+        category = placement["category"]
+        key = category.get("id") or category["name"]
+        if key not in categories:
+            categories[key] = await _placement_category(floor, brand, category, session)
+        category = categories[key]
+        image_url = next((urls[digest] for digest in placement["image_hashes"] if digest in urls), None)
+        entries.append({**entry, "category_id": category["id"], "category_name": category["name"],
+                        **({"image_url": image_url} if image_url else {})})
+    return entries
+
+
 async def _apply_row(job: dict, selector: dict, row: dict, brand: dict, session):
     await _fence(selector, session)
     floor = job["floor_id"]
@@ -341,7 +417,8 @@ async def _apply_row(job: dict, selector: dict, row: dict, brand: dict, session)
     old = await db.products.find_one(identity, projection, session=session)
     is_new = row["action"] == "add"
     if (is_new and old) or (not is_new and (
-        not old or old.get("active") is False or old["id"] != row["product_id"]
+        not old or (old.get("active") is False and row["delta"].get("active") is not True)
+        or old["id"] != row["product_id"]
         or old.get("updated_at") != row["expected_updated_at"]
         or old.get("catalog_version") != row.get("expected_version")
         or is_price and "mrp" in row["delta"] and effective_mrp(old) != row["previous_mrp"]
@@ -352,6 +429,8 @@ async def _apply_row(job: dict, selector: dict, row: dict, brand: dict, session)
         }}, session=session)
         return
     delta = dict(row["delta"])
+    if delta.get("active") is False:
+        delta["grohe_catalogue_retired_at"] = (old or {}).get("grohe_catalogue_retired_at") or now_iso()
     if delta.get("concealed_skus"):
         delta["concealed_sku"] = delta["concealed_skus"][0]
         delta["must_buy_concealed"] = True
@@ -365,29 +444,33 @@ async def _apply_row(job: dict, selector: dict, row: dict, brand: dict, session)
         delta["accessory_ids"] = [by_sku[sku] for sku in dict.fromkeys(accessory_skus)]
     category = row.get("category")
     if category:
-        category_id = category.get("id")
-        if category_id:
-            current = await db.categories.find_one({"id": category_id, "floor_id": floor,
-                "brand_id": {"$in": [None, brand["id"]]}}, session=session)
-            if not current:
-                raise HTTPException(409, "The selected category was removed.")
-        else:
-            current = await get_or_create_category(db, floor, brand, category["name"], session)
-            category_id = current["id"]
+        current = await _placement_category(floor, brand, category, session)
+        category_id = current["id"]
         delta["category_id"] = category_id
-    if old and old.get("catalog_entries"):
+    append_placements = bool(old and old.get("active") is not False and job["operation"] == "add")
+    if old and delta.get("active") is True and old.get("active") is False:
+        # This SKU is returning in the reviewed full workbook. Its old catalogue
+        # placements must no longer override the new category or current price.
+        delta.update(catalog_entries=[], catalog_source=MANUAL_CATALOG_SOURCE,
+                     catalog_deleted_at=None, catalog_deleted_by=None)
+    elif old and old.get("catalog_entries") and not row.get("placements"):
         listing = {key: delta[key] for key in LISTING_FIELDS & delta.keys()}
         if category:
             listing.update(category_id=category_id, category_name=current["name"])
         if listing:
             delta["catalog_entries"] = [{**entry, **listing} for entry in old["catalog_entries"]]
+    if row.get("placements"):
+        delta["catalog_entries"] = await _grohe_entries(floor, brand, row, old, append_placements, session)
+        if not append_placements:
+            delta.update(catalog_mrp_override=False, catalog_mrp_only_override=False, catalog_offer_override=False,
+                         concealed_part=None, concealed_sku=None, concealed_skus=[], must_buy_concealed=False)
     if is_new:
         product = new_product(floor, brand["id"], delta.pop("category_id"), row["sku"], delta)
     else:
         product = {**old, **delta}
         if not is_price:
             Product.model_validate(product)
-    ids, media_delta = await _add_assets(row, product, job, session)
+    ids, media_delta = await _add_assets({**row, "preserve_primary": append_placements}, product, job, session)
     delta.update(media_delta)
     if not is_new:
         delta = {key: value for key, value in delta.items() if old.get(key) != value}
@@ -401,6 +484,8 @@ async def _apply_row(job: dict, selector: dict, row: dict, brand: dict, session)
         changes["catalog_price_updated_at"] = changed_at
     previous, absent = before_values(old or {}, {**delta, **changes})
     if is_new:
+        if retired_at := delta.get("grohe_catalogue_retired_at"):
+            product["grohe_catalogue_retired_at"] = retired_at
         await db.products.insert_one({**product, **media_delta, **changes, "catalog_version": version}, session=session)
     else:
         await db.products.update_one(identity, {"$set": {**delta, **changes, "catalog_version": version}}, session=session)
@@ -444,6 +529,8 @@ async def _apply(job: dict, selector: dict, *, undo: bool) -> dict:
     required = ("catalogue_rollback",) if undo else OPERATION_PERMISSIONS[job["operation"]]
     grants = await require_capabilities(db, actor, job["floor_id"], *required)
     brand = await scoped_brand(db, job["floor_id"], brand_id=job.get("brand_id"), name=job["brand_name"])
+    if brand and not undo and brand.get("catalog_archived_at"):
+        raise HTTPException(409, "The selected brand is archived.")
     if not brand and not undo:
         if not job.get("create_brand") or job.get("brand_id"):
             raise HTTPException(409, "The previewed brand is no longer available.")
@@ -463,6 +550,23 @@ async def _apply(job: dict, selector: dict, *, undo: bool) -> dict:
         pending = {**filters, "outcome": "applied", "rollback": {"$exists": False}}
     else:
         pending = {**filters, "action": {"$nin": ["rejected", "unchanged"]}, "outcome": {"$exists": False}}
+    media_slots = asyncio.Semaphore(MEDIA_CONCURRENCY)
+
+    async def prepare_assets(row):
+        extras = set()
+        if row.get("assets"):
+            extras.add("catalogue_images")
+        if any(not category.get("id") for category in _preview_categories(row)):
+            extras.add("catalogue_categories")
+        if row["action"] != "add" and (row.get("price_change") or RATE_FIELDS & row["delta"].keys()):
+            extras.add("catalogue_prices")
+        if not extras <= grants:
+            raise HTTPException(403, "Permission changed since the preview.")
+        if not row.get("assets"):
+            return []
+        async with media_slots:
+            return await _publish_media(row["assets"])
+
     index = -1
     while True:
         rows = await db.catalogue_import_rows.find({**pending, "index": {"$gt": index}}).sort("index", 1).limit(20).to_list(20)
@@ -470,21 +574,20 @@ async def _apply(job: dict, selector: dict, *, undo: bool) -> dict:
             break
         grants = await require_capabilities(db, actor, job["floor_id"], *required)
         async with admission(db, operation="catalogue-management", scope=CATALOG):
-            for row in rows:
+            if not undo and not await db.brands.find_one({
+                "id": brand["id"], "floor_id": job["floor_id"], "catalog_archived_at": None,
+            }, {"_id": 1}):
+                raise HTTPException(409, "The selected brand was removed from the catalogue.")
+            assets_by_row = ([None] * len(rows) if undo else await asyncio.gather(
+                *(prepare_assets(row) for row in rows), return_exceptions=True,
+            ))
+            for row, assets in zip(rows, assets_by_row, strict=True):
                 try:
                     if undo:
                         await finish_on_cancel(_with_transaction(lambda session: _undo_row(job, selector, row, session)))
                     else:
-                        extras = set()
-                        if row.get("assets"):
-                            extras.add("catalogue_images")
-                        if row.get("category") and not row["category"].get("id"):
-                            extras.add("catalogue_categories")
-                        if row["action"] != "add" and (row.get("price_change") or RATE_FIELDS & row["delta"].keys()):
-                            extras.add("catalogue_prices")
-                        if not extras <= grants:
-                            raise HTTPException(403, "Permission changed since the preview.")
-                        assets = await _publish_media(row["assets"]) if row.get("assets") else []
+                        if isinstance(assets, BaseException):
+                            raise assets
                         await finish_on_cancel(_with_transaction(lambda session: _apply_row(job, selector, {**row, "assets": assets}, brand, session)))
                 except (HTTPException, DuplicateKeyError, ValueError) as exc:
                     message = exc.detail if isinstance(exc, HTTPException) else "The change conflicts with current catalogue data."
@@ -493,6 +596,12 @@ async def _apply(job: dict, selector: dict, *, undo: bool) -> dict:
                     }})
                 index = row["index"]
         await db.catalogue_imports.update_one(selector, {"$set": {"processed_through": index, "lease_until": now() + LEASE}})
+    if (job["floor_id"] == "first-floor" and brand["slug"] == "grohe" and job["operation"] in {"add", "sync"}
+            and job["filename"].casefold().endswith((".xlsx", ".csv"))):
+        from services.catalog_product_order import category_order_scope, save_grohe_category_source_order
+
+        async with admission(db, operation="catalogue-management", scope=CATALOG):
+            await save_grohe_category_source_order(db, category_order_scope(job["floor_id"], brand["id"]))
     if job["operation"] == "prices" and not await db.catalogue_import_rows.count_documents(
         {**filters, "outcome": "applied", "delta.specs": {"$exists": True}}, limit=1,
     ):

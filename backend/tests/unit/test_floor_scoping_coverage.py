@@ -43,6 +43,7 @@ SCOPING_HELPERS = {
     "accessible_floor_ids",
     "_payment_scope_query",
     "_record_quotation_sent",  # scoped quotation read before the transactional write
+    "_change_quotation_customer",  # exact Sanitary scope on source, target customer and repeat receipt
     "_selected_followup_or_404",  # checks the stored floor against the selected department
     "_tile_draft_receipt_id",  # requires Ground Floor access and binds actor/floor into the receipt key
     "_floor_scoped_catalogue_job",  # exact job/floor match plus current actor grants and ownership

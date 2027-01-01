@@ -31,6 +31,10 @@ CUSTOMER_WRITES = {("PATCH", ()), ("POST", ("send-invite",)), ("POST", ("reset-p
 WALKIN_SCOPE_WRITES = {("PATCH", ()), ("PATCH", ("reassign",)), ("POST", ("visit-showroom",))}
 
 
+def customer_record_scope(identity):
+    return _record("customers", identity)
+
+
 def quotation_deletion_scope(identity):
     return _record("quotations", identity, *QUOTATION_GRAPH_RELATED)
 
@@ -69,6 +73,9 @@ def classify_http_mutation(scope):
         # Uploads, confirmations and retries only touch import metadata here.
         # The worker separately admits the actual catalogue writes.
         return False, _keys("catalogue-imports")
+
+    if resource == "brands" and method == "DELETE" and identity and not subpath:
+        return True, _keys("catalog", "stock")
 
     if resource in {"categories", "brands", "products", "families", "media", "catalog"}:
         # Category membership, variants and related product IDs may be
@@ -112,6 +119,11 @@ def classify_http_mutation(scope):
             return True, quotation_deletion_scope(identity)
         if method == "GET" and subpath == ("pdf",):
             return False, _record("quotations", identity)
+        if method in {"PATCH", "POST"} and subpath == ("change-customer",):
+            # Replacement fences orders, stock, shares and follow-ups through
+            # their quotation scope. An explicit cross-floor selection also
+            # reserves its exact source customer inside the handler.
+            return method == "PATCH", _record("quotations", identity)
         if method == "PATCH" and not subpath:
             # The PATCH body can add products. Category/product deletion must
             # fence that validation, while deleting another quote needn't.

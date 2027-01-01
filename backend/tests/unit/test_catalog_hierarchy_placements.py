@@ -1,5 +1,6 @@
 """Visible catalog sections and fallback choices stay reachable."""
 import asyncio
+from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
@@ -49,7 +50,18 @@ def test_each_workbook_section_is_exposed_once_in_hierarchy(snapshot):
     assert {r["category_product_count"] for r in rows} == {3}
 
 
-def test_hierarchy_api_category_counts_distinct_skus_across_overlapping_sections(snapshot):
+def test_hierarchy_api_category_counts_distinct_skus_across_overlapping_sections(snapshot, monkeypatch):
+    def find_category_orders(query):
+        assert query == {"_id.brand_id": {"$in": ["grohe"]}, "_id.floor_id": {"$in": ["first-floor"]}}
+
+        async def results():
+            yield {"_id": {"floor_id": "first-floor", "brand_id": "grohe"}, "category_ids": ["showers"]}
+
+        return results()
+
+    monkeypatch.setattr(catalog_routes, "db", SimpleNamespace(
+        catalog_category_orders=SimpleNamespace(find=find_category_orders),
+    ))
     user = UserPublic(id="owner", email="owner@example.test", full_name="Owner", role="owner", active_floor_id="first-floor")
     tree = asyncio.run(catalog_routes.catalog_hierarchy(user))["tree"]
     assert tree[0]["product_count"] == 3

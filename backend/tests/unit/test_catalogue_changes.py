@@ -185,3 +185,49 @@ async def test_supplier_family_blocks_archived_match_without_blocking_unrelated_
     assert [row["sku"] for row in rows] == ["ARCHIVED", "LUMI", "OTHER"]
     assert rows[0]["family_category_id"] == rows[1]["family_category_id"] == "tiles"
     assert rows[0]["fields"]["family_key"] == rows[1]["fields"]["family_key"] == "dimore:fior-di-pesco"
+
+
+def test_reviewed_grohe_catalogue_keeps_repeat_article_placements_and_category_order():
+    from services.catalogue_changes import prepare_grohe_rows
+
+    def grohe(sku, category, name, article=None, row=3):
+        fields = {"name": name, "category": category, "mrp": 190, "finish": "Chrome"}
+        if article:
+            fields.update(must_buy_skus=[article], must_buy_groups=[{"label": "Concealed", "skus": [article]}])
+        return {**source(sku, fields, row=row), "sheet": category, "reviewed_source": "grohe_mrp_2026_27"}
+
+    rows = prepare_grohe_rows([
+        grohe("B", "BAU LINE", "B"), grohe("1", "SHOWERS", "Cascade", "CASCADE"),
+        grohe("1", "SHOWERS", "Rainfall", "RAINFALL", row=4),
+        grohe("R", "CONCEALED BODY", "Rough-in"),
+        grohe("R", "WALL MOUNTED", "Rough-in"),
+    ])
+    assert [row["sku"] for row in rows] == ["R", "1", "B"]
+    job = {"_id": "grohe", "operation": "add", "floor_id": "first-floor", "brand_name": "Grohe",
+           "create_categories": True}
+    plans = preview_rows(job, rows, {}, {}, {"catalogue_categories"})
+    assert [plan["action"] for plan in plans] == ["add"] * 3
+    assert [placement["category"]["name"] for placement in plans[0]["placements"]] == [
+        "CONCEALED BODY", "WALL MOUNTED",
+    ]
+    assert [placement["entry"]["must_buy_groups"][0]["skus"] for placement in plans[1]["placements"]] == [
+        ["CASCADE"], ["RAINFALL"],
+    ]
+
+
+def test_reviewed_grohe_add_extends_existing_sku_with_new_placement_and_leaves_current_fields():
+    from services.catalogue_changes import prepare_grohe_rows
+
+    row = {
+        **source("R", {"name": "Rough-in", "category": "WALL MOUNTED", "mrp": 140, "finish": "Chrome"}),
+        "reviewed_source": "grohe_mrp_2026_27",
+    }
+    rows = prepare_grohe_rows([row])
+    job = {"_id": "grohe", "operation": "add", "floor_id": "first-floor", "brand_name": "Grohe"}
+    old = current("R", finish="Chrome")
+    existing = {"concealed body": {"id": "cat", "name": "CONCEALED BODY"},
+                "wall mounted": {"id": "wall", "name": "WALL MOUNTED"}}
+    plan, = preview_rows(job, rows, {"R": old}, existing, set())
+    assert plan["action"] == "update"
+    assert plan["delta"] == {}
+    assert plan["placements"][0]["category"]["id"] == "wall"

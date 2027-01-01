@@ -3,7 +3,7 @@
 // both quick-add; both flash the same success confirmation (row tint + toast)
 // so the feedback is identical regardless of which hit-target the user used.
 import * as Haptics from "expo-haptics";
-import { catalogAvailability, defaultIncludedParts, productConcealedPart } from "../helpers/concealedParts";
+import { catalogAvailability, defaultIncludedParts, mustBuyGroups, productConcealedPart } from "../helpers/concealedParts";
 import { memo, useEffect, useMemo, useRef, useState } from "react";
 import { Pressable, StyleSheet, View } from "react-native";
 import { Text } from "@/src/components/AppText";
@@ -21,7 +21,7 @@ import { catalogPriceUnknown } from "../helpers/catalogSource";
 
 type Props = {
   product: Product;
-  onQuickAdd: (p: Product, v?: ProductVariant) => void;
+  onQuickAdd: (p: Product, v?: ProductVariant) => boolean | void;
   onLongPress?: (p: Product) => void;
   onOpenDetails?: (p: Product) => void;
 };
@@ -31,7 +31,8 @@ const ROW_FLASH_MS = 700;
 function PickerCardImpl({ product, onQuickAdd, onLongPress, onOpenDetails }: Props) {
   const [rowFlash, setRowFlash] = useState(false);
   const [chosenVariant, setSelectedVariant] = useState<ProductVariant | null>(null);
-  const selectedVariant = chosenVariant ? product.variants?.find((variant) => variant.id === chosenVariant.id && variant.sku === chosenVariant.sku) ?? chosenVariant : null;
+  const selectedVariant = chosenVariant ? product.variants?.find(variant => variant.id === chosenVariant.id
+    && variant.sku === chosenVariant.sku && variant.listing_id === chosenVariant.listing_id) ?? chosenVariant : null;
   const flashTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   useEffect(() => () => { if (flashTimer.current) clearTimeout(flashTimer.current); }, []);
 
@@ -46,7 +47,7 @@ function PickerCardImpl({ product, onQuickAdd, onLongPress, onOpenDetails }: Pro
       onOpenDetails?.(selectedVariant ? { ...product, ...selectedVariant, id: selectedVariant.id || product.id, name: selectedVariant.name || product.name, price_unknown: true } : product);
       return;
     }
-    onQuickAdd(product, selectedVariant ?? undefined);
+    if (onQuickAdd(product, selectedVariant ?? undefined) === false) return;
     Haptics.selectionAsync();
     const finish = selectedVariant ? variantDescriptor(selectedVariant) : "";
     toast.success(`${product.name}${finish ? ` · ${finish}` : ""} added to quotation`);
@@ -60,6 +61,7 @@ function PickerCardImpl({ product, onQuickAdd, onLongPress, onOpenDetails }: Pro
   const hasAutomaticPart = defaultIncludedParts(product, selectedVariant).length > 0;
   const availability = catalogAvailability(product, selectedVariant);
   const hasConcealedPart = !!productConcealedPart(product, selectedVariant)?.sku;
+  const requiredGroups = mustBuyGroups(product, selectedVariant);
 
   return (
     <View style={{ gap: 6 }}>
@@ -85,9 +87,12 @@ function PickerCardImpl({ product, onQuickAdd, onLongPress, onOpenDetails }: Pro
           {selectedImages.isFallback && selectedImages.images.length > 0 ? (
             <Text style={type.caption}>Representative photo</Text>
           ) : null}
-          {(hasAutomaticPart || hasConcealedPart) ? (
+          {(hasAutomaticPart || hasConcealedPart || requiredGroups.length > 0) ? (
             <Text testID={`automatic-parts-${product.id}`} style={styles.automaticPart} numberOfLines={1}>
-              {hasAutomaticPart ? "Seat cover added automatically" : "Concealed part added automatically"}
+              {requiredGroups.some(group => !group.options.length) ? "Required accessories unavailable"
+                : requiredGroups.some(group => group.options.length > 1) ? "Choose required accessories"
+                : requiredGroups.length > 0 ? "Required accessories included"
+                : hasAutomaticPart ? "Seat cover added automatically" : "Concealed part added automatically"}
             </Text>
           ) : null}
         </View>
@@ -108,6 +113,7 @@ function PickerCardImpl({ product, onQuickAdd, onLongPress, onOpenDetails }: Pro
           Haptics.selectionAsync();
         }}
         activeSku={selectedVariant?.sku ?? product.sku}
+        activeListing={selectedVariant?.listing_id ?? product.listing_id}
       />
     </View>
   );

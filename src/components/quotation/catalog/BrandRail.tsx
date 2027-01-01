@@ -13,8 +13,9 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Platform, ActivityIndicator, Pressable, ScrollView, StyleSheet, View } from "react-native";
 import { Text, TextInput } from "@/src/components/AppText";
 
-import { catalogReferences } from "@/src/services/catalogService";
+import { catalogReferences, getCatalogCategoryOrder, saveCatalogCategoryOrder, type CatalogCategoryOrder } from "@/src/services/catalogService";
 import { storage } from "@/src/utils/storage";
+import { toast } from "@/src/components/Toast";
 import { colors, radius, spacing } from "@/src/theme/tokens";
 import { color as ds } from "@/src/design/tokens";
 import { supplierLogoFor } from "@/src/design/BrandLogo";
@@ -28,8 +29,12 @@ export function BrandRail({ collapsed = false, onToggleCollapsed, compact = fals
   const [expanded, setExpanded] = useState<string | null>(null);
   const [catCache, setCatCache] = useState<Record<string, Category[]>>({});
   const [catOrder, setCatOrder] = useState<Record<string, string[]>>({});
+  const [sharedOrder, setSharedOrder] = useState<Record<string, CatalogCategoryOrder>>({});
+  const pendingCategorySort = useRef(new Set<string>());
+  const [savingBrand, setSavingBrand] = useState<string | null>(null);
   const [draggingCategory, setDraggingCategory] = useState<string | null>(null);
   const [categoryError, setCategoryError] = useState<string | null>(null);
+  const [orderErrors, setOrderErrors] = useState<string[]>([]);
   const categoryGeneration = useRef(0);
   const categoryControllers = useRef<Set<AbortController>>(new Set());
   const [loadingBrandId, setLoadingBrandId] = useState<string | null>(null);
@@ -51,9 +56,12 @@ export function BrandRail({ collapsed = false, onToggleCollapsed, compact = fals
     controllers.clear();
     fetchedRef.current.clear();
     setCatCache({});
+    setSharedOrder({});
+    setSavingBrand(null);
     setExpanded(null);
     setLoadingBrandId(null);
     setCategoryError(null);
+    setOrderErrors([]);
     return () => {
       categoryGeneration.current += 1;
       for (const controller of controllers) controller.abort();
@@ -61,13 +69,43 @@ export function BrandRail({ collapsed = false, onToggleCollapsed, compact = fals
     };
   }, [b.activeFloorId]);
 
-  const reorderCategories = (brandId: string, sourceId: string, targetId: string, placement: "before" | "after" = "before") => {
+  const usesSharedOrder = useCallback((brandId: string) => b.activeFloorId === "first-floor"
+    && b.brands.some(brand => brand.id === brandId && (brand.slug || brand.name).toLowerCase() === "grohe"),
+  [b.activeFloorId, b.brands]);
+
+  const reorderCategories = async (brandId: string, sourceId: string, targetId: string, placement: "before" | "after" = "before") => {
     const source = catCache[brandId] || [];
-    const current = catOrder[brandId] || source.map((category) => category.id);
+    const shared = usesSharedOrder(brandId);
+    const saved = sharedOrder[brandId];
+    if (shared && (!saved?.can_reorder || pendingCategorySort.current.has(brandId))) return;
+    const current = (shared ? saved.category_ids : catOrder[brandId]) || source.map((category) => category.id);
     const ordered = [...current.filter((id) => source.some((category) => category.id === id)), ...source.map((category) => category.id).filter((id) => !current.includes(id))];
     if (!ordered.includes(sourceId) || !ordered.includes(targetId) || sourceId === targetId) return;
     const next = ordered.filter((id) => id !== sourceId);
     next.splice(next.indexOf(targetId) + (placement === "after" ? 1 : 0), 0, sourceId);
+    if (shared) {
+      const generation = categoryGeneration.current;
+      pendingCategorySort.current.add(brandId);
+      setSavingBrand(brandId);
+      try {
+        const result = await saveCatalogCategoryOrder(b.activeFloorId, brandId, saved.version, next);
+        if (generation === categoryGeneration.current) {
+          setSharedOrder(old => ({ ...old, [brandId]: { ...saved, version: result.version, category_ids: next } }));
+          b.retryCategories();
+        }
+      } catch {
+        if (generation === categoryGeneration.current) {
+          toast.error("Could not save the category order. Reopen the brand to refresh it.");
+          fetchedRef.current.delete(brandId);
+          setSharedOrder(old => ({ ...old, [brandId]: { ...saved, can_reorder: false } }));
+          setOrderErrors(current => current.includes(brandId) ? current : [...current, brandId]);
+        }
+      } finally {
+        pendingCategorySort.current.delete(brandId);
+        if (generation === categoryGeneration.current) setSavingBrand(null);
+      }
+      return;
+    }
     setCatOrder((old) => {
       const updated = { ...old, [brandId]: next };
       void storage.setItem("forge.quotation.category-order", JSON.stringify(updated));
@@ -91,9 +129,27 @@ export function BrandRail({ collapsed = false, onToggleCollapsed, compact = fals
     const controller = new AbortController();
     categoryControllers.current.add(controller);
     try {
-      const cats = await catalogReferences.categories<Category[]>(brandId, { floorId: b.activeFloorId, signal: controller.signal });
-      if (generation === categoryGeneration.current) setCatCache((cur) => ({ ...cur, [brandId]: cats }));
+      const options = { floorId: b.activeFloorId, signal: controller.signal };
+      const orderRequest = usesSharedOrder(brandId)
+        ? getCatalogCategoryOrder(b.activeFloorId, brandId, controller.signal).catch(() => null) : null;
+      const cats = await catalogReferences.categories<Category[]>(brandId, options);
+      if (generation !== categoryGeneration.current) return;
+      setCatCache(current => ({ ...current, [brandId]: cats }));
+      setLoadingBrandId(current => current === brandId ? null : current);
+      if (orderRequest) {
+        const order = await orderRequest;
+        if (generation !== categoryGeneration.current) return;
+        if (order) {
+          setSharedOrder(current => ({ ...current, [brandId]: order }));
+          setOrderErrors(current => current.filter(id => id !== brandId));
+        } else {
+          fetchedRef.current.delete(brandId);
+          setSharedOrder(current => current[brandId] ? { ...current, [brandId]: { ...current[brandId], can_reorder: false } } : current);
+          setOrderErrors(current => current.includes(brandId) ? current : [...current, brandId]);
+        }
+      }
     } catch (error: any) {
+      controller.abort();
       if (generation === categoryGeneration.current) {
         fetchedRef.current.delete(brandId); // allow a retry on next tap
         if (error?.name !== "AbortError") setCategoryError(brandId);
@@ -102,7 +158,7 @@ export function BrandRail({ collapsed = false, onToggleCollapsed, compact = fals
       categoryControllers.current.delete(controller);
       if (generation === categoryGeneration.current) setLoadingBrandId((cur) => (cur === brandId ? null : cur));
     }
-  }, [b.activeFloorId]);
+  }, [b.activeFloorId, usesSharedOrder]);
 
   const onTapBrand = useCallback((brandId: string) => {
     b.setSelectedBrandId(brandId);
@@ -192,9 +248,11 @@ export function BrandRail({ collapsed = false, onToggleCollapsed, compact = fals
         {filteredBrands.map((br) => {
           const on = b.selectedBrandIds.includes(br.id);
           const isOpen = expanded === br.id;
+          const shared = usesSharedOrder(br.id);
+          const canReorder = (!shared || sharedOrder[br.id]?.can_reorder) && savingBrand !== br.id;
+          const categoryIds = (shared ? sharedOrder[br.id]?.category_ids : catOrder[br.id]) ?? [];
           const cats = [...(catCache[br.id] || [])].sort((left, right) => {
-            const order = catOrder[br.id] || [];
-            const a = order.indexOf(left.id), b = order.indexOf(right.id);
+            const a = categoryIds.indexOf(left.id), b = categoryIds.indexOf(right.id);
             return (a < 0 ? Number.MAX_SAFE_INTEGER : a) - (b < 0 ? Number.MAX_SAFE_INTEGER : b);
           });
           return (
@@ -231,13 +289,14 @@ export function BrandRail({ collapsed = false, onToggleCollapsed, compact = fals
               </Pressable>
 
               {!collapsed && isOpen ? (
-                loadingBrandId === br.id ? (
+                loadingBrandId === br.id && !catCache[br.id] ? (
                   <View style={{ paddingVertical: 10, alignItems: "center" }}>
                     <ActivityIndicator size="small" color={ds.brass} />
                   </View>
                 ) : (
                   <View style={styles.catGroup} testID={`rail-cats-${br.name}`}>
                     {categoryError === br.id ? <Pressable accessibilityRole="button" accessibilityLabel={`Retry ${br.name} categories`} testID={`rail-categories-retry-${br.id}`} onPress={() => ensureCategories(br.id)} style={styles.catItem}><Text style={styles.catLabel}>Could not load categories · Retry</Text></Pressable> : null}
+                    {categoryError !== br.id && orderErrors.includes(br.id) ? <Pressable accessibilityRole="button" accessibilityLabel={`Retry ${br.name} category order`} testID={`rail-category-order-retry-${br.id}`} onPress={() => ensureCategories(br.id)} style={styles.catItem}><Text style={styles.catLabel}>Could not load category order · Retry</Text></Pressable> : null}
                     <Pressable
                       accessibilityRole="button"
                       accessibilityState={{ selected: on && !b.selectedCategoryId }}
@@ -258,12 +317,14 @@ export function BrandRail({ collapsed = false, onToggleCollapsed, compact = fals
                           key={c.id}
                           style={[styles.catItem, catOn && styles.catItemActive]}
                           testID={`rail-cat-${c.name}`}
-                          {...({ draggable: true, onDragStart: (event: any) => { event.dataTransfer?.setData("text/plain", c.id); setDraggingCategory(c.id); }, onDragOver: (event: any) => event.preventDefault(), onDrop: (event: any) => { event.preventDefault(); reorderCategories(br.id, event.dataTransfer?.getData("text/plain") || draggingCategory || "", c.id); setDraggingCategory(null); }, onDragEnd: () => setDraggingCategory(null) } as any)}
+                          {...(canReorder ? { draggable: true, onDragStart: (event: any) => { event.dataTransfer?.setData("text/plain", c.id); setDraggingCategory(c.id); }, onDragOver: (event: any) => event.preventDefault(), onDrop: (event: any) => { event.preventDefault(); void reorderCategories(br.id, event.dataTransfer?.getData("text/plain") || draggingCategory || "", c.id); setDraggingCategory(null); }, onDragEnd: () => setDraggingCategory(null) } as any : {})}
                         >
                           <Pressable accessibilityRole="button" accessibilityState={{ selected: catOn }} aria-pressed={catOn} testID={`rail-category-select-${c.id}`} accessibilityLabel={`${c.name}, ${c.product_count || 0} products`} onPress={() => onTapCategory(br.id, c.id)} style={styles.catSelect}><View style={[styles.catDot, catOn && { backgroundColor: ds.brass }]} /><Text style={[styles.catLabel, catOn && styles.catLabelActive]} numberOfLines={1}>{c.name}</Text><Text style={styles.catCount}>{c.product_count || 0}</Text></Pressable>
-                          <Pressable accessibilityRole="button" accessibilityLabel={`Move ${c.name} to top`} disabled={index === 0} onPress={() => reorderCategories(br.id, c.id, cats[0].id)} style={styles.catMove}><Feather name="chevrons-up" size={12} color={colors.onSurfaceMuted} /></Pressable>
-                          <Pressable accessibilityRole="button" accessibilityLabel={`Move ${c.name} up`} disabled={index === 0} onPress={() => reorderCategories(br.id, c.id, cats[index - 1].id)} style={styles.catMove}><Feather name="arrow-up" size={12} color={colors.onSurfaceMuted} /></Pressable>
-                          <Pressable accessibilityRole="button" accessibilityLabel={`Move ${c.name} down`} disabled={index === cats.length - 1} onPress={() => reorderCategories(br.id, c.id, cats[index + 1].id, "after")} style={styles.catMove}><Feather name="arrow-down" size={12} color={colors.onSurfaceMuted} /></Pressable>
+                          {canReorder ? <>
+                            <Pressable accessibilityRole="button" accessibilityLabel={`Move ${c.name} to top`} disabled={index === 0} onPress={() => void reorderCategories(br.id, c.id, cats[0].id)} style={styles.catMove}><Feather name="chevrons-up" size={12} color={colors.onSurfaceMuted} /></Pressable>
+                            <Pressable accessibilityRole="button" accessibilityLabel={`Move ${c.name} up`} disabled={index === 0} onPress={() => void reorderCategories(br.id, c.id, cats[index - 1].id)} style={styles.catMove}><Feather name="arrow-up" size={12} color={colors.onSurfaceMuted} /></Pressable>
+                            <Pressable accessibilityRole="button" accessibilityLabel={`Move ${c.name} down`} disabled={index === cats.length - 1} onPress={() => void reorderCategories(br.id, c.id, cats[index + 1].id, "after")} style={styles.catMove}><Feather name="arrow-down" size={12} color={colors.onSurfaceMuted} /></Pressable>
+                          </> : null}
                         </View>
                       );
                     })}

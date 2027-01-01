@@ -1,7 +1,7 @@
 import type { DocumentPickerAsset } from "expo-document-picker";
 import { Platform } from "react-native";
 
-import { api } from "@/src/api/client";
+import { api, ApiError } from "@/src/api/client";
 
 export type CatalogueOperation = "add" | "prices" | "update" | "sync" | "images";
 export type CatalogueBrand = { id: string; name: string };
@@ -170,7 +170,19 @@ export async function sendCatalogueParts(
     if (signal.aborted) return;
     let binary = "";
     for (let i = 0; i < bytes.length; i += 4096) binary += String.fromCharCode(...bytes.subarray(i, i + 4096));
-    await send(index, btoa(binary));
+    const encoded = btoa(binary);
+    for (let attempt = 0; ; attempt += 1) {
+      if (signal.aborted) return;
+      try {
+        await send(index, encoded);
+        break;
+      } catch (error) {
+        // A repeated part with the same bytes is idempotent on the server.
+        if (attempt === 2 || !(error instanceof ApiError)
+            || (error.status !== 408 && error.status !== 429 && error.status < 500)) throw error;
+        await new Promise(resolve => setTimeout(resolve, 300 * 3 ** attempt));
+      }
+    }
     if (!signal.aborted) progress(Math.round(end / size * 100));
   }
 }

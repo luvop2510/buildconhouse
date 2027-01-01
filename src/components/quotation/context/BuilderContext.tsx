@@ -44,7 +44,8 @@ import { restoreSingleCatalogChoice } from "../helpers/catalogFilters";
 import { suggestedProductArea } from "../helpers/areas";
 import { godownQuotationPrice } from "../helpers/godown";
 import type { GodownLot } from "@/src/api/godownStock";
-import { addProductAndConcealedPart, catalogAvailability, syncDefaultIncludedParts, wcCombinations } from "../helpers/concealedParts";
+import { addProductAndConcealedPart, catalogAvailability, mustBuyGroups, syncDefaultIncludedParts, wcCombinations } from "../helpers/concealedParts";
+import type { MustBuyGroup } from "../helpers/types";
 import {
   Brand, BuilderRow, BuilderState, Category, Customer, DEFAULT_ROOMS, DescSheetState, DiscountSheetState,
   INITIAL_BUILDER_STATE, Line, PickerTab, Product, ProductVariant,
@@ -60,6 +61,7 @@ type CancelledQuotation = SavedRoomSnapshot & { id: string; updated_at: string; 
 
 type CatalogFamily = {
   family_key?: string | null; family_name?: string | null; brand_id: string; category_id: string;
+  series?: string | null;
   min_price?: number; max_price?: number; sample_image?: string | null;
   variants: (ProductVariant & { colour?: string | null; variant_label?: string | null })[];
   configuration_options?: Product["configuration_options"];
@@ -93,7 +95,7 @@ function familyCardToProduct(family: CatalogFamily): Product | null {
     category_id: family.category_id,
     brand_id: family.brand_id,
     family_key: family.family_key || null,
-    listing_id: family.listing_id,
+    listing_id: representative.listing_id ?? family.listing_id,
     catalog_entry: family.catalog_entry,
     catalog_entries: family.catalog_entries,
     price_unknown: family.price_unknown ?? representative.price_unknown,
@@ -109,15 +111,28 @@ function familyCardToProduct(family: CatalogFamily): Product | null {
     seat_cover_image_urls: representative.seat_cover_image_urls ?? [],
     material: representative.material ?? null,
     warranty: representative.warranty ?? null,
+    series: representative.series ?? family.series ?? null,
     specs: representative.specs ?? null,
     description: representative.description ?? null,
     concealed_part: representative.concealed_part ?? null,
+    concealed_part_options: representative.concealed_part_options,
+    must_buy_unresolved: representative.must_buy_unresolved,
+    must_buy_skus: representative.must_buy_skus,
+    must_buy_groups: representative.must_buy_groups,
     configuration_options: family.configuration_options ?? [],
     variants,
   };
 }
 
 export { familyCardToProduct, type CatalogFamily };
+
+type AccessoryChoice = {
+  productName: string;
+  groups: MustBuyGroup[];
+  selected: string[];
+  generation: number;
+  commit: (productIds: string[]) => void;
+};
 
 // -----------------------------------------------------------------------------
 // Assistant selection — which line/product is currently focused in the right pane.
@@ -193,7 +208,8 @@ export type BuilderApi = {
 
   // V4 sheets
   productModal: Product | null;
-  openProductModal: (p: Product) => void;
+  openProductModal: (p: Product, variant?: ProductVariant) => void;
+  initialModalVariant: ProductVariant | null;
   closeProductModal: () => void;
   /** Merge a partial product update (from the shared ProductEditor) into
    * both the open detail modal AND the in-memory picker grid, so an edit
@@ -252,7 +268,9 @@ export type BuilderApi = {
   createReferrer: (data: { name: string; phone?: string; address?: string; type: "architect" | "interior_designer"; company?: string }) => Promise<string | null>;
   applyReferrerDetails: (referrer: Referrer) => void;
   referrerSwitcherOpen: boolean; setReferrerSwitcherOpen: (v: boolean) => void;
-  addFromProduct: (p: Product, variant?: ProductVariant, quantity?: number, notes?: string) => void;
+  addFromProduct: (p: Product, variant?: ProductVariant, quantity?: number, notes?: string, onAccessoryAdded?: () => void) => boolean;
+  accessoryChoice: AccessoryChoice | null;
+  resolveAccessoryChoice: (productId?: string, step?: number) => void;
   updateLine: (id: string, patch: Partial<Line>, coalesceKey?: string) => void;
   replaceLineProduct: (id: string, product: Product, variant?: ProductVariant) => void;
   removeLine: (id: string) => void;
@@ -404,6 +422,7 @@ export function BuilderProvider({ onFinalize, onStartNew, onReturnToQuotations, 
   const [favouriteIds, setFavouriteIds] = useState<string[]>([]);
   const [recentQuotations, setRecentQuotations] = useState<RecentQuotation[]>([]);
   const [productModal, setProductModal] = useState<Product | null>(null);
+  const [initialModalVariant, setInitialModalVariant] = useState<ProductVariant | null>(null);
   const [customProductSheetOpen, setCustomProductSheetOpen] = useState(false);
 
   // Undo/redo document state
@@ -413,6 +432,9 @@ export function BuilderProvider({ onFinalize, onStartNew, onReturnToQuotations, 
   stateRef.current = s;
   const lastSavedStateRef = useRef<BuilderState | null>(null);
   const documentGeneration = useRef(0);
+  const pendingAccessoryChoice = useRef<AccessoryChoice | null>(null);
+  const [accessoryRequest, setAccessoryRequest] = useState<AccessoryChoice | null>(null);
+  const accessoryChoice = accessoryRequest?.generation === documentGeneration.current ? accessoryRequest : null;
   const restoreRequest = useRef(0);
   const recentRequest = useRef(0);
   const draftEpoch = useRef(builderDraftEpoch());
@@ -865,12 +887,12 @@ export function BuilderProvider({ onFinalize, onStartNew, onReturnToQuotations, 
     setSaveState("idle");
     // Local draft recovery still runs for create-only staff. Defer the one
     // server POST until Finish/Save, because later PATCH needs an Edit grant.
-    if (!canUpdateQuotation || !s.customerId) return;
+    if (!canUpdateQuotation || !s.customerId || !quotationId && customerSwitcherOpen) return;
     if (s.lines.length === 0 && !quotationId && s.projectDiscount === 0 && Object.keys(s.categoryDiscounts).length === 0 && Object.keys(s.roomDiscounts).length === 0) return;
     const timer = setTimeout(() => { if (!roomProductSaveRef.current) void persist(); }, 900);
     saveTimer.current = timer;
     return () => clearTimeout(timer);
-  }, [s, quotationId, persist, canUpdateQuotation, mutations, quotationMutationKey]);
+  }, [s, quotationId, persist, canUpdateQuotation, mutations, quotationMutationKey, customerSwitcherOpen]);
 
   // Recovery is account/floor scoped on web and native, and never replaces
   // a document without an explicit choice. Only unacknowledged edits remain.
@@ -1163,8 +1185,14 @@ export function BuilderProvider({ onFinalize, onStartNew, onReturnToQuotations, 
   }, [history, accountId, activeFloorId, canCreateQuotation, initialQuotationId, onStartNew]);
 
   // Product modal helpers
-  const openProductModal = useCallback((p: Product) => setProductModal(p), []);
-  const closeProductModal = useCallback(() => setProductModal(null), []);
+  const openProductModal = useCallback((p: Product, variant?: ProductVariant) => {
+    setInitialModalVariant(variant ?? null);
+    setProductModal(p);
+  }, []);
+  const closeProductModal = useCallback(() => {
+    setInitialModalVariant(null);
+    setProductModal(null);
+  }, []);
   const patchProduct = useCallback((id: string, updates: Record<string, unknown>) => {
     const patch = (product: Product): Product => ({
       ...(product.id === id ? { ...product, ...updates } : product),
@@ -1218,7 +1246,7 @@ export function BuilderProvider({ onFinalize, onStartNew, onReturnToQuotations, 
   // ---------- Mutations ----------
   const setCustomer = useCallback((id: string, selected?: Customer) => {
     const mutationKey = quotationMutationKey();
-    if (id === history.state.customerId || mutations.isDeleting(mutationKey)) return;
+    if (persistedIdRef.current || id === history.state.customerId || mutations.isDeleting(mutationKey)) return;
     Haptics.selectionAsync();
     const customer = selected || customers.find((item) => item.id === id);
     history.apply((cur) => ({
@@ -1236,32 +1264,10 @@ export function BuilderProvider({ onFinalize, onStartNew, onReturnToQuotations, 
         referrerType: customer?.referrer_type || null,
       },
     }));
-    // Persist the customer change immediately (not the 900ms debounce) so a
-    // switch is never lost and the change is visible in activity/version
-    // history right away — products/rooms/notes are untouched, as required.
-    if (quotationId) {
-      const generation = documentGeneration.current;
-      void mutations.save(mutationKey, async () => {
-        if (generation !== documentGeneration.current) return null;
-        try {
-          const saved = await api.patch<{ updated_at?: string; status?: string }>(`/quotations/${quotationId}`, {
-            customer_id: id, address_snapshot: customer?.address || "", silent: false,
-            expected_updated_at: serverSavedAtRef.current || undefined,
-          }, { floorId: activeFloorId });
-          if (generation !== documentGeneration.current) return null;
-          serverSavedAtRef.current = saved.updated_at || serverSavedAtRef.current;
-          if (saved.status) setQuotationStatus(saved.status);
-          toast.success("Customer updated");
-          return quotationId;
-        } catch (e: any) {
-          if (generation === documentGeneration.current) toast.error(e?.detail || "Could not change customer");
-          return null;
-        }
-      });
-    }
-  }, [history, quotationId, customers, activeFloorId, mutations, quotationMutationKey]);
+  }, [history, customers, mutations, quotationMutationKey]);
 
   const createCustomer = useCallback(async (data: QuotationCustomerInput) => {
+    if (persistedIdRef.current) return null;
     const generation = documentGeneration.current;
     try {
       const created = await api.post<Customer>("/customers", {
@@ -1281,10 +1287,13 @@ export function BuilderProvider({ onFinalize, onStartNew, onReturnToQuotations, 
   }, [setCustomer, activeFloorId]);
 
   const importCustomerFromGround = useCallback(async (sourceCustomerId: string) => {
+    if (persistedIdRef.current) return false;
+    const generation = documentGeneration.current;
     try {
       const result = await api.post<{ customer: Customer; defaults?: { phone?: string; project_name?: string; notes?: string } }>(
         "/customers/import-from-floor", { source_customer_id: sourceCustomerId, target_floor_id: activeFloorId }, { floorId: activeFloorId },
       );
+      if (generation !== documentGeneration.current || persistedIdRef.current) return false;
       setCustomers((current) => current.some((customer) => customer.id === result.customer.id)
         ? current : [result.customer, ...current]);
       history.apply((current) => ({
@@ -1363,15 +1372,50 @@ export function BuilderProvider({ onFinalize, onStartNew, onReturnToQuotations, 
   }, [setReferrer, activeFloorId]);
 
   const applyHistory = history.apply;
-  const addFromProduct = useCallback((p: Product, variant?: ProductVariant, quantity = 1, notes?: string) => {
-    if (catalogPriceUnknown(p, variant)) {
-      setProductModal(variant ? { ...p, ...variant, id: variant.id || p.id, name: variant.name || p.name, price_unknown: true } : p);
-      toast.error("Enter a selling price in product details before adding this item");
+  const requestAccessoryChoice = useCallback((product: Product, variant: ProductVariant | undefined, commit: AccessoryChoice["commit"]) => {
+    const groups = mustBuyGroups(product, variant);
+    const unavailable = groups.filter(group => group.options.length === 0);
+    if (unavailable.length) {
+      const missing = unavailable.flatMap(group => group.unresolved.length ? group.unresolved : group.skus);
+      toast.error(["Required accessories are unavailable", missing.join(", ")].filter(Boolean).join(" · "));
+      return true;
+    }
+    const generation = documentGeneration.current;
+    if (pendingAccessoryChoice.current?.generation === generation) return true;
+    const choiceGroups = groups.filter(group => group.options.length > 1);
+    if (!choiceGroups.length) return false;
+    const choice = { productName: variant?.name || product.name, groups: choiceGroups, selected: [], generation, commit };
+    pendingAccessoryChoice.current = choice;
+    setAccessoryRequest(choice);
+    return true;
+  }, []);
+  const resolveAccessoryChoice = useCallback((productId?: string, step?: number) => {
+    const choice = pendingAccessoryChoice.current;
+    if (!choice) return;
+    if (productId && choice.generation === documentGeneration.current) {
+      if (step !== choice.selected.length || !choice.groups[step]?.options.some(part => part.product_id === productId)) return;
+      const selected = [...choice.selected, productId];
+      if (selected.length < choice.groups.length) {
+        const next = { ...choice, selected };
+        pendingAccessoryChoice.current = next;
+        setAccessoryRequest(next);
+        return;
+      }
+      pendingAccessoryChoice.current = null;
+      setAccessoryRequest(null);
+      choice.commit(selected);
       return;
     }
+    pendingAccessoryChoice.current = null;
+    setAccessoryRequest(null);
+  }, []);
+
+  const commitProductAdd = useCallback((p: Product, variant: ProductVariant | undefined, room: string,
+      quantity: number, notes?: string, accessoryProductIds?: string[]) => {
     Haptics.selectionAsync();
     playAddProductSound();
     applyHistory((cur) => {
+      if (!cur.rooms.includes(room)) return cur;
       const existingIds = new Set(cur.lines.map((line) => line.id));
       return {
         ...cur,
@@ -1379,9 +1423,9 @@ export function BuilderProvider({ onFinalize, onStartNew, onReturnToQuotations, 
         // configured rough-in. Repeated adds increment each matching line,
         // so staff never need to type the conceal SKU again.
         lines: addProductAndConcealedPart(
-          cur.lines, p, variant, cur.activeRoom,
+          cur.lines, p, variant, room,
           (productId) => `${productId}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-          quotationProductImages(p, variant), quantity, notes,
+          quotationProductImages(p, variant), quantity, notes, accessoryProductIds,
         ).map((line) => existingIds.has(line.id) || line.area ? line : {
           ...line,
           area: suggestedProductArea(line.name, categoryById[line.category_id || ""]),
@@ -1389,6 +1433,26 @@ export function BuilderProvider({ onFinalize, onStartNew, onReturnToQuotations, 
       };
     });
   }, [applyHistory, categoryById]);
+  const addFromProduct = useCallback<BuilderApi["addFromProduct"]>((p, variant, quantity = 1, notes, onAccessoryAdded) => {
+    if (!Number.isFinite(quantity) || quantity <= 0) return false;
+    if (catalogPriceUnknown(p, variant)) {
+      openProductModal(p, variant);
+      toast.error("Enter a selling price in product details before adding this item");
+      return false;
+    }
+    const room = stateRef.current.activeRoom;
+    if (requestAccessoryChoice(p, variant, (accessoryProductIds) => {
+      if (!stateRef.current.rooms.includes(room)) {
+        toast.error("The selected room has changed. Add the product again.");
+        return;
+      }
+      commitProductAdd(p, variant, room, quantity, notes, accessoryProductIds);
+      toast.success(`${variant?.name || p.name} added with required accessories`);
+      onAccessoryAdded?.();
+    })) return false;
+    commitProductAdd(p, variant, room, quantity, notes);
+    return true;
+  }, [commitProductAdd, openProductModal, requestAccessoryChoice]);
 
   // ---------- Seed from Catalog's "Add to quotation" CTA ----------
   const appliedInitialProductRef = useRef(false);
@@ -1399,16 +1463,15 @@ export function BuilderProvider({ onFinalize, onStartNew, onReturnToQuotations, 
       try {
         const prod = await api.get<Product>(catalogProductDetailPath(initialProductId, initialCatalogEntryId), { floorId: activeFloorId });
         if (prod.price_unknown) {
-          setProductModal(prod);
+          openProductModal(prod);
           return;
         }
-        addFromProduct(prod);
-        toast.success(`${prod.name} added to quotation`);
+        if (addFromProduct(prod)) toast.success(`${prod.name} added to quotation`);
       } catch {
         toast.error("Could not add that product automatically — search for it below");
       }
     })();
-  }, [initialProductId, initialCatalogEntryId, addFromProduct, activeFloorId]);
+  }, [initialProductId, initialCatalogEntryId, addFromProduct, activeFloorId, openProductModal]);
 
   const appliedInitialGodownRef = useRef<string | null>(null);
   useEffect(() => {
@@ -1740,9 +1803,9 @@ export function BuilderProvider({ onFinalize, onStartNew, onReturnToQuotations, 
     }
   }, [activeFloorId]);
 
-  const replaceLineProduct = useCallback((id: string, target: Product, variant?: ProductVariant) => {
+  const applyLineReplacement = useCallback((id: string, target: Product, variant?: ProductVariant, accessoryProductIds?: string[]) => {
     Haptics.selectionAsync();
-    history.apply((c) => {
+    applyHistory((c) => {
       const idx = c.lines.findIndex((l) => l.id === id);
       if (idx < 0 || c.lines[idx].included_for_line_id) return c;
       const src = c.lines[idx];
@@ -1785,10 +1848,25 @@ export function BuilderProvider({ onFinalize, onStartNew, onReturnToQuotations, 
         lines: syncDefaultIncludedParts(
           next, replacement, target, selectedForDefaults,
           (productId) => `${productId}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          accessoryProductIds,
         ),
       };
     });
-  }, [history]);
+  }, [applyHistory]);
+  const replaceLineProduct = useCallback((id: string, target: Product, variant?: ProductVariant) => {
+    const original = stateRef.current.lines.find(line => line.id === id);
+    if (!original || original.included_for_line_id) return;
+    if (original.product_id === (variant?.id ?? target.id) && original.sku === (variant?.sku ?? target.sku)) return;
+    if (requestAccessoryChoice(target, variant, (accessoryProductIds) => {
+      const current = stateRef.current.lines.find(line => line.id === id);
+      if (!current || current.product_id !== original.product_id || current.sku !== original.sku) {
+        toast.error("The quotation line changed. Choose the product again.");
+        return;
+      }
+      applyLineReplacement(id, target, variant, accessoryProductIds);
+    })) return;
+    applyLineReplacement(id, target, variant);
+  }, [applyLineReplacement, requestAccessoryChoice]);
 
   const commitSwap = useCallback((target: Product, variant?: ProductVariant) => {
     if (!swapSheet) return;
@@ -1934,7 +2012,7 @@ export function BuilderProvider({ onFinalize, onStartNew, onReturnToQuotations, 
     activeFloorId, brands, categoriesForRail, categoriesLoading, categoriesError, retryCategories, selectedBrandId, setSelectedBrandId, selectedCategoryId, setSelectedCategoryId,
     sortKey, setSortKey, favouriteIds, toggleFavourite,
     setProjectName, setPhone, setAddress, setReferenceSource,
-    productModal, openProductModal, closeProductModal, patchProduct,
+    productModal, openProductModal, closeProductModal, patchProduct, initialModalVariant,
     customProductSheetOpen, setCustomProductSheetOpen,
     recentQuotations, refreshRecentQuotations, deleteQuotation, startNewQuotation,
     totals, usedCategoryIds, flatRows, lineBreakdownById, wcCombinationsById, recoveryDraft, recoveryBusy, recoveryError, recoveryCheckError, retryRecoveryCheck, restoreLocalDraft, dismissRecovery,
@@ -1943,6 +2021,7 @@ export function BuilderProvider({ onFinalize, onStartNew, onReturnToQuotations, 
     setCustomer, createCustomer, importCustomerFromGround, customerSwitcherOpen, setCustomerSwitcherOpen,
     setReferrer, clearReferrer, createReferrer, applyReferrerDetails, referrerSwitcherOpen, setReferrerSwitcherOpen,
     addFromProduct, updateLine, replaceLineProduct, removeLine, cancelLine, duplicateLine, moveLineToNextRoom, moveLine, moveRoom,
+    accessoryChoice, resolveAccessoryChoice,
     addRoom, renameRoom, duplicateRoom, deleteRoom, setActiveRoom, onRoomDragEnd, onLinesDragEnd, saveRoomProducts, roomProductSaveBusy,
     setProjectDiscount, setCategoryDiscount, setRoomDiscount, setNotes,
     swapItems, swapLoading, openSwap, commitSwap, closeSwap,
@@ -1963,7 +2042,7 @@ export function BuilderProvider({ onFinalize, onStartNew, onReturnToQuotations, 
     activeFloorId, brands, categoriesForRail, categoriesLoading, categoriesError, retryCategories, selectedBrandId, setSelectedBrandId, selectedCategoryId, setSelectedCategoryId,
     sortKey, setSortKey, favouriteIds, toggleFavourite,
     setProjectName, setPhone, setAddress, setReferenceSource,
-    productModal, openProductModal, closeProductModal, patchProduct,
+    productModal, openProductModal, closeProductModal, patchProduct, initialModalVariant,
     customProductSheetOpen, setCustomProductSheetOpen,
     recentQuotations, refreshRecentQuotations, deleteQuotation, startNewQuotation,
     totals, usedCategoryIds, flatRows, lineBreakdownById, wcCombinationsById, recoveryDraft, recoveryBusy, recoveryError, recoveryCheckError, retryRecoveryCheck, restoreLocalDraft, dismissRecovery,
@@ -1972,6 +2051,7 @@ export function BuilderProvider({ onFinalize, onStartNew, onReturnToQuotations, 
     setCustomer, createCustomer, importCustomerFromGround, customerSwitcherOpen, setCustomerSwitcherOpen,
     setReferrer, clearReferrer, createReferrer, applyReferrerDetails, referrerSwitcherOpen, setReferrerSwitcherOpen,
     addFromProduct, updateLine, replaceLineProduct, removeLine, cancelLine, duplicateLine, moveLineToNextRoom, moveLine, moveRoom,
+    accessoryChoice, resolveAccessoryChoice,
     addRoom, renameRoom, duplicateRoom, deleteRoom, setActiveRoom, onRoomDragEnd, onLinesDragEnd, saveRoomProducts, roomProductSaveBusy,
     setProjectDiscount, setCategoryDiscount, setRoomDiscount, setNotes,
     swapItems, swapLoading, openSwap, commitSwap, closeSwap,

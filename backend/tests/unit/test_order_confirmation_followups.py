@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+from types import SimpleNamespace
 import pytest
 from fastapi import HTTPException
 
@@ -112,8 +113,10 @@ def test_repeating_ordered_status_does_not_close_new_followups(monkeypatch):
         async def find_one(self, query, *args, **kwargs):
             return dict(doc) if query.get("id") == doc["id"] else None
 
-        async def update_one(self, _query, update, **kwargs):
+        async def update_one(self, query, update, **kwargs):
+            assert query == {key: doc[key] for key in ("id", "floor_id", "customer_id", "updated_at")}
             doc.update(update["$set"])
+            return SimpleNamespace(matched_count=1)
 
     monkeypatch.setattr(quotation_routes, "db", type("Db", (), {"quotations": _Quotations()})())
     completed = []

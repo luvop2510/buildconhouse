@@ -15,9 +15,15 @@ async function fixture(page: Page, restore: boolean | 'incompatible' = false, fa
   const requests: URLSearchParams[] = [];
   await page.route('**/api/brands**', route => route.fulfill({ json: brands }));
   let categoryFailure = failBrandCategories;
+  let orderFailure = failBrandCategories;
   await page.route('**/api/categories**', route => {
     if (categoryFailure && new URL(route.request().url()).searchParams.get('brand_id') === 'grohe') return route.fulfill({ status: 503, json: { detail: 'Temporary category failure' } });
     return route.fulfill({ json: categories });
+  });
+  await page.route('**/api/catalog/category-order?**', route => {
+    expect(new URL(route.request().url()).searchParams.get('brand_id')).toBe('grohe');
+    if (orderFailure) return route.fulfill({ status: 503, json: { detail: 'Temporary category order failure' } });
+    return route.fulfill({ json: { version: 0, category_ids: categories.map(row => row.id), can_reorder: true } });
   });
   await page.route('**/api/quotations/recent?**', route => route.fulfill({ json: [] }));
   await page.route('**/api/catalog/facets**', route => route.fulfill({ json: {
@@ -47,7 +53,11 @@ async function fixture(page: Page, restore: boolean | 'incompatible' = false, fa
   const filterToggle = (await controlRoot(page)).getByTestId('explorer-filter-toggle');
   const compact = await filterToggle.isVisible();
   if (compact) await filterToggle.click();
-  return { requests, compact, recoverCategories: () => { categoryFailure = false; } };
+  return {
+    requests, compact,
+    recoverCategories: () => { categoryFailure = false; },
+    recoverOrder: () => { orderFailure = false; },
+  };
 }
 
 async function productRoot(page: Page) {
@@ -120,7 +130,7 @@ test('critical legacy mixed-brand category is cleared when it does not belong to
 });
 
 test('critical failed quotation brand categories recover through an explicit retry', async ({ page }) => {
-  const { compact, recoverCategories } = await fixture(page, false, true);
+  const { compact, recoverCategories, recoverOrder } = await fixture(page, false, true);
   await expectScope(page, null, null);
   await selectBrand(page, 'GROHE', compact);
   await expectScope(page, 'grohe', null);
@@ -128,7 +138,18 @@ test('critical failed quotation brand categories recover through an explicit ret
   await expect(retry).toBeVisible();
   recoverCategories();
   await retry.click();
-  await expect(retry).toHaveCount(0);
   await selectCategory(page, 'showers', compact);
   await expectScope(page, 'grohe', 'showers');
+  await expect(retry).toHaveCount(0);
+  if (!compact) {
+    const orderRetry = page.getByTestId('rail-category-order-retry-grohe');
+    const moveShowersUp = page.getByRole('button', { name: 'Move Showers up', exact: true });
+    await expect(orderRetry).toBeVisible();
+    await expect(moveShowersUp).toHaveCount(0);
+    recoverOrder();
+    await orderRetry.click();
+    await expect(moveShowersUp).toBeVisible();
+    await expect(orderRetry).toHaveCount(0);
+    await expectScope(page, 'grohe', 'showers');
+  }
 });
