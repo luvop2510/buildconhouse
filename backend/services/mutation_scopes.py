@@ -70,6 +70,9 @@ def classify_http_mutation(scope):
         # The worker separately admits the actual catalogue writes.
         return False, _keys("catalogue-imports")
 
+    if resource == "brands" and method == "DELETE" and identity and not subpath:
+        return True, _keys("catalog", "stock")
+
     if resource in {"categories", "brands", "products", "families", "media", "catalog"}:
         # Category membership, variants and related product IDs may be
         # modified from a different row. Fence the catalog domain as a unit.
@@ -112,6 +115,10 @@ def classify_http_mutation(scope):
             return True, quotation_deletion_scope(identity)
         if method == "GET" and subpath == ("pdf",):
             return False, _record("quotations", identity)
+        if method == "PATCH" and subpath == ("change-customer",):
+            # Place Order and stock allocations must settle before we verify
+            # that this quotation can safely move to another customer.
+            return True, _record("quotations", identity)
         if method == "PATCH" and not subpath:
             # The PATCH body can add products. Category/product deletion must
             # fence that validation, while deleting another quote needn't.

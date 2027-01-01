@@ -12,7 +12,8 @@ import logging
 from typing import Optional
 
 from db import db
-from models import ActivityEvent, ActivityEntity, UserPublic
+from models import ActivityEvent, ActivityEntity, UserPublic, now_iso
+from uuid import NAMESPACE_URL, uuid5
 
 logger = logging.getLogger("forge.activity")
 _INSERT_TIMEOUT_SECONDS = 1.0
@@ -24,6 +25,7 @@ _INSERT_TIMEOUT_SECONDS = 1.0
 QUOTATION_EVENTS = {
     "quotation.created",
     "quotation.customer_updated",
+    "quotation.customer_changed",
     "quotation.product_added",
     "quotation.product_removed",
     "quotation.product_reordered",
@@ -70,6 +72,8 @@ async def log_event(
     payload: Optional[dict] = None,
     summary: Optional[str] = None,
     floor_id: Optional[str] = None,
+    created_at: Optional[str] = None,
+    latest: bool = False,
 ) -> Optional[ActivityEvent]:
     """Best-effort insert into activity_events. Returns the event or None.
 
@@ -93,9 +97,20 @@ async def log_event(
             payload=payload or {},
             summary=summary,
             floor_id=floor_id or (actor.active_floor_id if actor else None),
+            created_at=created_at or now_iso(),
         )
-        # Timeline delivery is best-effort; a stalled insert cannot hold a saved edit.
-        await asyncio.wait_for(db.activity_events.insert_one(ev.model_dump()), _INSERT_TIMEOUT_SECONDS)
+        # A single latest autosave per customer and quotation keeps the
+        # timeline readable. Out-of-order deliveries preserve the newer edit.
+        if latest:
+            ev.id = str(uuid5(NAMESPACE_URL, f"activity:{event_type}:{entity_id}:{customer_id}"))
+            write = db.activity_events.update_one({"_id": ev.id}, [{"$replaceWith": {"$cond": [
+                {"$gte": ["$created_at", ev.created_at]}, "$$ROOT",
+                {"$literal": {"_id": ev.id, **ev.model_dump()}},
+            ]}}], upsert=True)
+        else:
+            write = db.activity_events.insert_one(ev.model_dump())
+        # Timeline delivery is best-effort; a stalled write cannot hold a saved edit.
+        await asyncio.wait_for(write, _INSERT_TIMEOUT_SECONDS)
         return ev
     except Exception as e:  # noqa: BLE001
         logger.warning("activity log failed (%s): %s", event_type, type(e).__name__)

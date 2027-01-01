@@ -1,4 +1,5 @@
 import { quotationDisplayStatus } from "@/src/utils/quotationStatus";
+import { quotationActivityDate } from "@/src/utils/quotationActivityDate";
 // BuildCon House · Quotations list
 // One padded scroll on phones; aligned commercial records on larger workspaces.
 
@@ -26,7 +27,7 @@ type Quotation = {
   id: string; number: string; customer_name: string;
   purchase_completion_status?: "active" | "completed";
   customer_outcome?: "won" | "lost" | null;
-  status: string; grand_total: number; created_at: string; item_count?: number; items?: unknown[];
+  status: string; grand_total: number; created_at: string; updated_at?: string | null; item_count?: number; items?: unknown[];
 };
 const PAGE_SIZE = 30;
 
@@ -212,7 +213,7 @@ export default function QuotationsList() {
             </MobileFilterSection>
             {isDesktop && filtered.length > 0 ? <View style={styles.ledgerHeader} accessibilityElementsHidden>
               <Text style={[styles.columnLabel, styles.identityColumn]}>Customer / quotation</Text>
-              <Text style={[styles.columnLabel, styles.dateColumn]}>Created</Text>
+              <Text style={[styles.columnLabel, styles.dateColumn]}>Last activity</Text>
               <Text style={[styles.columnLabel, styles.amountColumn]}>Amount</Text>
               <Text style={[styles.columnLabel, styles.statusColumn]}>Status</Text>
               {canDeleteQuotations ? <View style={{ width: layout.tap - space.x2 }} /> : null}
@@ -257,7 +258,7 @@ export default function QuotationsList() {
 // The open and destructive targets are siblings so deleting never opens the record.
 function QuotationRow({ q, onPress, canDelete, onDelete }: { q: Quotation; onPress: () => void; canDelete: boolean; onDelete: () => void }) {
   const { isPhone, isDesktop } = useBp();
-  const created = new Date(q.created_at).toLocaleDateString("en-IN", { day: "numeric", month: "short", year: "numeric" });
+  const lastActivity = quotationActivityDate(q);
   const count = q.item_count ?? q.items?.length ?? 0;
   const status = q.purchase_completion_status === "completed" ? <Text style={[styles.meta, { color: ds.ok }]}>100% completed</Text> : <StatusBadge status={q.customer_outcome || quotationDisplayStatus(q.status)} />;
   return <View style={[styles.record, isPhone && styles.recordPhone]}>
@@ -268,9 +269,9 @@ function QuotationRow({ q, onPress, canDelete, onDelete }: { q: Quotation; onPre
         { backgroundColor: pressed ? ds.sunken : hovered ? ds.canvas : ds.surface }]}>
       <View style={[styles.identityColumn, { gap: space.x1 }]}>
         <Text style={styles.customer}>{q.customer_name || "Unknown customer"}</Text>
-        <Text style={styles.meta}>{q.number} · {count} {count === 1 ? "item" : "items"}{!isDesktop ? ` · ${created}` : ""}</Text>
+        <Text style={styles.meta}>{q.number} · {count} {count === 1 ? "item" : "items"}{!isDesktop ? ` · ${lastActivity}` : ""}</Text>
       </View>
-      {isDesktop ? <Text style={[styles.meta, styles.dateColumn]}>{created}</Text> : null}
+      {isDesktop ? <Text style={[styles.meta, styles.dateColumn]}>{lastActivity}</Text> : null}
       <View style={[styles.amountColumn, isPhone && styles.phoneAmount]}>
         <Text style={styles.total}>{money(q.grand_total)}</Text>
         {!isDesktop ? status : null}

@@ -63,6 +63,8 @@ async def canonicalize_item_images(items, floor_id: str | None = None, *, includ
     # Use the warm snapshot or one bounded batch read on a cold process.
     catalogue = await catalog_service.snapshot_for_product_ids(list(ids))
     photos_by_product: dict[str, list[str]] = {}
+    grohe_brands = {brand["id"] for brand in getattr(catalogue, "brands", ()) if brand.get("floor_id") == "first-floor"
+                    and str(brand.get("slug") or brand.get("name") or "").strip().lower() == "grohe"}
     for row in rows:
         product_id = str(row.get("product_id"))
         product = catalogue.product_by_id.get(product_id)
@@ -119,6 +121,12 @@ async def canonicalize_item_images(items, floor_id: str | None = None, *, includ
         photos = photos_by_product[product_id]
 
         saved = row.get("image")
+        if (floor_id == "first-floor" and isinstance(saved, str) and saved.strip()
+                and (product.get("brand_id") in grohe_brands or product.get("grohe_catalogue_retired_at"))
+                and not _belongs_to_sibling(saved, product, catalogue)):
+            # Catalogue refreshes and price updates must never change the
+            # exact article photo already saved on a Sanitary quotation.
+            continue
         if include_candidates:
             # Older quotation pickers could snapshot the representative card
             # photo when the selected SKU had no photo of its own.

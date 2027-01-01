@@ -1319,6 +1319,8 @@ async def _intake_catalog_product(body: DirectIntake, floor_id: str) -> dict:
     async def relation(collection, name, kind):
         existing = await collection.find_one({"floor_id": floor_id, "name": {"$regex": f"^{re.escape(name)}$", "$options": "i"}}, {"_id": 0})
         if existing:
+            if existing.get("catalog_archived_at"):
+                raise HTTPException(409, f"This catalogue {kind} is archived. Choose an active {kind}.")
             return existing
         identity = str(uuid5(NAMESPACE_URL, f"godown:{kind}:{floor_id}:{name.casefold()}"))
         row = {"id": identity, "floor_id": floor_id, "name": name, "slug": f"godown-{identity}", "created_at": now_iso(), "updated_at": now_iso()}
@@ -1451,6 +1453,8 @@ async def direct_intake(body: DirectIntake, user: UserPublic = Depends(require_m
         product = await db.products.find_one(floor_query(user, {"id": body.product_id}), {"_id": 0})
         if not product:
             raise HTTPException(status_code=404, detail="Product not found on this floor")
+        if product.get("catalog_brand_retired_at"):
+            raise HTTPException(409, "This product’s brand is archived. Choose an active product.")
         # A multi-floor user may read another floor, but the intake must stay
         # on the actual product's floor rather than their default floor.
         floor_id = product["floor_id"]

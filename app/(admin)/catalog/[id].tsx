@@ -31,7 +31,7 @@ import { productImageList } from "@/src/components/quotation/helpers/media";
 import type { ProductVariant } from "@/src/components/quotation/helpers/types";
 import { Button, Card, IconButton, PriceTag } from "@/src/components/ui";
 import { SupplierSourceDetails } from "@/src/components/catalog/SupplierSourceDetails";
-import type { CatalogEntry } from "@/src/services/catalogService";
+import { catalogReferences, type CatalogEntry } from "@/src/services/catalogService";
 import { catalogProductDetailPath } from "@/src/components/quotation/helpers/catalogSource";
 import { LazyProductEditor as ProductEditor } from "@/src/components/catalog/LazyProductEditor";
 import { toast } from "@/src/components/Toast";
@@ -58,6 +58,7 @@ type Product = {
   family_name?: string | null; variant_label?: string | null;
   finish_code?: string | null; colour?: string | null;
   image_quality?: string | null;
+  grohe_source_order?: number | null;
   compatible_ids?: string[];
   variants?: ProductVariant[];
   family_variants?: ProductVariant[];
@@ -173,6 +174,7 @@ function ProductDetailWorkspace({ floorId }: { floorId: string }) {
   const [siblings, setSiblings] = useState<Product[]>([]);
   const [alternates, setAlternates] = useState<Product[]>([]);
   const [brandName, setBrandName] = useState<string>("");
+  const [categoryName, setCategoryName] = useState<string>("");
   const [imageIdx, setImageIdx] = useState(0);
   const [galleryW, setGalleryW] = useState(0);
   const galleryRef = useRef<FlatList<string>>(null);
@@ -326,7 +328,7 @@ function ProductDetailWorkspace({ floorId }: { floorId: string }) {
     const requestId = ++loadRequestRef.current;
     setLoadError(false);
     try {
-      const prod = await api.get<Product>(catalogProductDetailPath(productId, catalogEntryId));
+      const prod = await api.get<Product>(catalogProductDetailPath(productId, catalogEntryId), { floorId });
       if (requestId !== loadRequestRef.current) return;
       setP(prod);
       setImageIdx(0);
@@ -335,28 +337,30 @@ function ProductDetailWorkspace({ floorId }: { floorId: string }) {
 
       // These secondary panels must not delay the selected variant's hero.
       // Fetch independently, then apply only if this is still the selection.
-      const siblingsRequest = prod.family_key
-        ? api.get<{ items: Product[] }>(`/products?family_key=${encodeURIComponent(prod.family_key)}&brand_id=${encodeURIComponent(prod.brand_id)}&category_id=${encodeURIComponent(prod.category_id)}&limit=100&sort=source`)
+      const orderedGrohe = prod.grohe_source_order != null;
+      const siblingsRequest = prod.family_key && !orderedGrohe
+        ? api.get<{ items: Product[] }>(`/products?family_key=${encodeURIComponent(prod.family_key)}&brand_id=${encodeURIComponent(prod.brand_id)}&category_id=${encodeURIComponent(prod.category_id)}&limit=100&sort=source`, { floorId })
         : Promise.resolve<{ items: Product[] }>({ items: [] });
-      const [siblingsResult, alternatesResult, brandsResult] = await Promise.allSettled([
+      const [siblingsResult, alternatesResult, brandsResult, categoriesResult] = await Promise.allSettled([
         siblingsRequest,
-        api.get<{ items: Product[] }>(`/products/${prod.id}/alternates?limit=6`),
-        api.get<Brand[]>("/brands"),
+        api.get<{ items: Product[] }>(`/products/${prod.id}/alternates?limit=6`, { floorId }),
+        catalogReferences.brands<Brand[]>({ floorId }),
+        floorId === "first-floor" ? catalogReferences.categories<{ id: string; name: string }[]>(prod.brand_id, { floorId }) : [],
       ]);
       if (requestId !== loadRequestRef.current) return;
       const siblingIds = new Set([prod.id]);
-      const tileVariants = prod.floor_id === TILES_FLOOR_ID ? (prod.family_variants ?? prod.variants ?? []).flatMap(variant => {
+      const hydratedVariants = prod.floor_id === TILES_FLOOR_ID || orderedGrohe ? (prod.family_variants ?? prod.variants ?? []).flatMap(variant => {
         if (!variant.id || variant.id === prod.id) return [];
         const images = [variant.image, ...(variant.image_candidates || [])].filter((url): url is string => !!url);
         return [{
           ...prod, ...variant, id: variant.id, name: variant.name || prod.name, stock: variant.stock ?? 0,
-          listing_id: variant.listing_id, specs: variant.specs ?? {},
+          listing_id: variant.listing_id, specs: variant.specs ?? {}, catalog_entries: undefined,
           hero_image_url: variant.image ?? null, images, gallery: [],
           product_image_urls: Array.isArray(prod.product_image_urls) ? images : undefined,
           product_image_is_fallback: variant.product_image_is_fallback,
         }];
       }) : [];
-      const siblings = [...tileVariants, ...(siblingsResult.status === "fulfilled" ? siblingsResult.value.items : [])];
+      const siblings = [...hydratedVariants, ...(siblingsResult.status === "fulfilled" ? siblingsResult.value.items : [])];
       setSiblings(siblings.filter((x) => {
         if (siblingIds.has(x.id)) return false;
         siblingIds.add(x.id);
@@ -366,6 +370,9 @@ function ProductDetailWorkspace({ floorId }: { floorId: string }) {
       if (brandsResult.status === "fulfilled") {
         const brand = brandsResult.value.find((x) => x.id === prod.brand_id);
         setBrandName(brand?.name || "");
+      }
+      if (categoriesResult.status === "fulfilled") {
+        setCategoryName(categoriesResult.value.find(category => category.id === prod.category_id)?.name || "");
       }
     } catch {
       if (requestId !== loadRequestRef.current) return;
@@ -447,6 +454,12 @@ function ProductDetailWorkspace({ floorId }: { floorId: string }) {
       </View>
     );
   }
+  const finishChoices = p.grohe_source_order != null && p.family_variants?.length
+    ? p.family_variants.flatMap(variant => {
+      const choice = variant.id === p.id ? p : siblings.find(sibling => sibling.id === variant.id);
+      return choice ? [choice] : [];
+    })
+    : [p, ...siblings];
 
   const chemical = isTileChemical(p.specs);
   const packageName = p.specs?.packaging_unit || "Bag";
@@ -586,6 +599,7 @@ function ProductDetailWorkspace({ floorId }: { floorId: string }) {
             <Text style={styles.overline}>{p.series}</Text>
           </>
         ) : null}
+        {categoryName && categoryName !== p.subcategory ? <Text style={styles.overline}>{categoryName}</Text> : null}
         {p.subcategory ? (
           <>
             <Feather name="chevron-right" size={11} color={colors.onSurfaceMuted} />
@@ -630,11 +644,10 @@ function ProductDetailWorkspace({ floorId }: { floorId: string }) {
             <Text style={type.caption}>{siblings.length + 1} variants</Text>
           </View>
           <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
-            <VariantSwatch product={p} active showSize={isTile}
-              showSku={isTile && siblings.some(s => sameTileCombination(p, s))} />
-            {siblings.map((s) => (
-              <VariantSwatch key={s.id} product={s} showSize={isTile} onPress={() => selectVariant(s)}
-                showSku={isTile && (sameTileCombination(s, p) || siblings.some(other => other.id !== s.id && sameTileCombination(s, other)))} />
+            {finishChoices.map((s) => (
+              <VariantSwatch key={s.id} product={s} active={s.id === p.id} showSize={isTile}
+                onPress={s.id === p.id ? undefined : () => selectVariant(s)}
+                showSku={isTile && finishChoices.some(other => other.id !== s.id && sameTileCombination(s, other))} />
             ))}
           </View>
         </View>

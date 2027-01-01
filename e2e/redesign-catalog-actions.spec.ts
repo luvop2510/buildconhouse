@@ -1,13 +1,17 @@
 import { expect, test } from '@playwright/test';
 import { mockSession } from './audit-fixtures';
 
-test('empty category can be found and deleted from the catalog', async ({ page }) => {
+test('critical category deletion shows the server conflict and refreshes after retry', async ({ page }) => {
   await mockSession(page, '/catalog', false, { floorId: 'first-floor' });
   let deleted = false;
+  let attempts = 0;
   await page.route('**/api/brands**', route => route.fulfill({ json: [] }));
   await page.route('**/api/categories**', route => {
     if (route.request().method() === 'DELETE') {
       expect(new URL(route.request().url()).pathname).toBe('/api/categories/custom-category');
+      expect(route.request().headers()['x-floor-id']).toBe('first-floor');
+      attempts++;
+      if (attempts === 1) return route.fulfill({ status: 409, json: { detail: 'Remove the active subcategories first.' } });
       deleted = true;
       return route.fulfill({ json: { ok: true } });
     }
@@ -19,10 +23,78 @@ test('empty category can be found and deleted from the catalog', async ({ page }
   await page.goto('/catalog');
   await page.getByTestId('open-delete-category').click();
   await page.getByTestId('manage-delete-category-custom-category').click();
+  expect(attempts).toBe(0);
+  const confirmation = page.getByTestId('confirm-delete-category');
+  await expect(confirmation).toContainText('Sanitary Floor');
+  const confirm = page.getByTestId('confirm-delete-category-confirm');
+  await confirm.click();
+  await expect(confirmation.getByRole('alert')).toHaveText('Remove the active subcategories first.');
   expect(deleted).toBe(false);
-  await page.getByTestId('confirm-delete-category-confirm').click();
+  await confirm.click();
   await expect.poll(() => deleted).toBe(true);
   await expect(page.getByTestId('manage-delete-category-custom-category')).toHaveCount(0);
+});
+
+test('critical brand deletion requires confirmation and clears the removed brand from catalog filters', async ({ page }) => {
+  await mockSession(page, '/catalog', false, { floorId: 'ground-floor' });
+  const brand = { id: 'retired-brand', name: 'Example & Co', product_count: 3 };
+  let deleted = false;
+  let attempts = 0;
+  const brandQueries: (string | null)[] = [];
+  await page.route('**/api/brands**', route => {
+    if (route.request().method() === 'DELETE') {
+      const url = new URL(route.request().url());
+      expect(url.pathname).toBe('/api/brands/retired-brand');
+      expect(url.searchParams.get('confirmation')).toBe(brand.name);
+      expect(route.request().headers()['x-floor-id']).toBe('ground-floor');
+      attempts++;
+      if (attempts === 1) return route.fulfill({ status: 409, json: { detail: 'Move remaining stock first.' } });
+      deleted = true;
+      return route.fulfill({ json: { ok: true, retired_products: 3 } });
+    }
+    return route.fulfill({ json: deleted ? [] : [brand] });
+  });
+  await page.route('**/api/categories**', route => route.fulfill({ json: [] }));
+  await page.route('**/api/catalog/facets**', route => route.fulfill({ json: {} }));
+  await page.route('**/api/catalog/hierarchy**', route => route.fulfill({ json: { tree: [] } }));
+  await page.route('**/api/products/families**', route => {
+    brandQueries.push(new URL(route.request().url()).searchParams.get('brand_ids'));
+    return route.fulfill({ json: { items: [], total: 0 } });
+  });
+
+  await page.goto('/catalog');
+  await page.getByTestId('catalog-filter-btn').click();
+  const filters = page.getByTestId('catalog-filters');
+  await filters.getByRole('button', { name: brand.name, exact: true }).click();
+  await filters.getByRole('button', { name: 'Show results' }).click();
+  await expect.poll(() => brandQueries.at(-1)).toBe(brand.id);
+  await page.getByTestId('open-delete-brand').click();
+  const brandRow = page.getByTestId('manage-delete-brand-retired-brand');
+  await brandRow.click();
+  const dialog = page.getByTestId('confirm-delete-brand');
+  await expect(dialog).toContainText('Ground Floor');
+  await expect(dialog).toContainText('3 active products');
+  await dialog.getByRole('button', { name: 'Cancel', exact: true }).click();
+  expect(attempts).toBe(0);
+
+  await brandRow.click();
+  const confirm = page.getByTestId('confirm-delete-brand-confirm');
+  await confirm.click();
+  await expect(dialog.getByRole('alert')).toHaveText('Move remaining stock first.');
+  await confirm.click();
+  await expect(brandRow).toHaveCount(0);
+  await expect.poll(() => brandQueries.at(-1)).toBe(null);
+  expect(attempts).toBe(2);
+});
+
+test('catalog staff with category controls cannot delete a brand', async ({ page }) => {
+  await mockSession(page, '/catalog', false, { floorId: 'first-floor', staff: {
+    id: 'catalog-manager', email: 'manager@example.test', full_name: 'Catalog manager',
+    role: 'manager', active: true, floor_ids: ['first-floor'],
+  } });
+  await page.goto('/catalog');
+  await expect(page.getByTestId('open-delete-category')).toBeVisible();
+  await expect(page.getByTestId('open-delete-brand')).toHaveCount(0);
 });
 
 for (const [floor, unit] of [['first-floor', undefined], ['ground-floor', 'piece'], ['ground-floor', 'sqft']] as const) {

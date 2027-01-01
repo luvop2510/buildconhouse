@@ -13,6 +13,7 @@ import asyncio
 import copy
 import hashlib
 import logging
+from math import isfinite
 import re
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field as dataclass_field, replace
@@ -564,13 +565,19 @@ def _family_siblings(snapshot: CatalogSnapshot, product: dict) -> list[dict]:
         if sibling.get("floor_id") == product.get("floor_id")
         and sibling.get("brand_id") == product.get("brand_id")
         and (product.get("floor_id") != "ground-floor" or tile_family_price_kind(product) == tile_family_price_kind(sibling))
+        and sibling.get("active") is not False
         and _is_catalog_product(sibling, snapshot)
         and (
             any(e.get("category_id") == product.get("category_id") for e in sibling.get("catalog_entries") or [])
             if product.get("catalog_entries") else sibling.get("category_id") == product.get("category_id")
         )
     ]
-    if product.get("catalog_entries"):
+    if product.get("grohe_source_order") is not None:
+        siblings.sort(key=lambda sibling: (
+            sibling.get("grohe_finish_order") if sibling.get("grohe_finish_order") is not None else 999,
+            sibling.get("grohe_source_order") or 0,
+        ))
+    elif product.get("catalog_entries"):
         siblings.sort(key=lambda sibling: min(
             e.get("source_order", 0) for e in sibling["catalog_entries"]
             if e.get("category_id") == product.get("category_id")
@@ -662,7 +669,12 @@ def _variant_summary(product: dict, snapshot: CatalogSnapshot) -> dict:
         "specs": product.get("specs") or {}, "description": product.get("description"),
         "image": photos[0] if photos else None,
         "configuration_options": _configuration_options(product, snapshot),
+        **_must_buy_options(product, snapshot),
     }
+    if product.get("series"):
+        summary["series"] = product["series"]
+    if product.get("grohe_source_order") is not None:
+        summary["category_id"] = product.get("category_id")
     if is_tile:
         summary["product_image_is_fallback"] = is_fallback
     if len(photos) > 1:
@@ -709,6 +721,50 @@ def _hydration_candidates(snapshot, *, sku=None, configuration_group=None):
     if sku is not None:
         return snapshot.hydration_by_sku.get(sku, ())
     return snapshot.hydration_by_configuration.get(configuration_group, ())
+
+
+def must_buy_listing(candidate: dict) -> dict | None:
+    """Resolve the exact quotation rate only when it has a single price."""
+    if candidate.get("active") is not True or (candidate.get("specs") or {}).get("availability") == "Unavailable":
+        return None
+    placements = [_product_listing(candidate, entry) for entry in candidate.get("catalog_entries") or []]
+    if len({(row.get("price"), row.get("mrp")) for row in placements}) > 1:
+        return None
+    item = placements[0] if placements else candidate
+    price = item.get("price")
+    status = item.get("price_status")
+    if (isinstance(price, bool) or not isinstance(price, (float, int)) or not isfinite(price) or price < 0
+            or status == "unspecified" or (price == 0 and status != "known")):
+        return None
+    return item
+
+
+def _must_buy_options(product: dict, snapshot: CatalogSnapshot) -> dict:
+    articles = product.get("must_buy_skus") or []
+    if not articles:
+        return {}
+    options = []
+    unknown = []
+    for sku in articles:
+        matches = [row for row in _hydration_candidates(snapshot, sku=sku)
+                   if row.get("floor_id") == product.get("floor_id") and row.get("brand_id") == product.get("brand_id")
+                   and row.get("active") is True and row["id"] != product["id"]
+                   and _is_catalog_product(row, snapshot)]
+        item = must_buy_listing(matches[0]) if len(matches) == 1 else None
+        if not item:
+            unknown.append(sku)
+            continue
+        category_id = item.get("category_id")
+        category = next((row.get("name") for row in getattr(snapshot, "categories", ()) if row.get("id") == category_id), None)
+        brand_id = item.get("brand_id")
+        brand = next((row.get("name") for row in getattr(snapshot, "brands", ()) if row.get("id") == brand_id), None)
+        options.append({
+            "product_id": item["id"], "sku": sku, "name": item.get("name"), "qty": 1,
+            "unit_price": item.get("price"), "mrp": item.get("mrp"), "finish": item.get("finish"),
+            "image": _primary_product_image(snapshot, item["id"]), "category_id": category_id, "category": category,
+            "series": item.get("series"), "brand_id": brand_id, "brand_name": brand,
+        })
+    return {"must_buy_skus": articles, "concealed_part_options": options, "must_buy_unresolved": unknown}
 
 
 def _hydrate_concealed_part(product: dict, snapshot: CatalogSnapshot) -> None:
@@ -823,7 +879,8 @@ def _family_variants(product: dict, snapshot: CatalogSnapshot, summaries: dict[s
         rows = [product]
     return [
         summaries.get(row["id"]) or _variant_summary(row, snapshot)
-        for row in (rows if product.get("catalog_entries") else sorted(rows, key=lambda item: (item.get("sku") or "", item.get("id") or "")))
+        for row in (rows if product.get("catalog_entries") or product.get("grohe_source_order") is not None
+                    else sorted(rows, key=lambda item: (item.get("sku") or "", item.get("id") or "")))
     ]
 
 
@@ -963,6 +1020,7 @@ def hydrate_product(product: dict, snapshot: CatalogSnapshot) -> dict:
         photos, is_fallback = resolve_tile_product_photos(product, snapshot)
         out.update(product_image_urls=photos, product_image_is_fallback=is_fallback)
     _hydrate_concealed_part(out, snapshot)
+    out.update(_must_buy_options(product, snapshot))
     summaries = _hydrate_variants(out, snapshot)
     out["configuration_options"] = _configuration_options(product, snapshot)
     out.update(_size_metadata(product, snapshot))
@@ -972,6 +1030,8 @@ def hydrate_product(product: dict, snapshot: CatalogSnapshot) -> dict:
 
 def _is_catalog_product(product: dict, snapshot: CatalogSnapshot) -> bool:
     brand = next((b for b in getattr(snapshot, "brands", ()) if b.get("id") == product.get("brand_id")), {})
+    if brand.get("catalog_archived_at"):
+        return False
     source = product.get("catalog_source")
     creator = product.get("custom_created_by")
     return source in STAFF_CATALOG_SOURCES or not brand.get("catalog_authoritative") or bool(
@@ -1057,8 +1117,11 @@ def _source_sort_key(row: dict, snapshot: CatalogSnapshot) -> tuple:
     brand_order = next((b.get("catalog_order", 999) for b in getattr(snapshot, "brands", ())
                         if b.get("id") == row.get("brand_id")), 999)
     return (
-        0 if entry else 1, brand_order if brand_order is not None else 999,
-        entry.get("source_catalog") or "", entry.get("source_order", 0),
+        0 if entry or row.get("grohe_source_order") is not None else 1, brand_order if brand_order is not None else 999,
+        "" if row.get("grohe_source_order") is not None else entry.get("source_catalog") or "",
+        row.get("grohe_category_order") or 0, 0 if row.get("grohe_chrome_group") else 1,
+        row.get("grohe_group_order") if row.get("grohe_group_order") is not None else entry.get("source_order", 0),
+        row.get("grohe_finish_order") or 0, row.get("grohe_source_order") or 0,
         row.get("name") or "", row.get("listing_id") or row["id"],
     )
 
@@ -1163,7 +1226,7 @@ async def list_products_page(
     matching = _unique_listings(matching)
     my_rows = snapshot.usage_by_user.get(user_id, {})
 
-    if sort == "source" or (sort == "popular" and any(row.get("catalog_entry") for row in matching)):
+    if sort == "source" or (sort == "popular" and any(row.get("catalog_entry") or row.get("grohe_source_order") is not None for row in matching)):
         matching.sort(key=lambda row: _source_sort_key(row, snapshot))
     elif sort == "price_asc":
         matching.sort(key=lambda row: (float(row.get("price") or 0), row["id"]))
@@ -1226,7 +1289,7 @@ async def list_brands_with_counts(floor_ids: Optional[list[str]] = None) -> list
     brands = snapshot.brands if floor_ids is None else [
         b for b in snapshot.brands if b.get("floor_id") in floor_ids
     ]
-    out = copy.deepcopy(list(brands))
+    out = [copy.deepcopy(row) for row in brands if not row.get("catalog_archived_at")]
     for row in out:
         row["product_count"] = counts.get(row.get("id"), 0)
     return out
@@ -1244,6 +1307,8 @@ async def list_categories_with_counts(brand_id: Optional[str], floor_ids: Option
         c for c in snapshot.categories if c.get("floor_id") in floor_ids
     ]
     for category in categories:
+        if category.get("catalog_archived_at"):
+            continue
         if brand_id and category.get("brand_id") and category["brand_id"] != brand_id:
             continue
         count = counts.get(category.get("id"), 0)
@@ -1467,14 +1532,14 @@ async def list_family_groups(
         # Group and count cheaply; media/configuration/concealed hydration is
         # needed only for the requested page, not every SKU in the catalog.
         group["variants"].append(product)
-    has_source = any(item.get("catalog_entry") for item in products)
+    has_source = any(item.get("catalog_entry") or item.get("grohe_source_order") is not None for item in products)
     ranks = {product_id: index for index, product_id in enumerate(ranked_product_ids)}
-    my_usage = snapshot.usage_by_user.get(user_id, {}) if sort in {"popular", "recent"} else {}
+    my_usage = snapshot.usage_by_user.get(user_id, {}) if sort in {"default", "popular", "recent"} else {}
 
     def order_key(row):
         sample_id = row["sample_product_id"]
         name_order = (row.get("family_name") or "", sample_id)
-        fallback = (_source_sort_key({**row, "id": sample_id, "name": row["family_name"]}, snapshot)
+        fallback = (_source_sort_key({**row["variants"][0], "id": sample_id, "name": row["family_name"]}, snapshot)
                     if has_source or sort == "source" else name_order)
         if sort in {"price_asc", "price_desc"}:
             price = float(row["variants"][0].get("price") or 0)
@@ -1484,8 +1549,10 @@ async def list_family_groups(
         member_ids = [product["id"] for product in row["variants"]]
         if sort == "custom" and ranks:
             return (min(ranks.get(product_id, len(ranks)) for product_id in member_ids), *fallback)
-        if sort == "popular":
-            return (-sum(snapshot.global_usage.get(product_id, 0) for product_id in member_ids),
+        if sort in {"default", "popular"}:
+            if sort == "default" and row["variants"][0].get("grohe_source_order") is not None:
+                return (0, 0, 0, *fallback)
+            return (1, -sum(snapshot.global_usage.get(product_id, 0) for product_id in member_ids),
                     -sum(int(my_usage.get(product_id, {}).get("count", 0)) for product_id in member_ids), *fallback)
         if sort == "recent":
             return (-max(_iso_timestamp(my_usage.get(product_id, {}).get("last_used_at")) for product_id in member_ids), *fallback)

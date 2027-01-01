@@ -94,7 +94,10 @@ function screen(kind, width = 'desktop') {
     react,
     'react-native': { StyleSheet: { create: value => value }, Platform: { OS: 'web' }, useWindowDimensions: () => ({ width: 390 }) },
     './tilePresentation': { tilesPickerColumns: () => 1 },
-    'expo-router': { useRouter: () => ({}), useLocalSearchParams: () => ({ id: routeId }) },
+    'expo-router': {
+      useRouter: () => ({}), useLocalSearchParams: () => ({ id: routeId }),
+      useFocusEffect: callback => effect(callback, [callback]),
+    },
     '@/src/api/client': { api: { get }, subscribeCatalogMutations: () => () => {} },
     '@/src/hooks/use-reduced-motion': { useReducedMotion: () => false },
     '@/src/utils/filters': { filterValues: value => !value || value === 'all' ? [] : value.split(',') },

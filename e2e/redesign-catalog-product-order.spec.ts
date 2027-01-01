@@ -51,6 +51,7 @@ function catalogStore(extra = 0) {
     cards: (brand: string | null, category: string | null) =>
       cards.filter(card => (!brand || card.brand === brand) && (!category || card.category === category)),
     orders: new Map<string, { version: number; product_ids: string[] }>(),
+    groheCategoryOrder: { version: 0, category_ids: categories.map(category => category.id) as string[] },
     writes: [] as { brand: string | null; category: string | null; payload: { expected_version: number; product_ids: string[] } }[],
     quotationWrites: [] as string[],
     editorReads: 0,
@@ -76,6 +77,18 @@ async function catalogSession(page: Page, store: ReturnType<typeof catalogStore>
   await page.route('**/api/brands**', route => route.fulfill({ json: [grohe, hansgrohe] }));
   await page.route('**/api/categories**', route => route.fulfill({ json: categories }));
   await page.route('**/api/catalog/facets**', route => route.fulfill({ json: {} }));
+  await page.route('**/api/catalog/category-order?**', route => {
+    const request = route.request();
+    expect(request.headers()['x-floor-id']).toBe(floor);
+    expect(new URL(request.url()).searchParams.get('brand_id')).toBe(grohe.id);
+    if (request.method() === 'PUT') {
+      expect(canReorder).toBe(true);
+      const { expected_version, category_ids } = request.postDataJSON();
+      expect(expected_version).toBe(store.groheCategoryOrder.version);
+      store.groheCategoryOrder = { version: expected_version + 1, category_ids };
+    }
+    return route.fulfill({ json: { ...store.groheCategoryOrder, can_reorder: canReorder } });
+  });
   await page.route('**/api/referrers**', route => route.fulfill({ json: [] }));
   await page.route('**/api/quotations**', route => {
     const request = route.request();
@@ -153,6 +166,30 @@ async function catalogSession(page: Page, store: ReturnType<typeof catalogStore>
     } });
   });
 }
+
+test('Grohe category order is saved across independent browser sessions', async ({ page, browser, baseURL }, info) => {
+  test.skip(info.project.name !== 'desktop', 'The category drag and move controls are part of the desktop brand rail');
+  const store = catalogStore();
+  await catalogSession(page, store, true);
+  await page.goto(builderPath);
+  const rail = page.getByTestId('rail-cats-Grohe');
+  await page.getByTestId('rail-brand-Grohe').click();
+  await expect(rail.getByTestId('rail-cat-Shower')).toBeVisible();
+  await rail.getByRole('button', { name: 'Move Single Lever to top' }).click();
+  await expect.poll(() => store.groheCategoryOrder).toEqual({ version: 1, category_ids: ['single-lever', 'shower'] });
+
+  const sharedSession = await browser.newContext({ baseURL, viewport: { width: 1440, height: 1000 } });
+  try {
+    const sharedPage = await sharedSession.newPage();
+    await catalogSession(sharedPage, store, false);
+    await sharedPage.goto(builderPath);
+    await sharedPage.getByTestId('rail-brand-Grohe').click();
+    const rows = sharedPage.getByTestId('rail-cats-Grohe').getByRole('button', { name: /products/ });
+    await expect(rows).toHaveText(['Single Lever2', 'Shower5']);
+  } finally {
+    await sharedSession.close();
+  }
+});
 
 const productList = (page: Page) => page.getByTestId('explorer-product-list').filter({ visible: true });
 

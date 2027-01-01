@@ -2,23 +2,22 @@
 // builder can keep its undo/redo state update atomic, while this behaviour is
 // directly regression-testable without rendering React Native components.
 
-type ConcealedPart = {
-  sku: string; product_id?: string | null; name?: string | null;
-  description?: string | null; unit_price?: number | null; mrp?: number | null;
-  image?: string | null; qty?: number | null;
-};
+import type { ConcealedPart, MustBuyAccessory } from "./types";
 
 type ProductLike = {
   id: string; sku: string; name: string; price: number; mrp: number; description?: string | null;
   category_id: string; finish?: string | null; colour?: string | null; dimensions?: string | null;
   family_key?: string | null; images?: string[]; concealed_part?: ConcealedPart | null; specs?: Record<string, unknown> | null;
-  variants?: VariantLike[];
+  variants?: VariantLike[]; concealed_part_options?: MustBuyAccessory[];
+  must_buy_unresolved?: string[];
 };
 
 type VariantLike = {
   id?: string | null; sku: string; name?: string | null; price: number; mrp: number; description?: string | null;
   finish?: string | null; colour?: string | null; color?: string | null;
   size?: string | null; image?: string | null; dimensions?: string | null; exclude_dimension?: boolean; concealed_part?: ConcealedPart | null; specs?: Record<string, unknown> | null;
+  concealed_part_options?: MustBuyAccessory[];
+  must_buy_unresolved?: string[];
 };
 
 type LineLike = {
@@ -52,6 +51,16 @@ export function productConcealedPart(product: ProductLike, variant?: VariantLike
   return product.concealed_part;
 }
 
+export function mustBuyAccessories(product: ProductLike, variant?: VariantLike | null): MustBuyAccessory[] {
+  const exactSibling = variant && (variant.sku !== product.sku || (variant.id && variant.id !== product.id));
+  return (exactSibling ? variant.concealed_part_options : variant?.concealed_part_options ?? product.concealed_part_options) ?? [];
+}
+
+export function unresolvedMustBuyAccessories(product: ProductLike, variant?: VariantLike | null): string[] {
+  const exactSibling = variant && (variant.sku !== product.sku || (variant.id && variant.id !== product.id));
+  return (exactSibling ? variant.must_buy_unresolved : variant?.must_buy_unresolved ?? product.must_buy_unresolved) ?? [];
+}
+
 export function defaultIncludedParts(product: ProductLike, variant?: VariantLike | null): IncludedPart[] {
   const source = selectedProductSpecs(product, variant)?.default_included_parts;
   if (!Array.isArray(source)) return [];
@@ -62,10 +71,18 @@ export function defaultIncludedParts(product: ProductLike, variant?: VariantLike
   ));
 }
 
-function automaticIncludedParts(product: ProductLike, variant: VariantLike | undefined, parentProductId: string): IncludedPart[] {
-  const concealed = productConcealedPart(product, variant);
+function automaticIncludedParts(
+  product: ProductLike, variant: VariantLike | undefined, parentProductId: string, accessoryProductId?: string,
+): IncludedPart[] | null {
+  const options = mustBuyAccessories(product, variant);
+  if (unresolvedMustBuyAccessories(product, variant).length) return null;
+  const accessory = options.find(part => part.product_id === accessoryProductId)
+    ?? (options.length === 1 && !accessoryProductId ? options[0] : undefined);
+  if (options.length && !accessory) return null;
+  const concealed = options.length ? null : productConcealedPart(product, variant);
   const seen = new Set<string>();
-  return [...defaultIncludedParts(product, variant), ...(concealed ? [{ ...concealed, role: "concealed" }] : [])]
+  return [...(accessory ? [{ ...accessory, role: "accessory" }] : []), ...defaultIncludedParts(product, variant),
+    ...(concealed ? [{ ...concealed, role: "concealed" }] : [])]
     .filter((part) => {
       const ratio = Number(part.qty ?? 1);
       if (!part.product_id || part.product_id === parentProductId || !part.sku?.trim()
@@ -78,10 +95,12 @@ function automaticIncludedParts(product: ProductLike, variant: VariantLike | und
 /** Replace automatic parts for a parent, keeping quantity/room/removal linked. */
 export function syncDefaultIncludedParts<T extends LineLike>(
   lines: T[], parent: T, product: ProductLike, variant: VariantLike | undefined,
-  newLineId: (productId: string) => string,
+  newLineId: (productId: string) => string, accessoryProductId?: string,
 ): T[] {
+  const parts = automaticIncludedParts(product, variant, parent.product_id, accessoryProductId);
+  if (!parts) return lines;
   const previous = new Map(lines.filter(line => line.included_for_line_id === parent.id).map(line => [line.product_id, line]));
-  const included = automaticIncludedParts(product, variant, parent.product_id).map((part) => {
+  const included = parts.map((part) => {
     const ratio = Number(part.qty ?? 1);
     const quantity = parent.qty * ratio;
     const unitPrice = Number(part.unit_price ?? 0);
@@ -111,7 +130,7 @@ export function syncDefaultIncludedParts<T extends LineLike>(
 export function addProductAndConcealedPart<T extends LineLike>(
   lines: T[], product: ProductLike, variant: VariantLike | undefined, room: string,
   newLineId: (productId: string) => string, photoUrls: string[],
-  quantity = 1, notes?: string,
+  quantity = 1, notes?: string, accessoryProductId?: string,
 ): T[] {
   if (!Number.isFinite(quantity) || quantity <= 0) return lines;
   const productId = variant?.id || product.id;
@@ -121,7 +140,8 @@ export function addProductAndConcealedPart<T extends LineLike>(
   const finish = variant?.finish || variantColour || variant?.size || product.finish || product.colour || null;
   const displayName = variant?.name || product.variants?.find(candidate =>
     candidate.sku === sku && candidate.id === productId)?.name || product.name;
-  const expectedParts = automaticIncludedParts(product, variant, productId);
+  const expectedParts = automaticIncludedParts(product, variant, productId, accessoryProductId);
+  if (!expectedParts) return lines;
   const childrenByParent = new Map<string, T[]>();
   for (const line of lines) {
     if (!line.included_for_line_id) continue;
@@ -163,7 +183,7 @@ export function addProductAndConcealedPart<T extends LineLike>(
   // already quoted commercial snapshots remain intact.
   const parent = next.find((line) => line.id === parentId)!;
 
-  return syncDefaultIncludedParts(next, parent, product, variant, newLineId);
+  return syncDefaultIncludedParts(next, parent, product, variant, newLineId, accessoryProductId);
 }
 
 export function wcCombinations<T extends LineLike>(

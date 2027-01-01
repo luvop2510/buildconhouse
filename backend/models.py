@@ -538,6 +538,12 @@ class Product(TimestampedModel):
     must_buy_concealed: bool = False
     concealed_sku: Optional[str] = None
     concealed_skus: list[str] = []          # plural when a trimset needs more than one rough-in
+    must_buy_skus: list[str] = Field(default_factory=list)
+    grohe_source_order: Optional[int] = None
+    grohe_category_order: Optional[int] = None
+    grohe_group_order: Optional[int] = None
+    grohe_finish_order: Optional[int] = None
+    grohe_chrome_group: Optional[bool] = None
     # The editable, quotation-ready default. Legacy SKU fields remain for
     # import compatibility and are backfilled into this field by migration.
     concealed_part: Optional[ConcealedPart] = None

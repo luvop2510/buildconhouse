@@ -1,4 +1,7 @@
 """Exact persisted concealed associations survive every catalog read shape."""
+import pytest
+
+from services.catalogue_changes import flag_unresolved_must_buy
 from services.catalog_service import _build_snapshot, hydrate_product
 
 
@@ -43,3 +46,26 @@ def test_family_sibling_without_association_exposes_explicit_null():
     result = hydrate(trim, black, product("body", "BODY"))
     assert next(row for row in result["variants"] if row["id"] == "black")["concealed_part"] is None
     assert result["concealed_part"]["product_id"] == "body"
+
+
+@pytest.mark.parametrize(("price", "status", "usable"), [
+    (None, "known", False), (float("inf"), "known", False),
+    (float("nan"), "known", False), (-1, "known", False), (50, "unspecified", False),
+    (0, None, False), (0, "known", True), (50, None, True),
+])
+def test_must_buy_rejects_unverified_accessory_rates_in_preview_and_hydration(price, status, usable):
+    trim = product("trim", "TRIM", must_buy_skus=["BODY"])
+    accessory = product("body", "BODY", price=price, price_status=status)
+    result = hydrate(trim, accessory)
+    preview = {"sku": "TRIM", "action": "add", "delta": {"must_buy_skus": ["BODY"], "price": 100}, "errors": []}
+    flag_unresolved_must_buy([preview], {"BODY": accessory})
+
+    if usable:
+        assert result["concealed_part_options"][0]["unit_price"] == price
+        assert result["must_buy_unresolved"] == []
+        assert preview["action"] == "add"
+    else:
+        assert result["concealed_part_options"] == []
+        assert result["must_buy_unresolved"] == ["BODY"]
+        assert preview["action"] == "rejected"
+        assert preview["errors"] == ["Unresolved Must Buy article(s): BODY"]

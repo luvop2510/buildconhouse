@@ -27,7 +27,7 @@ import { productImageList } from "@/src/components/quotation/helpers/media";
 import { BottomSheet } from "@/src/components/BottomSheet";
 import { Alert, Chip, EmptyState, IconButton, PriceTag, ScreenTitle, SegmentedControl, Skeleton, Button } from "@/src/components/ui";
 import { CATALOG_PAGE_SIZE as PAGE_SIZE, catalogGridRows, catalogPageProgress, catalogItemKey, catalogReferences, fetchCatalogPage, mergeCatalogPage, type CatalogEntry } from "@/src/services/catalogService";
-import { api, subscribeCatalogMutations } from "@/src/api/client";
+import { api, notifyCatalogueChanged, subscribeCatalogMutations } from "@/src/api/client";
 import { toast } from "@/src/components/Toast";
 import { useDeletionConfirmation } from "@/src/components/useDeletionConfirmation";
 import { useBreakpoint } from "@/src/hooks/use-breakpoint";
@@ -38,8 +38,9 @@ import { supplierLogoFor } from "@/src/design/BrandLogo";
 import { isNearScrollEnd } from "@/src/utils/scrollEnd";
 import { Image as ExpoImage } from "expo-image";
 
-type Brand = { id: string; name: string; slug?: string; catalog_authoritative?: boolean };
+type Brand = { id: string; name: string; slug?: string; catalog_authoritative?: boolean; product_count?: number };
 type Category = { id: string; name: string; slug?: string };
+type DeleteKind = "category" | "brand";
 type Family = {
   family_key: string | null; family_name: string; brand_id: string; category_id: string;
   listing_id?: string | null; sample_product_id: string; catalog_entry?: CatalogEntry | null; price_unknown?: boolean;
@@ -127,9 +128,13 @@ export default function Catalog() {
   const canAddTiles = useActionAccess("catalogue_products_add", "create", false);
   const canCreateProduct = selectedFloorId === TILES_FLOOR_ID ? canCreateCatalogProduct || canAddTiles : selectedFloorId === "first-floor" && canCreateCatalogProduct;
   const canDeleteCategory = useActionAccess("catalog", "delete", !!staff && ["owner", "admin", "manager", "accounts", "purchase"].includes(staff.role)) && ["first-floor", "ground-floor"].includes(selectedFloorId);
-  const categoryDeleting = useRef(false);
-  const [deletingCategoryId, setDeletingCategoryId] = useState<string | null>(null);
-  const [categoryDeleteOpen, setCategoryDeleteOpen] = useState(false);
+  const canDeleteBrand = canDeleteCategory && staff?.role === "owner";
+  const deletionScope = useMemo(() => ({ floorId: selectedFloorId, accountId: staff?.id, canDeleteCategory, canDeleteBrand }),
+    [selectedFloorId, staff?.id, canDeleteCategory, canDeleteBrand]);
+  const currentDeletionScope = useRef(deletionScope);
+  currentDeletionScope.current = deletionScope;
+  const [deleteManager, setDeleteManager] = useState<{ scope: typeof deletionScope; kind: DeleteKind } | null>(null);
+  const [deletionError, setDeletionError] = useState<{ scope: typeof deletionScope; kind: DeleteKind; message: string } | null>(null);
   const [createOpen, setCreateOpen] = useState(false);
 
   const [brands, setBrands] = useState<Brand[]>([]);
@@ -178,7 +183,7 @@ export default function Catalog() {
     let active = true;
     void catalogReferences.facets<Record<string, { value: string }[]>>({ floorId: selectedFloorId }).then(value => { if (active) setFacets(value); }).catch(() => {});
     return () => { active = false; };
-  }, [selectedFloorId]);
+  }, [selectedFloorId, filterRevision]);
   const [mode, setMode] = useState<ViewMode>("families");
 
   // A Catalog response is scoped by the selected floor. Never issue an
@@ -382,20 +387,54 @@ export default function Catalog() {
   const filterError = [referenceError, hierarchyError].filter(Boolean).join(" ");
   const filtersLoading = referencesLoading || hierarchyLoading;
   const retryFilters = () => setFilterRevision((revision) => revision + 1);
-  const deleteCategory = async (id: string) => {
-    if (!canDeleteCategory || categoryDeleting.current) return false;
-    categoryDeleting.current = true;
-    setDeletingCategoryId(id);
+  const deleteCatalogReference = async (kind: DeleteKind, { id, name }: Category) => {
+    if (deletionScope !== currentDeletionScope.current || (kind === "brand" ? !canDeleteBrand : !canDeleteCategory)) return false;
+    setDeletionError(null);
     try {
-      await api.delete(`/categories/${encodeURIComponent(id)}`, { floorId: selectedFloorId });
-      setCatValues(current => current.filter(value => value !== id));
+      const encodedId = encodeURIComponent(id);
+      const path = kind === "brand" ? `/brands/${encodedId}?confirmation=${encodeURIComponent(name)}` : `/categories/${encodedId}`;
+      await api.delete(path, { floorId: deletionScope.floorId });
+      if (kind === "brand") notifyCatalogueChanged(deletionScope.floorId);
+      if (!mounted.current || deletionScope !== currentDeletionScope.current) return false;
+      if (kind === "brand") {
+        setBrands(current => current.filter(brand => brand.id !== id));
+        setHierarchyTree(current => current.filter(node => node.brand.id !== id));
+        setBrandIdValues(current => current.includes(id) ? current.filter(value => value !== id) : current);
+        if (brandId.includes(id) && brandId.length === 1) { setSubcat(null); setSeries(null); }
+      } else {
+        setCategories(current => current.filter(category => category.id !== id));
+        setCategoriesForBrand(current => current?.filter(category => category.id !== id) ?? null);
+        setCatValues(current => current.includes(id) ? current.filter(value => value !== id) : current);
+      }
+      toast.success(`Deleted ${name}`);
       return true;
     } catch (error: any) {
-      toast.error(typeof error?.detail === "string" ? error.detail : "Could not delete category. Please try again.");
+      if (mounted.current && deletionScope === currentDeletionScope.current) {
+        setDeletionError({ scope: deletionScope, kind, message: typeof error?.detail === "string" ? error.detail : `Could not delete the ${kind}. Try again.` });
+      }
       return false;
-    } finally { categoryDeleting.current = false; setDeletingCategoryId(null); }
+    }
   };
-  const categoryDeletion = useDeletionConfirmation(selectedFloorId, "confirm-delete-category", deleteCategory);
+  const categoryDeletion = useDeletionConfirmation<Category>(deletionScope, "confirm-delete-category",
+    target => deleteCatalogReference("category", target), false,
+    deletionError?.scope === deletionScope && deletionError.kind === "category" ? deletionError.message : undefined);
+  const brandDeletion = useDeletionConfirmation<Brand>(deletionScope, "confirm-delete-brand",
+    target => deleteCatalogReference("brand", target), false,
+    deletionError?.scope === deletionScope && deletionError.kind === "brand" ? deletionError.message : undefined);
+  const floorName = selectedFloorId === TILES_FLOOR_ID ? "Ground Floor" : "Sanitary Floor";
+  const promptDeleteCategory = (category: Category) => {
+    setDeletionError(null);
+    categoryDeletion.prompt(category, `Delete ${category.name}?`,
+      `Remove this category from the ${floorName} catalogue. Move any active products and remove any active subcategories first. Saved records keep their category.`);
+  };
+  const promptDeleteBrand = (brand: Brand) => {
+    setDeletionError(null);
+    const count = brand.product_count ?? brandCounts[brand.id];
+    const countLabel = count == null ? "" : ` It currently lists ${count.toLocaleString("en-IN")} active ${count === 1 ? "product" : "products"}.`;
+    brandDeletion.prompt(brand, `Delete ${brand.name}?`,
+      `Remove this brand from the ${floorName} catalogue.${countLabel} Its products are archived. Saved quotations, orders and photos stay in history.`);
+  };
+  const activeDeleteManager = deleteManager?.scope === deletionScope ? deleteManager.kind : null;
 
   const countLabel = (count: number) => mode === "families"
     ? count === 1 ? "family" : "families"
@@ -467,8 +506,11 @@ export default function Catalog() {
       </View>
 
       <FilterLoadStatus error={filterError} loading={filtersLoading} onRetry={retryFilters} />
-      {canDeleteCategory ? <View style={{ alignSelf: "flex-start" }}>
-        <Button label="Delete category" icon="trash-2" variant="secondary" size="sm" testID="open-delete-category" onPress={() => setCategoryDeleteOpen(true)} />
+      {canDeleteCategory || canDeleteBrand ? <View style={{ flexDirection: "row", flexWrap: "wrap", gap: spacing.sm }}>
+        {canDeleteCategory ? <Button label="Delete category" icon="trash-2" variant="secondary" testID="open-delete-category"
+          onPress={() => setDeleteManager({ scope: deletionScope, kind: "category" })} /> : null}
+        {canDeleteBrand ? <Button label="Delete brand" icon="trash-2" variant="secondary" testID="open-delete-brand"
+          onPress={() => setDeleteManager({ scope: deletionScope, kind: "brand" })} /> : null}
       </View> : null}
 
       {!isPhone ? <>
@@ -520,7 +562,7 @@ export default function Catalog() {
             onPress={() => { setCat(c.id); }}
             testID={`cat-${c.id}`}
           />
-          {canDeleteCategory ? <IconButton icon="trash-2" size={36} tone="ghost" accessibilityLabel={`Delete category ${c.name}`} testID={`delete-category-${c.id}`} onPress={() => categoryDeletion.prompt(c.id, `Delete ${c.name}?`)} /> : null}
+          {canDeleteCategory ? <IconButton icon="trash-2" size={36} tone="ghost" accessibilityLabel={`Delete category ${c.name}`} testID={`delete-category-${c.id}`} onPress={() => promptDeleteCategory(c)} /> : null}
         </View>)}
       </ScrollView>
       <Pressable accessibilityRole="button" accessibilityLabel="Scroll categories right"
@@ -632,19 +674,32 @@ export default function Catalog() {
           setSearchQuery(product.sku);
         }} />
 
-      <BottomSheet visible={categoryDeleteOpen} onClose={() => setCategoryDeleteOpen(false)} title="Delete category" testID="delete-category-sheet">
+      <BottomSheet visible={canDeleteCategory && activeDeleteManager === "category"} onClose={() => setDeleteManager(null)}
+        title="Delete category" testID="delete-category-sheet">
         <View style={{ gap: spacing.md }}>
-          <Text style={type.bodyMuted}>Remove products from a category before deleting it.</Text>
           <FilterLoadStatus error={referenceError ?? ""} loading={referencesLoading} onRetry={retryFilters} />
           {!referencesLoading && !referenceError && !categories.length ? <Text style={type.bodyMuted}>No categories on this floor.</Text> : null}
-          {categories.map(category => <View key={category.id} style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 12 }}>
+          {categories.map(category => <View key={category.id} style={{ flexDirection: "row", alignItems: "center", gap: spacing.md }}>
             <Text style={[type.body, { flex: 1 }]}>{category.name}</Text>
-            <Button label={`Delete ${category.name}`} variant="secondary" size="sm" testID={`manage-delete-category-${category.id}`}
-              loading={deletingCategoryId === category.id} disabled={!!deletingCategoryId && deletingCategoryId !== category.id} onPress={() => categoryDeletion.prompt(category.id, `Delete ${category.name}?`)} />
+            <IconButton icon="trash-2" tone="ghost" accessibilityLabel={`Delete category ${category.name}`}
+              testID={`manage-delete-category-${category.id}`} onPress={() => promptDeleteCategory(category)} />
           </View>)}
         </View>
       </BottomSheet>
       {categoryDeletion.dialog}
+      <BottomSheet visible={canDeleteBrand && activeDeleteManager === "brand"} onClose={() => setDeleteManager(null)}
+        title="Delete brand" testID="delete-brand-sheet">
+        <View style={{ gap: spacing.md }}>
+          <FilterLoadStatus error={referenceError ?? ""} loading={referencesLoading} onRetry={retryFilters} />
+          {!referencesLoading && !referenceError && !brands.length ? <Text style={type.bodyMuted}>No brands on this floor.</Text> : null}
+          {brands.map(brand => <View key={brand.id} style={{ flexDirection: "row", alignItems: "center", gap: spacing.md }}>
+            <Text style={[type.body, { flex: 1 }]}>{brand.name}</Text>
+            <IconButton icon="trash-2" tone="ghost" accessibilityLabel={`Delete brand ${brand.name}`}
+              testID={`manage-delete-brand-${brand.id}`} onPress={() => promptDeleteBrand(brand)} />
+          </View>)}
+        </View>
+      </BottomSheet>
+      {brandDeletion.dialog}
 
       <FiltersSheet
         visible={filtersOpen}

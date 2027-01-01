@@ -27,6 +27,7 @@ import { CustomerSwitcherSheet } from "../sheets/CustomerSwitcherSheet";
 import { DescriptionSheet } from "../sheets/DescriptionSheet";
 import { DiscountSheet } from "../sheets/DiscountSheet";
 import { ProductModal } from "../sheets/ProductModal";
+import { MustBuyAccessorySheet } from "../sheets/MustBuyAccessorySheet";
 import { ProductPickerSheet } from "../sheets/ProductPickerSheet";
 import { ReferrerSwitcherSheet } from "../sheets/ReferrerSwitcherSheet";
 import { RoomSheet } from "../sheets/RoomSheet";
@@ -174,6 +175,7 @@ export function BuilderShell({ onBack }: { onBack: () => void }) {
       {/* Mobile / tablet-only sheets */}
       {isPhone || twoPane ? <ProductPickerSheet /> : null}
       {(isPhone || twoPane) && !threePane ? <AssistantSheet /> : null}
+      <MustBuyAccessorySheet />
     </KeyboardAvoidingView>
   );
 }

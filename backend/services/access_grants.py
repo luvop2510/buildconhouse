@@ -270,7 +270,7 @@ def granted_floor_ids(grants, *, user_id: str, path: str, action: str, resource:
         if quotation_default and floor == "first-floor":
             resources = ("catalog", "quotations")
         elif quotation_lookup and floor == "ground-floor" and (
-            path in {"/api/catalog/product-order", "/api/products/families"} or fullmatch(r"/api/customers(?:/[^/]+(?:/quotation-profile)?)?", path)
+            path in {"/api/catalog/product-order", "/api/catalog/category-order", "/api/products/families"} or fullmatch(r"/api/customers(?:/[^/]+(?:/quotation-profile)?)?", path)
         ):
             resources = (*resources, "tiles")
         elif quotation_lookup and floor == "first-floor":
@@ -304,7 +304,7 @@ def quotation_dependency_read(path: str) -> bool:
     inside that page. Separate Catalog/Customers grants still control those
     pages and every mutation of their underlying records.
     """
-    return bool(path in {"/api/brands", "/api/categories", "/api/catalog/hierarchy", "/api/catalog/search", "/api/catalog/facets", "/api/catalog/product-order"}
+    return bool(path in {"/api/brands", "/api/categories", "/api/catalog/hierarchy", "/api/catalog/search", "/api/catalog/facets", "/api/catalog/product-order", "/api/catalog/category-order"}
                 or fullmatch(r"/api/products(?:/[^/]+(?:/(?:alternates|complete-the-set|size-variants|media))?)?", path)
                 or fullmatch(r"/api/families/[^/]+", path)
                 or fullmatch(r"/api/customers(?:/[^/]+(?:/quotation-profile)?)?", path))
@@ -357,7 +357,7 @@ def resource_candidates_for_api_path(path: str, floor_id: str | None) -> tuple[s
     must never authorize a Sanitary quotation. The explicit floor header is
     what makes this compatibility mapping safe.
     """
-    if path == "/api/catalog/product-order":
+    if path in {"/api/catalog/product-order", "/api/catalog/category-order"}:
         return ("catalog", "catalog_product_reorder")
     if floor_id == "third-floor" and whatsapp_document_status(path):
         return ("furniture_quotations",)

@@ -109,6 +109,17 @@ export function saveCatalogProductOrder(scope: CatalogOrderScope, version: numbe
   return api.put<CatalogProductOrder>(catalogOrderPath(scope), { expected_version: version, product_ids: productIds }, { floorId: scope.floorId });
 }
 
+export type CatalogCategoryOrder = { version: number; category_ids: string[]; can_reorder: boolean };
+
+export function getCatalogCategoryOrder(floorId: string, brandId: string, signal?: AbortSignal) {
+  return api.get<CatalogCategoryOrder>(`/catalog/category-order?brand_id=${encodeURIComponent(brandId)}`, { floorId, signal, cacheMs: 0 });
+}
+
+export function saveCatalogCategoryOrder(floorId: string, brandId: string, version: number, categoryIds: string[]) {
+  return api.put<Pick<CatalogCategoryOrder, "version">>(`/catalog/category-order?brand_id=${encodeURIComponent(brandId)}`,
+    { expected_version: version, category_ids: categoryIds }, { floorId });
+}
+
 type CatalogIdentity = {
   id?: string; family_key?: string | null; listing_id?: string | null;
   sample_product_id?: string; floor_id?: string | null;

@@ -30,8 +30,8 @@ def _media(product, url, **fields):
     }
 
 
-def _set_catalogue(monkeypatch, products, media):
-    snapshot = catalog_service._build_snapshot(products, media, [], [], [])
+def _set_catalogue(monkeypatch, products, media, brands=()):
+    snapshot = catalog_service._build_snapshot(products, media, list(brands), [], [])
     exact_products = AsyncMock(return_value=snapshot)
     monkeypatch.setattr(catalog_service, "snapshot_for_product_ids", exact_products)
     return snapshot, exact_products
@@ -55,6 +55,20 @@ def test_catalogue_hero_and_alternates_precede_snapshot_for_the_exact_variant(mo
     assert resolved["image"] == catalog_service.product_hero_image(white, snapshot)
     assert resolved["image_candidates"] == ["https://cdn.test/white-angle.png", row["image"]]
     assert row["image"] == "https://cdn.test/saved-white.png"
+
+
+def test_grohe_quotation_preserves_the_exact_saved_photo_after_catalogue_refresh(monkeypatch):
+    chrome = _product("chrome", "G-CHROME", brand_id="g", family_key="tap")
+    black = _product("black", "G-BLACK", brand_id="g", family_key="tap")
+    old = "https://cdn.test/historical-chrome.png"
+    current = "https://cdn.test/current-chrome.png"
+    sibling = "https://cdn.test/black.png"
+    _set_catalogue(monkeypatch, [chrome, black], [_media(chrome, current), _media(black, sibling)],
+                   [{"id": "g", "slug": "grohe", "floor_id": "first-floor"}])
+    row = {"product_id": "chrome", "sku": "G-CHROME"}
+    saved, missing, legacy_sibling = _resolve([{**row, "image": old}, row, {**row, "image": sibling}])
+    assert saved["image"] == old and "image_candidates" not in saved
+    assert missing["image"] == legacy_sibling["image"] == current
 
 
 def test_photo_order_matches_catalogue_quality_and_resolution_rules(monkeypatch):

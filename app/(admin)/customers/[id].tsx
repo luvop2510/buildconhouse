@@ -1,5 +1,6 @@
 import { formatDepartmentPhone } from "@/src/utils/phone";
 import { quotationDisplayStatus } from "@/src/utils/quotationStatus";
+import { quotationActivityDate } from "@/src/utils/quotationActivityDate";
 import { LeadScopeFields } from "@/src/components/leads/LeadScopeFields";
 import type { LeadScope } from "@/src/api/leads";
 import { referrerLabel } from "@/src/utils/referrer";
@@ -10,7 +11,7 @@ import { NavigationTabs } from "@/src/design/NavigationTabs";
 // and future payments. DS-aligned rebuild: PageHeader, StatTile, SegmentedControl,
 // unified list row, Avatar. Business logic preserved.
 import Feather from "@expo/vector-icons/Feather";
-import { useLocalSearchParams, useRouter } from "expo-router";
+import { useFocusEffect, useLocalSearchParams, useRouter } from "expo-router";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { ActivityIndicator, Linking, Pressable, ScrollView, StyleSheet, View } from "react-native";
 import { Text } from "@/src/components/AppText";
@@ -48,7 +49,7 @@ type Customer = {
   referrer_id?: string | null; referrer_name?: string | null; referrer_type?: string | null;
   referrer_company?: string | null; referrer_customers_acquired?: number | null;
 };
-type Quotation = { id: string; number: string; status: string; doc_type?: string; grand_total: number; created_at: string; items: any[] };
+type Quotation = { id: string; number: string; status: string; doc_type?: string; grand_total: number; created_at: string; updated_at?: string | null; items: any[] };
 type PO = { id: string; number: string; brand_name?: string | null; status: string; grand_total: number; created_at: string };
 
 type WorkspaceProduct = {
@@ -337,11 +338,13 @@ export default function CustomerDetail() {
   }, [loadCore, loadWorkspace, loadStockTransfers, workspaceFilters]);
 
   useEffect(() => {
-    coreActiveRef.current = true;
     setCustomer(null); setQuotations([]); setPurchases([]); setTimeline([]);
+  }, [coreContext]);
+  useFocusEffect(useCallback(() => {
+    coreActiveRef.current = true;
     void loadCore();
     return () => { coreActiveRef.current = false; coreRequestRef.current += 1; coreAbortRef.current?.abort(); };
-  }, [loadCore]);
+  }, [loadCore]));
   useEffect(() => { void loadStockTransfers(); }, [loadStockTransfers]);
   useEffect(() => {
     if (!id) return;
@@ -664,7 +667,7 @@ export default function CustomerDetail() {
                         <View style={styles.mobileQuotationMeta}>
                           <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
                             <Text style={type.titleSm} numberOfLines={1}>{q.items.length} items</Text>
-                            <Text style={type.caption}>{fmtDate(q.created_at)}</Text>
+                            <Text style={type.caption}>{isSanitaryFloor ? quotationActivityDate(q) : fmtDate(q.created_at)}</Text>
                           </View>
                           <Text style={[type.mono, styles.mobileQuotationTotal]} numberOfLines={1}>
                             {money(q.grand_total)}
@@ -676,7 +679,7 @@ export default function CustomerDetail() {
                         <Text style={[type.mono, { width: 120, flexShrink: 1 }]} numberOfLines={1}>{q.number}</Text>
                         <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
                           <Text style={type.titleSm} numberOfLines={1}>{q.items.length} items</Text>
-                          <Text style={type.caption}>{fmtDate(q.created_at)}</Text>
+                          <Text style={type.caption}>{isSanitaryFloor ? quotationActivityDate(q) : fmtDate(q.created_at)}</Text>
                         </View>
                         <Text style={[type.mono, { width: 110, textAlign: "right", fontWeight: "700" }]} numberOfLines={1}>
                           {money(q.grand_total)}

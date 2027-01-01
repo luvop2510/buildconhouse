@@ -371,8 +371,8 @@ type CardProps = {
   favourite: boolean;
   addedQty: number;
   onToggleFav: (id: string) => void;
-  onQuickAdd: (p: Product, v?: ProductVariant) => void;
-  onOpenModal: (p: Product) => void;
+  onQuickAdd: (p: Product, v?: ProductVariant) => boolean | void;
+  onOpenModal: (p: Product, v?: ProductVariant) => void;
 };
 
 function ProductGridCardImpl({ product, compact, width, favourite, addedQty, onToggleFav, onQuickAdd, onOpenModal }: CardProps) {
@@ -397,7 +397,7 @@ function ProductGridCardImpl({ product, compact, width, favourite, addedQty, onT
       testID={`product-card-${product.sku}`}
     >
       <View style={[styles.cardMedia, compact && styles.cardMediaCompact]}>
-        <Pressable accessibilityRole="button" accessibilityLabel={`View ${product.name}`} onPress={() => onOpenModal(product)} style={styles.thumb}>
+        <Pressable accessibilityRole="button" accessibilityLabel={`View ${product.name}`} onPress={() => onOpenModal(product, selectedVariant ?? undefined)} style={styles.thumb}>
           <ProductImage source={selectedImages.images} style={styles.thumb} contentFit="contain" fallbackLabel={selectedSku} disableSkeleton />
         </Pressable>
         {selectedImages.isFallback && selectedImages.images.length > 0 ? (
@@ -441,7 +441,7 @@ function ProductGridCardImpl({ product, compact, width, favourite, addedQty, onT
       </View>
 
       <View style={[styles.cardBody, compact && styles.cardBodyCompact]}>
-        <Pressable accessibilityRole="button" accessibilityLabel={`Details for ${product.name}`} onPress={() => onOpenModal(product)} style={styles.cardNameTarget}><Text style={[styles.cardName, compact && styles.cardNameCompact]} numberOfLines={2}>{product.name}</Text></Pressable>
+        <Pressable accessibilityRole="button" accessibilityLabel={`Details for ${product.name}`} onPress={() => onOpenModal(product, selectedVariant ?? undefined)} style={styles.cardNameTarget}><Text style={[styles.cardName, compact && styles.cardNameCompact]} numberOfLines={2}>{product.name}</Text></Pressable>
         <Text style={styles.cardSku} numberOfLines={1}>
           {selectedSku}{product.brand_name ? ` · ${product.brand_name}` : ""}
         </Text>
@@ -456,12 +456,12 @@ function ProductGridCardImpl({ product, compact, width, favourite, addedQty, onT
             ) : null}
           </View>
         </View>
-        {catalogPriceUnknown(product, selectedVariant) ? <Pressable accessibilityRole="button" accessibilityLabel="Enter selling price" onPress={() => onOpenModal(selectedVariant ? { ...product, ...selectedVariant, id: selectedVariant.id || product.id, name: selectedVariant.name || product.name, price_unknown: true } : product)} style={styles.cardAdd}><Text style={styles.finishLabel}>Set price</Text></Pressable> : <QuickAddButton onAdd={() => onQuickAdd(product, selectedVariant ?? undefined)} toastText={`${product.name}${selectedVariant ? ` · ${variantDescriptor(selectedVariant) || selectedVariant.sku}` : ""} added to quotation`}
+        {catalogPriceUnknown(product, selectedVariant) ? <Pressable accessibilityRole="button" accessibilityLabel="Enter selling price" onPress={() => onOpenModal(product, selectedVariant ?? undefined)} style={styles.cardAdd}><Text style={styles.finishLabel}>Set price</Text></Pressable> : <QuickAddButton onAdd={() => onQuickAdd(product, selectedVariant ?? undefined)} toastText={`${product.name}${selectedVariant ? ` · ${variantDescriptor(selectedVariant) || selectedVariant.sku}` : ""} added to quotation`}
           testID={`add-${product.sku}`} style={styles.cardAdd} />}
         {addedQty > 0 ? <Text accessibilityLiveRegion="polite" style={styles.addedLabel}>{addedQty} in this room</Text> : null}
 
         <View style={[styles.variantSlot, compact && styles.variantSlotCompact]}>
-          {compact && product.variants?.length ? <Pressable accessibilityRole="button" accessibilityLabel={`Choose finish for ${product.name}`} onPress={() => onOpenModal(product)} style={styles.chooseFinish}>
+          {compact && product.variants?.length ? <Pressable accessibilityRole="button" accessibilityLabel={`Choose finish for ${product.name}`} onPress={() => onOpenModal(product, selectedVariant ?? undefined)} style={styles.chooseFinish}>
             <Text style={styles.finishLabel}>{product.variants.length} options · Choose finish</Text>
             <Feather name="chevron-right" size={12} color={colors.onSurfaceSecondary} />
           </Pressable> : <VariantSwatchStrip

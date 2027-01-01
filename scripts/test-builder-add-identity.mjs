@@ -8,22 +8,36 @@ import { addProductAndConcealedPart } from '../src/components/quotation/helpers/
 // cannot silently invalidate every memoized product card after adding one line.
 const source = readFileSync(new URL('../src/components/quotation/context/BuilderContext.tsx', import.meta.url), 'utf8');
 const tree = ts.createSourceFile('BuilderContext.tsx', source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
-let initializer;
-const visit = node => { if (ts.isVariableDeclaration(node) && node.name.getText(tree) === 'addFromProduct') initializer = node.initializer.getText(tree); ts.forEachChild(node, visit); };
+const declarations = new Map();
+const visit = node => {
+  if (ts.isVariableDeclaration(node)) declarations.set(node.name.getText(tree), node.initializer?.getText(tree));
+  ts.forEachChild(node, visit);
+};
 visit(tree);
-assert(initializer);
-const body = ts.transpileModule(`const applyHistory = history.apply; exports.callback = ${initializer};`, {
+assert(declarations.get('commitProductAdd'));
+assert(declarations.get('addFromProduct'));
+const body = ts.transpileModule(`
+const applyHistory = history.apply;
+const commitProductAdd = ${declarations.get('commitProductAdd')};
+exports.callback = ${declarations.get('addFromProduct')};`, {
   compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS },
 }).outputText;
-let previous, state = { lines: [], activeRoom: 'Bathroom' };
+const callbacks = [];
+let state = { lines: [], rooms: ['Bathroom'], activeRoom: 'Bathroom' };
+const stateRef = { get current() { return state; } };
 const apply = mutator => { state = mutator(state); };
 const categories = { basin: 'Basins' };
+const openProductModal = () => {};
+const requestAccessoryChoice = () => false;
 const render = (history, categoryById) => {
   const output = {};
-  vm.runInNewContext(body, { exports: output, history, categoryById,
+  let call = 0;
+  vm.runInNewContext(body, { exports: output, history, categoryById, stateRef, openProductModal, requestAccessoryChoice,
     useCallback(callback, deps) {
-      if (!previous || deps.some((value, index) => !Object.is(value, previous.deps[index]))) previous = { callback, deps };
-      return previous.callback;
+      const index = call++;
+      const previous = callbacks[index];
+      if (!previous || deps.some((value, position) => !Object.is(value, previous.deps[position]))) callbacks[index] = { callback, deps };
+      return callbacks[index].callback;
     },
     catalogPriceUnknown: () => false, Haptics: { selectionAsync() {} }, playAddProductSound() {},
     quotationProductImages: () => [], addProductAndConcealedPart, suggestedProductArea: (_name, category) => category,

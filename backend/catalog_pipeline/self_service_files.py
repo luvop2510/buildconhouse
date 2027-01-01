@@ -33,6 +33,7 @@ PRODUCT_COLUMNS = {
     "family_key": "Family Key", "family_name": "Family Name", "unit": "Unit of Measurement",
     "mrp": "MRP", "price": "Base Rate", "tax_percent": "Tax %", "availability": "Availability",
     "accessory_skus": "Accessory Article Nos.", "concealed_skus": "Concealed Article Nos.",
+    "must_buy_skus": "Must Buy",
     "image": "Product Image", "dimension_image": "Dimension Diagram",
 }
 TILE_COLUMNS = {
@@ -98,6 +99,7 @@ ALIASES.update({
     "floor_id": "department", "brand_name": "brand", "category_name": "category", "color": "colour",
     "variant_label": "variant_label", "dealer_price": "price", "trade_price": "price",
     "name": "name", "item_name": "name", "product_size": "size", "finishes": "finish", "surface": "finish",
+    "must_buy_conceal": "must_buy_skus", "must_buy_concealed": "must_buy_skus",
     "rate": "price", "rate_per_pcs": "price", "rate_per_piece": "price", "rate_pcs": "price",
     "rate_sqft": "price", "rate_per_sqft": "rate_per_sqft", "rate_per_box": "price", "rate_per_bag": "price",
     "base_rate_per_bag": "price", "base_rate_per_sqft": "price", "base_rate_per_box": "price",
@@ -163,6 +165,29 @@ def _article(value, fmt: str) -> str:
     return value
 
 
+_MUST_BUY_ARTICLE = re.compile(r"(?<![A-Z0-9])[A-Z0-9][A-Z0-9._+-]{1,39}(?![A-Z0-9])", re.I)
+
+
+def _must_buy_articles(value, fmt: str) -> list[str]:
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        return [_article(value, fmt)]
+    text = _text(value, "must_buy_skus")
+    if text.casefold().strip(" -") in {"", "none", "n/a", "na", "not required", "no"}:
+        return []
+    codes = []
+    for alternative in re.split(r"[/,;\n]+", text):
+        if not alternative.strip():
+            raise ValueError("Enter an article number for each Must Buy option.")
+        # A descriptive phrase can precede the article. Require exactly one
+        # code per alternative so a stray model number cannot become a link.
+        tokens = [token.rstrip(".") for token in _MUST_BUY_ARTICLE.findall(alternative)
+                  if any(character.isdigit() for character in token)]
+        if len(tokens) != 1:
+            raise ValueError("Enter one compatible article number per Must Buy option, separated by /.")
+        codes.extend(tokens)
+    return list(dict.fromkeys(codes))
+
+
 def _number(value, *, percent: bool = False) -> float:
     if isinstance(value, str):
         value = value.strip()
@@ -224,6 +249,8 @@ def _parse_row(row: int, sheet: str, cells: list[tuple[str, str, object, str, st
     specs = {}
     for key, label, value, fmt, cell_type in cells:
         if _blank(value):
+            if key == "must_buy_skus" and operation in {"add", "sync", "update"}:
+                fields[key] = []
             continue
         if not key or key == "serial":
             continue
@@ -236,7 +263,9 @@ def _parse_row(row: int, sheet: str, cells: list[tuple[str, str, object, str, st
         try:
             if cell_type in {"f", "e"}:
                 raise ValueError("Paste a value in place of a formula or spreadsheet error.")
-            if key == "sku":
+            if key == "must_buy_skus":
+                fields[key] = _must_buy_articles(value, fmt)
+            elif key == "sku":
                 output["sku"] = _article(value, fmt)
             elif key == "department":
                 accepted = {_header(floor_id), _header(FLOORS[floor_id]), *FLOOR_ALIASES[floor_id]}
@@ -294,9 +323,11 @@ def _parse_row(row: int, sheet: str, cells: list[tuple[str, str, object, str, st
                 fields[key] = [_article(item, "") for item in re.split(r"[,;\n]", _text(value, key)) if item.strip()]
             elif key == "availability":
                 statuses = {"in_stock": "In Stock", "on_order": "On Order", "unavailable": "Unavailable"}
+                if floor_id == "first-floor" and (brand or "").casefold() == "grohe":
+                    statuses["discontinued"] = "Discontinued"
                 status = statuses.get(_header(value))
                 if status is None:
-                    raise ValueError("Choose In Stock, On Order or Unavailable.")
+                    raise ValueError("Choose " + ", ".join(statuses.values()) + ".")
                 specs[key] = status
             else:
                 (specs if key in SPEC_FIELDS else fields)[key] = _text(value, key)
@@ -410,7 +441,9 @@ def _complete_supplier_row(row: dict, floor_id: str, operation: str, brand: str 
             row["source_offer_rate"] = specs["offer_rate"]
         fields.pop("price", None)
         fields.pop("new_base_rate", None)
-    if not row["sku"] and fields.get("name"):
+    if not row["sku"] and floor_id == "first-floor" and (brand or "").casefold() == "grohe":
+        row["errors"].append("Enter the verified Grohe article number.")
+    elif not row["sku"] and fields.get("name"):
         name = fields["name"]
         size = fields.get("size") or ""
         finish = fields.get("finish") or ""

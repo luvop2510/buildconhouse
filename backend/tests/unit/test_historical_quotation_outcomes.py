@@ -86,7 +86,9 @@ def test_regular_edits_preserve_historical_outcome_without_financial_writes(monk
         async def find_one(self, *args, **kwargs):
             return dict(doc)
         async def update_one(self, query, update):
+            assert query == {key: doc[key] for key in ("id", "floor_id", "customer_id", "updated_at")}
             doc.update(update["$set"])
+            return SimpleNamespace(matched_count=1)
     monkeypatch.setattr(quotation_routes, "db", SimpleNamespace(quotations=Quotations()))
     async def scoped(*args, **kwargs):
         return dict(doc)

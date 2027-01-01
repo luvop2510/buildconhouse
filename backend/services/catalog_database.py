@@ -5,6 +5,7 @@ Only a requested page and its exact related products/media enter API memory.
 """
 from __future__ import annotations
 import asyncio
+from collections import defaultdict
 import inspect
 import re
 from dataclasses import replace
@@ -97,7 +98,7 @@ def listing_pipeline(filters=None, *, floor_ids=None, q=None, per_category=False
         {"$match": query},
         {"$lookup": {"from": "brands", "localField": "brand_id", "foreignField": "id", "as": "_brand"}},
         {"$set": {"_brand": {"$arrayElemAt": ["$_brand", 0]}}},
-        {"$match": {"_brand.name": {"$not": {"$regex": r"^\s*axor\s*$", "$options": "i"}}, "_brand.slug": {"$not": {"$regex": r"^\s*axor\s*$", "$options": "i"}}, "$expr": {"$or": [
+        {"$match": {"_brand.catalog_archived_at": None, "_brand.name": {"$not": {"$regex": r"^\s*axor\s*$", "$options": "i"}}, "_brand.slug": {"$not": {"$regex": r"^\s*axor\s*$", "$options": "i"}}, "$expr": {"$or": [
             {"$in": [{"$ifNull": ["$catalog_source", None]}, list(STAFF_CATALOG_SOURCES)]},
             {"$and": [
                 {"$eq": [{"$ifNull": ["$catalog_source", None]}, None]},
@@ -122,7 +123,16 @@ def listing_pipeline(filters=None, *, floor_ids=None, q=None, per_category=False
             "source_price_unspecified": {"$and": [{"$ne": ["$_placement", None]}, {"$eq": [{"$ifNull": ["$_placement.mrp", None]}, None]}]},
             "price_source": {"$cond": [use_supplier_offer, "supplier", {"$cond": [{"$eq": ["$price_status", "unspecified"]}, "unspecified", "existing"]}]},
             "_catalog_database_listing": True,
-            "_source_rank": {"$cond": [{"$ne": ["$_placement", None]}, 0, 1]},
+            "_source_rank": {"$cond": [{"$or": [
+                {"$ne": ["$_placement", None]}, {"$ne": [{"$ifNull": ["$grohe_source_order", None]}, None]},
+            ]}, 0, 1]},
+            "_source_catalog": {"$cond": [{"$ne": [{"$ifNull": ["$grohe_source_order", None]}, None]},
+                                            "", {"$ifNull": ["$_placement.source_catalog", ""]}]},
+            "_source_category_order": {"$ifNull": ["$grohe_category_order", 0]},
+            "_source_chrome_rank": {"$cond": [{"$eq": ["$grohe_chrome_group", True]}, 0, 1]},
+            "_source_order": {"$ifNull": ["$grohe_group_order", {"$ifNull": ["$_placement.source_order", 0]}]},
+            "_source_finish_order": {"$ifNull": ["$grohe_finish_order", 0]},
+            "_source_row": {"$ifNull": ["$grohe_source_order", 0]},
             "_brand_order": {"$ifNull": ["$_brand.catalog_order", 999]},
             "_sort_price": {"$ifNull": [listing_price, 0]},
         }},
@@ -142,7 +152,7 @@ def listing_pipeline(filters=None, *, floor_ids=None, q=None, per_category=False
         "size", "dimensions", "material", "price", "mrp", "price_status",
         "source_price_unspecified", "price_source", "listing_id", "image_quality",
         "catalog_search_text", "_catalog_database_listing", "_source_rank",
-        "_brand_order", "_sort_price", *catalog._SEARCH_FIELDS,
+        "_brand_order", "_sort_price", "grohe_source_order", *source_sort(), *catalog._SEARCH_FIELDS,
     }
     pipeline.append({"$project": {
         "_id": 0, **{field: 1 for field in listing_fields},
@@ -164,7 +174,7 @@ def listing_pipeline(filters=None, *, floor_ids=None, q=None, per_category=False
                 catalog._HIERARCHY_FALLBACK_LABELS[field], f"${field}",
             ]} if field in catalog._HIERARCHY_FALLBACK_LABELS else f"${field}"
     pipeline += [
-        {"$sort": {"_source_rank": 1, "_brand_order": 1, "_placement.source_catalog": 1, "_placement.source_order": 1, "name": 1, "listing_id": 1, "id": 1}},
+        {"$sort": source_sort()},
         {"$group": {"_id": identity, "document": {"$first": "$$ROOT"}}},
         {"$replaceRoot": {"newRoot": "$document"}},
     ]
@@ -185,7 +195,8 @@ def _catalog_family_group_key():
 
 
 def source_sort():
-    return {"_source_rank": 1, "_brand_order": 1, "_placement.source_catalog": 1, "_placement.source_order": 1, "name": 1, "listing_id": 1, "id": 1}
+    return {"_source_rank": 1, "_brand_order": 1, "_source_catalog": 1, "_source_category_order": 1, "_source_chrome_rank": 1,
+            "_source_order": 1, "_source_finish_order": 1, "_source_row": 1, "name": 1, "listing_id": 1, "id": 1}
 
 
 def usage_lookup(user_id):
@@ -223,6 +234,16 @@ async def context(products, *, product_ids=None, floor_ids=None, listing_rows=No
         by_id = {p["id"]: p for p in [*products, *related]}
     else:
         by_id = {p["id"]: p for p in products}
+    must_buy = {(row.get("floor_id"), row.get("brand_id"), code) for row in by_id.values()
+                for code in row.get("must_buy_skus") or []}
+    if must_buy:
+        grouped = defaultdict(set)
+        for floor, brand, code in must_buy:
+            grouped[floor, brand].add(code)
+        required = await bounded(db.products.find({"active": True, "$or": [
+            {"floor_id": floor, "brand_id": brand, "sku": {"$in": list(codes)}} for (floor, brand), codes in grouped.items()
+        ]}, {"_id": 0}), MAX_CONTEXT_PRODUCTS, "Must Buy product relationships")
+        by_id.update((row["id"], row) for row in required)
     if len(by_id) > MAX_CONTEXT_PRODUCTS:
         raise HTTPException(status_code=413, detail="Product families exceed the response budget; narrow the catalog page")
     products = list(by_id.values())
@@ -273,7 +294,7 @@ async def list_page(arguments):
     sort = arguments["sort"]
     if sort in {"recent", "popular"}:
         # Authoritative source placements retain workbook ordering.
-        has_source = await aggregate(pipeline + [{"$match": {"listing_id": {"$exists": True}}}, {"$limit": 1}, {"$project": {"id": 1}}]).to_list(1)
+        has_source = await aggregate(pipeline + [{"$match": {"_source_rank": 0}}, {"$limit": 1}, {"$project": {"id": 1}}]).to_list(1)
         if sort == "popular" and has_source:
             order = source_sort()
         else:
@@ -312,7 +333,9 @@ async def reference_counts(name, arguments):
     counts = await bounded(aggregate(listing_pipeline(filters, floor_ids=arguments.get("floor_ids"), per_category=categories) + [{"$group": {"_id": f"${field}", "count": {"$sum": 1}}}]), MAX_REFERENCE_ROWS, "Catalog reference counts")
     by_id = {row["_id"]: row["count"] for row in counts}
     collection = db.categories if categories else db.brands
-    rows = await bounded(collection.find(floor_query(arguments.get("floor_ids")), {"_id": 0}), MAX_REFERENCE_ROWS, "Catalog references")
+    rows = await bounded(collection.find(
+        {**floor_query(arguments.get("floor_ids")), "catalog_archived_at": None}, {"_id": 0},
+    ), MAX_REFERENCE_ROWS, "Catalog references")
     from catalog_policy import removed_brand_document
     output = []
     for row in rows:
@@ -349,10 +372,17 @@ def _family_sort_stages(sort, ranks, user_id):
         order["_custom_rank"] = 1
     if sort in {"price_asc", "price_desc"}:
         order["sample._sort_price"] = 1 if sort == "price_asc" else -1
-    if sort in {"recent", "popular"}:
+    if sort in {"default", "recent", "popular"}:
         stages.extend(usage_lookup(user_id))
-        if sort == "popular":
-            accumulators.update(_usage_count={"$sum": "$usage_count"}, _my_usage_count={"$sum": "$my_usage_count"})
+        if sort in {"default", "popular"}:
+            if sort == "default":
+                grohe = {"$ne": [{"$ifNull": ["$grohe_source_order", None]}, None]}
+                accumulators["_default_rank"] = {"$min": {"$cond": [grohe, 0, 1]}}
+                order["_default_rank"] = 1
+                for field in ("usage_count", "my_usage_count"):
+                    accumulators[f"_{field}"] = {"$sum": {"$cond": [grohe, 0, f"${field}"]}}
+            else:
+                accumulators.update(_usage_count={"$sum": "$usage_count"}, _my_usage_count={"$sum": "$my_usage_count"})
             order.update(_usage_count=-1, _my_usage_count=-1)
         else:
             accumulators["_last_used_at"] = {"$max": {"$convert": {"input": "$_usage.last_used_at", "to": "date", "onError": None, "onNull": None}}}
@@ -404,9 +434,9 @@ async def families(arguments):
         ]},
     ]}}}]
     if sort == "source" or (sort not in {"name", "price_asc", "price_desc"} and await aggregate(
-            base + [{"$match": {"listing_id": {"$exists": True}}}, {"$limit": 1}, {"$project": {"id": 1}}]).to_list(1)):
-        order.update({"sample._source_rank": 1, "sample._brand_order": 1, "sample._placement.source_catalog": 1,
-                      "sample._placement.source_order": 1, "_sort_name": 1, "sample.listing_id": 1, "sample.id": 1})
+            base + [{"$match": {"_source_rank": 0}}, {"$limit": 1}, {"$project": {"id": 1}}]).to_list(1)):
+        order.update(("_sort_name" if field == "name" else f"sample.{field}", direction)
+                     for field, direction in source_sort().items())
     else:
         order.update({"_sort_name": 1, "sample.id": 1})
     if arguments.get("order_summary"):

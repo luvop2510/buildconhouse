@@ -57,8 +57,12 @@ class Quotations:
                     summary = {}
                     for field, selected in projection.items():
                         if isinstance(selected, dict):
-                            source = selected["$size"]["$ifNull"][0].removeprefix("$")
-                            summary[field] = len(row.get(source) or [])
+                            size = selected["$size"]
+                            if "$filter" in size:
+                                summary[field] = len(customer_routes.portal_revisions(row))
+                            else:
+                                source = size["$ifNull"][0].removeprefix("$")
+                                summary[field] = len(row.get(source) or [])
                         elif selected and field in row:
                             summary[field] = row[field]
                     result.append(summary)

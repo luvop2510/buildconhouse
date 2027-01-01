@@ -122,3 +122,29 @@ const comingSoon = { ...essence, specs: { ...essence.specs, availability: "Comin
 assert.equal(addProductAndConcealedPart([], comingSoon, undefined, "Master Bath", id, [whitePhoto])[0].availability, "Coming Soon");
 assert.equal(catalogAvailability(comingSoon, includedInBox), null);
 console.log("GROHE WC combination identity, exact sibling safety, images, availability and prices passed");
+
+const chrome = { ...product, concealed_part_options: [{ ...selected, finish: "Chrome", category_id: "parts" }] };
+const graphite = {
+  ...sibling, concealed_part_options: [
+    { ...selected, product_id: "option-one", sku: "ACC-1", unit_price: 2500 },
+    { ...selected, product_id: "option-two", sku: "ACC-2", unit_price: 4000 },
+  ],
+};
+const addAccessory = (lines, variant, selection) => addProductAndConcealedPart(
+  lines, chrome, variant, "Master Bath", id, [], 2, undefined, selection,
+);
+const single = addAccessory([], undefined);
+assert.deepEqual(single.map(line => [line.sku, line.qty]), [["TRIM-1", 2], ["BODY-2", 2]]);
+assert.equal(single[1].category_id, "parts");
+assert.equal(single[1].finish, "Chrome");
+assert.equal(addAccessory(single, graphite), single, "Alternatives require an explicit selection");
+assert.equal(addAccessory(single, graphite, "unrelated"), single);
+const alternative = addAccessory([], graphite, "option-two");
+assert.deepEqual(alternative.map(line => [line.sku, line.qty]), [["TRIM-BLACK", 2], ["ACC-2", 2]]);
+assert.equal(alternative.reduce((sum, line) => sum + line.qty * line.unit_price, 0), 27000);
+const reselected = addAccessory(alternative, graphite, "option-two");
+assert.deepEqual(reselected.map(line => [line.sku, line.qty]), [["TRIM-BLACK", 4], ["ACC-2", 4]]);
+const different = addAccessory(reselected, graphite, "option-one");
+assert.deepEqual(different.map(line => [line.sku, line.qty]), [["TRIM-BLACK", 4], ["ACC-2", 4], ["TRIM-BLACK", 2], ["ACC-1", 2]]);
+assert.equal(addAccessory(single, { ...graphite, must_buy_unresolved: ["MISSING"] }, "option-two"), single);
+console.log("Required accessory selection, exact finish, quantities, totals, and missing code checks passed");

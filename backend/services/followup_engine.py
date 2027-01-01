@@ -90,6 +90,11 @@ async def schedule_sent_quotation_followup(
     ) or {}
     rule = "quotation_tiles_waiting" if quotation.get("doc_type") == "tiles_quotation" else "quotation_followup"
     key = f"quotation_sent:{quotation['id']}"
+    if reassigned_at := quotation.get("customer_reassigned_at"):
+        key = f"{key}:{reassigned_at}"
+    phone = quotation.get("phone_snapshot")
+    if not quotation.get("customer_change_phone"):
+        phone = customer.get("phone") or phone
     reminder = Followup(
         id=str(uuid5(NAMESPACE_URL, key)),
         source_key=key,
@@ -98,7 +103,7 @@ async def schedule_sent_quotation_followup(
         floor_id=floor,
         customer_id=customer_id,
         customer_name=quotation.get("customer_name") or "",
-        customer_phone=customer.get("phone") or quotation.get("phone_snapshot"),
+        customer_phone=phone,
         customer_tier=customer.get("tier") or "retail",
         quotation_id=quotation["id"],
         quotation_number=quotation.get("number"),

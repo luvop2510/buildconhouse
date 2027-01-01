@@ -27,7 +27,7 @@ import { color as ds } from "@/src/design/tokens";
 import { useBp } from "@/src/design/responsive";
 import { useBuilder } from "../context/BuilderContext";
 import { productImageList, resolveVariantImages } from "../helpers/media";
-import { catalogAvailability, defaultIncludedParts, productConcealedPart, selectedProductSpecs } from "../helpers/concealedParts";
+import { catalogAvailability, defaultIncludedParts, mustBuyAccessories, productConcealedPart, selectedProductSpecs, unresolvedMustBuyAccessories } from "../helpers/concealedParts";
 import { variantDescriptor } from "../helpers/pricing";
 import type { Product, ProductVariant } from "../helpers/types";
 import { catalogPriceUnknown, manualCatalogPrice } from "../helpers/catalogSource";
@@ -50,6 +50,10 @@ function productAsVariant(product: Product): ProductVariant {
     description: product.description ?? null,
     image: product.hero_image_url ?? productImageList(product)[0] ?? null,
     concealed_part: product.concealed_part ?? null,
+    concealed_part_options: product.concealed_part_options,
+    must_buy_unresolved: product.must_buy_unresolved,
+    must_buy_skus: product.must_buy_skus,
+    series: product.series,
     configuration_options: product.configuration_options ?? [],
   };
 }
@@ -117,7 +121,7 @@ export function ProductModal() {
   // the displayed detail record, rather than merely changing the price chip.
   const selectableVariants = useMemo(() => {
     if (!product) return [];
-    const variants = product.variants || [];
+    const variants = product.family_variants?.length ? product.family_variants : product.variants || [];
     return variants.some((variant) => variant.sku === product.sku)
       ? variants
       : [productAsVariant(product), ...variants];
@@ -152,6 +156,7 @@ export function ProductModal() {
       specs: selectedProductSpecs(product, variant),
       description: variant.description ?? product.description,
       concealed_part: productConcealedPart(product, variant),
+      series: variant.series ?? product.series,
       configuration_options: variant.configuration_options ?? product.configuration_options,
     };
   }, [product, selectedVariant]);
@@ -245,7 +250,7 @@ export function ProductModal() {
     if (!product) { resetProductIdRef.current = null; return; }
     if (resetProductIdRef.current === product.id) return;
     resetProductIdRef.current = product.id;
-    setSelectedVariant(null);
+    setSelectedVariant(b.initialModalVariant);
     setQty(1);
     setPriceOverride("");
     setExcludeDimension(false);
@@ -266,7 +271,7 @@ export function ProductModal() {
         setCompleteSet(set.items || []);
       } catch {}
     })();
-  }, [product]);
+  }, [product, b.initialModalVariant]);
 
   // A selected concealed SKU belongs to one exact finish, never its siblings.
   useEffect(() => {
@@ -319,6 +324,10 @@ export function ProductModal() {
   const includedParts = defaultIncludedParts(product, selectedVariant);
   const availability = catalogAvailability(product, selectedVariant);
   const concealedPart = productConcealedPart(selectedProduct, selectedVariant);
+  const requiredAccessories = mustBuyAccessories(product, selectedVariant);
+  const missingAccessories = unresolvedMustBuyAccessories(product, selectedVariant);
+  const hasImportedAccessories = requiredAccessories.length > 0 || missingAccessories.length > 0;
+  const categoryName = b.categoryById[selectedProduct.category_id] ?? selectedProduct.catalog_entry?.category_name;
   const configurationOptions = selectedProduct.configuration_options || [];
 
   const chooseConfiguration = async (productId: string) => {
@@ -366,7 +375,7 @@ export function ProductModal() {
         price_unknown: manualCatalogPrice(priceOverride) !== null ? false : catalogPriceUnknown(product, selectedVariant),
         exclude_dimension: excludeDimension, concealed_part: savedPart,
       };
-      b.addFromProduct(product, custom, qtyAdded);
+      if (!b.addFromProduct(product, custom, qtyAdded, undefined, closeAfter ? b.closeProductModal : undefined)) return;
       toast.success(qtyAdded > 1 ? `${qtyAdded} × ${selectedProduct.name} added` : `${selectedProduct.name} added to quotation`);
       if (closeAfter) b.closeProductModal();
     } catch (e: any) {
@@ -465,6 +474,8 @@ export function ProductModal() {
               {/* Right: details */}
               <View style={[styles.right, isPhone && styles.rightPhone]}>
                 <SupplierSourceDetails entries={sourceEntries} />
+                {selectedProduct.series ? <Text style={styles.autoPartText}>Series · {selectedProduct.series}</Text> : null}
+                {categoryName ? <Text style={styles.autoPartText}>Category · {categoryName}</Text> : null}
                 {/* Variants / finishes */}
                 {selectableVariants.length > 1 ? (
                   <View style={{ gap: 6 }}>
@@ -503,6 +514,7 @@ export function ProductModal() {
                               if (on) return;
                               setSelectedVariant(v.sku === product.sku ? null : v);
                               setActiveImageIdx(0);
+                              setPriceOverride("");
                             }}
                             style={[styles.variantChip, on && styles.variantChipActive]}
                             testID={`pm-variant-${v.sku}`}
@@ -608,7 +620,19 @@ export function ProductModal() {
                   </View>
                 ) : null}
 
-                {(includedParts.length > 0 || concealedPart?.sku) ? (
+                {hasImportedAccessories ? (
+                  <View style={styles.autoParts} testID="pm-must-buy-accessories">
+                    <Text style={styles.sectionLabel}>Required accessories</Text>
+                    {missingAccessories.length > 0 ? (
+                      <Text style={styles.autoPartText}>Unavailable · {missingAccessories.join(", ")}</Text>
+                    ) : (
+                      <Text style={styles.autoPartText}>{requiredAccessories.length === 1
+                        ? `${requiredAccessories[0].name} · ${requiredAccessories[0].sku} · Added automatically`
+                        : "Choose one compatible accessory when you add this product."}</Text>
+                    )}
+                  </View>
+                ) : null}
+                {(includedParts.length > 0 || (!hasImportedAccessories && concealedPart?.sku)) ? (
                   <View style={styles.autoParts} testID="pm-automatic-parts">
                     <Text style={styles.sectionLabel}>Added automatically</Text>
                     {includedParts.map((part) => (
@@ -616,7 +640,7 @@ export function ProductModal() {
                         {part.name || `Seat cover · ${part.sku}`}
                       </Text>
                     ))}
-                    {concealedPart?.sku ? (
+                    {!hasImportedAccessories && concealedPart?.sku ? (
                       <Text style={styles.autoPartText}>
                         {concealedPart.name || `Concealed part · ${concealedPart.sku}`}
                       </Text>
@@ -625,7 +649,7 @@ export function ProductModal() {
                   </View>
                 ) : null}
 
-                {canSaveConcealedPart ? <View style={styles.autoParts} testID="pm-quotation-conceal">
+                {canSaveConcealedPart && !hasImportedAccessories ? <View style={styles.autoParts} testID="pm-quotation-conceal">
                   <Text style={styles.sectionLabel}>Concealed part for this product</Text>
                   <Text style={styles.autoPartHint}>Choose a catalog SKU. It is saved for this product and added automatically next time.</Text>
                   <TextInput value={concealQuery} onChangeText={(value) => { setConcealQuery(value); setQuotationConceal(null); }}
@@ -713,7 +737,7 @@ export function ProductModal() {
                   {completeSet.map((s) => (
                     <Pressable
                       key={s.id}
-                      onPress={() => { if (s.price_unknown) { b.openProductModal(s); return; } b.addFromProduct(s); toast.success(`${s.name} added to quotation`); }}
+                      onPress={() => { if (s.price_unknown) { b.openProductModal(s); return; } if (b.addFromProduct(s)) toast.success(`${s.name} added to quotation`); }}
                       style={styles.relCard}
                     >
                       <ProductImage source={productImageList(s)} style={styles.relThumb} fallbackLabel={s.sku} />

@@ -7,14 +7,16 @@ import { referrerCode } from "@/src/utils/referrer";
 // Customer / phone / project / reference-source live in the topbar on desktop
 // and in this pane's scrolling header on compact layouts.
 import Feather from "@expo/vector-icons/Feather";
+import { useRouter } from "expo-router";
 import { Keyboard, Platform, Pressable, ScrollView, StyleSheet, View, useWindowDimensions } from "react-native";
 import { Text, TextInput } from "@/src/components/AppText";
 
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useBp } from "@/src/design/responsive";
+import { toast } from "@/src/components/Toast";
 import { useInputActive } from "@/src/hooks/use-input-active";
 import { useWorkspaceControlsCollapsed } from "@/src/components/mobile/WorkspaceControls";
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { ProductExplorer } from "../catalog/ProductExplorer";
 import { colors, money, spacing } from "@/src/theme/tokens";
 import { color as ds } from "@/src/design/tokens";
@@ -160,19 +162,45 @@ function CustomerDetails() {
 
 function CompactHeaderFields() {
   const b = useBuilder();
+  const router = useRouter();
+  const openingRef = useRef(false);
+  const mounted = useRef(false);
+  const currentState = useRef(b.s);
+  currentState.current = b.s;
+  const [opening, setOpening] = useState(false);
+  useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
   const customer = b.customers.find((c) => c.id === b.s.customerId);
   const { referrerId, referrerType } = b.s.header;
   const referrerName = b.referrers.find(referrer => referrer.id === referrerId)?.name ?? b.s.header.referrerName;
+  const chooseCustomer = async () => {
+    if (openingRef.current) return;
+    if (!b.quotationId) { b.setCustomerSwitcherOpen(true); return; }
+    openingRef.current = true;
+    setOpening(true);
+    try {
+      const savedId = await b.persist();
+      if (!mounted.current || savedId !== b.quotationId) return;
+      if (currentState.current !== b.s) {
+        toast.error("Quotation changed while saving. Open Change customer / Copy quotation again.");
+      } else {
+        router.replace({ pathname: "/(admin)/quotations/[id]", params: { id: savedId, changeCustomer: "1" } });
+      }
+    } finally {
+      openingRef.current = false;
+      if (mounted.current) setOpening(false);
+    }
+  };
 
   return (
     <View style={styles.compactFields} testID="compact-quotation-fields">
       <Pressable
         testID="compact-hdr-customer"
-        onPress={() => b.setCustomerSwitcherOpen(true)}
-        accessibilityRole="button" accessibilityLabel="Choose customer"
+        onPress={() => void chooseCustomer()}
+        disabled={opening || !b.quotationId && b.saveState === "saving"}
+        accessibilityRole="button" accessibilityLabel={b.quotationId ? "Change customer / Copy quotation" : "Choose customer"}
         style={[styles.compactField, styles.compactFieldWide]}
       >
-        <Text style={styles.fieldLabel}>Customer</Text>
+        <Text style={styles.fieldLabel}>{b.quotationId ? "Change customer / Copy quotation" : "Customer"}</Text>
         <View style={styles.customerValueRow}>
           <Text style={styles.fieldValue} numberOfLines={1}>{customer?.name || "Select customer"}</Text>
           <Feather name="chevron-down" size={12} color={colors.onSurfaceMuted} />
