@@ -21,6 +21,12 @@ BUSINESS_GRAPH = ("customers", "quotations", "drafts", "walkins", "followups",
                   "purchases", "payments", "stock", "kitchen", "customer-sessions",
                   "permission-policy", "deliveries")
 CATALOG = _keys("catalog")
+
+
+def catalogue_brand_scope(brand_id):
+    return _record("catalog", brand_id)
+
+
 STAFF_AUTH = _keys("staff-auth")
 FOLLOWUP_AUTOMATION = _keys("quotations", "walkins", "followups", "purchases", "payments")
 OUTBOX_DISPATCH = _keys("customers", "quotations", "purchases", "payments", "stock", "deliveries")
@@ -75,7 +81,7 @@ def classify_http_mutation(scope):
         return False, _keys("catalogue-imports")
 
     if resource == "brands" and method == "DELETE" and identity and not subpath:
-        return True, _keys("catalog", "stock")
+        return True, {**catalogue_brand_scope(identity), **_keys("stock")}
 
     if resource in {"categories", "brands", "products", "families", "media", "catalog"}:
         # Category membership, variants and related product IDs may be

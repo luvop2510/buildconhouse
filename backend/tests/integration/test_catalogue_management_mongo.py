@@ -100,6 +100,39 @@ def fixture_product(sku, price=100, mrp=150):
 
 
 @pytest.mark.asyncio
+async def test_reviewed_grohe_batch_retries_one_article_and_creates_shared_category_once(tile_replica, monkeypatch):
+    from services.catalogue_changes import GROHE_PRICE_LIST, prepare_grohe_rows, preview_rows
+
+    client = AsyncIOMotorClient(tile_replica)
+    database = client[f"catalogue_{uuid4().hex}"]
+    try:
+        async with local_api(database, monkeypatch):
+            brand = {**BRAND, "name": "Grohe", "slug": "grohe"}
+            await database.brands.replace_one({"id": BRAND["id"]}, brand)
+            job = {"_id": "reviewed", "preview_id": "preview", "floor_id": FLOOR, "brand_id": brand["id"],
+                   "brand_name": "Grohe", "status": "applying", "claim": "claim", "operation": "add",
+                   "created_by": "owner", "create_categories": True, "filename": "reviewed.xlsx"}
+            await database.catalogue_imports.insert_one(job)
+            sources = [{"sku": f"SKU{index}", "row": index + 3, "sheet": "SHOWERS", "errors": [],
+                        "reviewed_source": GROHE_PRICE_LIST, "image_hashes": [],
+                        "fields": {"name": f"Shower {index}", "mrp": 100, "category": "SHOWERS"}}
+                       for index in range(12)]
+            review = preview_rows(job, prepare_grohe_rows(sources), {}, {}, {"catalogue_categories"})
+            for row in review:
+                row.update(preview_id=job["preview_id"], assets=[])
+            await database.catalogue_import_rows.insert_many(review)
+            selector = {key: job[key] for key in ("_id", "claim", "status")}
+            first = await jobs._apply(job, selector, undo=False)
+            replay = await jobs._apply(job, selector, undo=False)
+            assert first["result"] == replay["result"] == {"applied": 12, "add": 12}
+            assert await database.categories.count_documents({"floor_id": FLOOR, "name": "SHOWERS"}) == 1
+            assert await database.products.count_documents({"catalog_version": 1, "active": True}) == 12
+    finally:
+        await client.drop_database(database.name)
+        client.close()
+
+
+@pytest.mark.asyncio
 async def test_price_cli_job_replay_conflict_rollback_and_employee_denial(tile_replica, monkeypatch, tmp_path):
     client = AsyncIOMotorClient(tile_replica)
     database = client[f"catalogue_{uuid4().hex}"]
