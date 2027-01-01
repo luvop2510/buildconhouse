@@ -17,10 +17,13 @@ test("critical Sanitary quotation copies and replaces customers through separate
     ...quote, customer_id: "replacement", customer_name: "Replacement Customer",
     phone_snapshot: "9000000000", updated_at: "2026-01-18T10:00:00Z",
   };
+  const groundCustomer = { id: "ground-profile", kind: "customer", floor_id: "ground-floor", name: "Ground Customer", phone: "9000000000" };
+  const linked = { ...replaced, customer_id: "linked-sanitary-profile", customer_name: groundCustomer.name };
   let current = quote;
   const writes: Array<{ method: string; body: Record<string, unknown> }> = [];
 
   await page.route(/\/api\/quotations\/(source-quote|copied-quote)(?:\?[^/]*)?$/, route => {
+    expect(route.request().method()).toBe("GET");
     return route.fulfill({ json: route.request().url().includes("copied-quote") ? copied : current });
   });
   await page.route(/\/api\/quotations\/(source-quote|copied-quote)\/completion$/, route => route.fulfill({ json: { purchase_completion_status: "active" } }));
@@ -30,16 +33,20 @@ test("critical Sanitary quotation copies and replaces customers through separate
   await page.route(/\/api\/customers\?search=Replacement&limit=20$/, route => route.fulfill({ json: [
     { id: "replacement", name: "Replacement Customer", phone: "9000000000" },
   ] }));
-  await page.route(/\/api\/customer-search\/candidates\?/, route => route.fulfill({ json: [
-    { id: quote.customer_id, kind: "customer", floor_id: quote.floor_id, name: quote.customer_name, phone: quote.phone_snapshot },
-  ] }));
+  await page.route(/\/api\/customer-search\/candidates\?/, route => {
+    const name = new URL(route.request().url()).searchParams.get("name");
+    return route.fulfill({ json: name === groundCustomer.name ? [groundCustomer] : [
+      { id: quote.customer_id, kind: "customer", floor_id: quote.floor_id, name: quote.customer_name, phone: quote.phone_snapshot },
+    ] });
+  });
   await page.route("**/api/quotations/source-quote/change-customer", async route => {
     expect(route.request().headers()["x-floor-id"]).toBe("first-floor");
     const method = route.request().method();
-    writes.push({ method, body: route.request().postDataJSON() });
+    const body = route.request().postDataJSON();
+    writes.push({ method, body });
     if (writes.length === 1) return route.fulfill({ status: 503, json: { detail: "Connection interrupted. Try again." } });
-    if (method === "PATCH") current = replaced;
-    return route.fulfill({ json: method === "POST" ? copied : replaced });
+    if (method === "PATCH") current = body.customer_floor_id === groundCustomer.floor_id ? linked : replaced;
+    return route.fulfill({ json: method === "POST" ? copied : current });
   });
 
   await page.goto("/quotations/source-quote");
@@ -101,4 +108,21 @@ test("critical Sanitary quotation copies and replaces customers through separate
   await page.getByRole("button", { name: "Change customer / Copy quotation", exact: true }).click();
   await expect(sheet).toBeVisible();
   expect(writes).toHaveLength(3);
+
+  await page.getByTestId("choose-replace-quotation-customer").click();
+  await page.getByTestId("quotation-change-new-customer").click();
+  await page.getByTestId("quotation-change-customer-name").fill(groundCustomer.name);
+  await page.getByTestId("quotation-change-keep-mobile").click();
+  await confirm.click();
+  await identity.getByRole("button", { name: `Use ${groundCustomer.name}`, exact: true }).click();
+  expect(writes).toHaveLength(3);
+  await confirm.click();
+  await expect(page.getByRole("heading", { name: groundCustomer.name })).toBeVisible();
+  await expect(page.getByText("Q-2026-00421", { exact: true })).toBeVisible();
+  expect(writes).toHaveLength(4);
+  expect(writes[3]).toMatchObject({
+    method: "PATCH", body: { action: "replace", customer_id: groundCustomer.id, customer_floor_id: groundCustomer.floor_id,
+      phone_mode: "keep", expected_updated_at: replaced.updated_at, request_key: expect.any(String) },
+  });
+  expect(writes[3].body).not.toHaveProperty("new_customer");
 });

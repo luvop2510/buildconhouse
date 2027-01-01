@@ -7,10 +7,10 @@ import { space } from "@/src/design/tokens";
 import { useFloorAccess } from "@/src/hooks/use-floor-access";
 import type { CustomerMatch } from "@/src/components/HomeCustomerSearch";
 
-export function CustomerIdentityChoice({ name, phone, onSelect, onSeparate, onClose, autoContinueIfNoMatches, prefetched, allowedFloorId, excludeCustomerId }: {
+export function CustomerIdentityChoice({ name, phone, onSelect, onSeparate, onClose, autoContinueIfNoMatches, prefetched, excludeCustomerId }: {
   name: string; phone: string; onSelect: (match: CustomerMatch) => void; onSeparate: (hasMatches: boolean) => void; onClose: () => void;
   autoContinueIfNoMatches?: boolean; prefetched?: CustomerMatch[];
-  allowedFloorId?: string; excludeCustomerId?: string | null;
+  excludeCustomerId?: string | null;
 }) {
   const [loadedRows, setRows] = useState<CustomerMatch[] | null>(null);
   const rows = prefetched ?? loadedRows;
@@ -27,16 +27,15 @@ export function CustomerIdentityChoice({ name, phone, onSelect, onSeparate, onCl
     setRows(null);
     setError(false);
     const path = `/customer-search/candidates?name=${encodeURIComponent(name)}&phone=${encodeURIComponent(phone)}`;
-    void api.get<CustomerMatch[]>(path, { cacheMs: 0, signal: controller.signal, floorId: allowedFloorId }).then(matches => {
+    void api.get<CustomerMatch[]>(path, { cacheMs: 0, signal: controller.signal }).then(rows => {
       if (controller.signal.aborted) return;
-      const rows = allowedFloorId ? matches.filter(row => row.floor_id === allowedFloorId) : matches;
       if (autoContinueIfNoMatches && !rows.length) continueWithoutMatch.current(false);
       else setRows(rows);
     }).catch(() => {
       if (!controller.signal.aborted) setError(true);
     });
     return () => controller.abort();
-  }, [name, phone, retry, autoContinueIfNoMatches, prefetched, allowedFloorId]);
+  }, [name, phone, retry, autoContinueIfNoMatches, prefetched]);
 
   return <Sheet scroll visible title="Check for an existing customer" onClose={onClose}>
     <View style={{ gap: space.x3 }}>

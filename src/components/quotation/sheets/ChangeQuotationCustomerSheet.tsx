@@ -15,6 +15,7 @@ import type { Customer } from "../helpers/types";
 export type QuotationCustomerAction = "copy" | "replace";
 type PhoneMode = "keep" | "different";
 type TargetMode = "existing" | "new";
+type CustomerTarget = Customer & { floor_id?: string };
 type QuotationSource = {
   id: string;
   floor_id?: string;
@@ -42,7 +43,7 @@ export function ChangeQuotationCustomerSheet<T extends QuotationSource>({
   const [result, setResult] = useState<{ term: string; rows: Customer[] } | null>(null);
   const [searchError, setSearchError] = useState<string | null>(null);
   const [searchAttempt, setSearchAttempt] = useState(0);
-  const [selected, setSelected] = useState<Customer | null>(null);
+  const [selected, setSelected] = useState<CustomerTarget | null>(null);
   const [name, setName] = useState("");
   const [address, setAddress] = useState("");
   const [phoneMode, setPhoneMode] = useState<PhoneMode | null>(null);
@@ -82,7 +83,10 @@ export function ChangeQuotationCustomerSheet<T extends QuotationSource>({
     const body = {
       action,
       ...(isNew ? { new_customer: { name: name.trim(), address: address.trim() || undefined } }
-        : { customer_id: selected?.id }),
+        : {
+          customer_id: selected?.id,
+          customer_floor_id: selected?.floor_id !== floorId ? selected?.floor_id : undefined,
+        }),
       phone_mode: phoneMode,
       phone: phoneMode === "different" ? phone.trim() : undefined,
       expected_updated_at: quotation.updated_at,
@@ -109,10 +113,10 @@ export function ChangeQuotationCustomerSheet<T extends QuotationSource>({
   };
 
   if (checkingIdentity) return <CustomerIdentityChoice
-    name={name.trim()} phone={reviewPhone} allowedFloorId={floorId} excludeCustomerId={quotation.customer_id}
+    name={name.trim()} phone={reviewPhone} excludeCustomerId={quotation.customer_id}
     autoContinueIfNoMatches onClose={() => setCheckingIdentity(false)}
     onSelect={customer => {
-      setSelected({ id: customer.id, name: customer.name, phone: customer.phone });
+      setSelected({ id: customer.id, name: customer.name, phone: customer.phone, floor_id: customer.floor_id });
       setTargetMode("existing");
       setCheckingIdentity(false);
     }}

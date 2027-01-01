@@ -34,6 +34,7 @@ export function BrandRail({ collapsed = false, onToggleCollapsed, compact = fals
   const [savingBrand, setSavingBrand] = useState<string | null>(null);
   const [draggingCategory, setDraggingCategory] = useState<string | null>(null);
   const [categoryError, setCategoryError] = useState<string | null>(null);
+  const [orderErrors, setOrderErrors] = useState<string[]>([]);
   const categoryGeneration = useRef(0);
   const categoryControllers = useRef<Set<AbortController>>(new Set());
   const [loadingBrandId, setLoadingBrandId] = useState<string | null>(null);
@@ -60,6 +61,7 @@ export function BrandRail({ collapsed = false, onToggleCollapsed, compact = fals
     setExpanded(null);
     setLoadingBrandId(null);
     setCategoryError(null);
+    setOrderErrors([]);
     return () => {
       categoryGeneration.current += 1;
       for (const controller of controllers) controller.abort();
@@ -96,7 +98,7 @@ export function BrandRail({ collapsed = false, onToggleCollapsed, compact = fals
           toast.error("Could not save the category order. Reopen the brand to refresh it.");
           fetchedRef.current.delete(brandId);
           setSharedOrder(old => ({ ...old, [brandId]: { ...saved, can_reorder: false } }));
-          setCategoryError(brandId);
+          setOrderErrors(current => current.includes(brandId) ? current : [...current, brandId]);
         }
       } finally {
         pendingCategorySort.current.delete(brandId);
@@ -128,19 +130,26 @@ export function BrandRail({ collapsed = false, onToggleCollapsed, compact = fals
     categoryControllers.current.add(controller);
     try {
       const options = { floorId: b.activeFloorId, signal: controller.signal };
-      const [cats, order] = await Promise.all([
-        catalogReferences.categories<Category[]>(brandId, options),
-        usesSharedOrder(brandId) ? getCatalogCategoryOrder(b.activeFloorId, brandId, controller.signal).catch(() => null) : null,
-      ]);
-      if (generation === categoryGeneration.current) {
-        setCatCache((cur) => ({ ...cur, [brandId]: cats }));
-        if (order) setSharedOrder(current => ({ ...current, [brandId]: order }));
-        else if (usesSharedOrder(brandId)) {
+      const orderRequest = usesSharedOrder(brandId)
+        ? getCatalogCategoryOrder(b.activeFloorId, brandId, controller.signal).catch(() => null) : null;
+      const cats = await catalogReferences.categories<Category[]>(brandId, options);
+      if (generation !== categoryGeneration.current) return;
+      setCatCache(current => ({ ...current, [brandId]: cats }));
+      setLoadingBrandId(current => current === brandId ? null : current);
+      if (orderRequest) {
+        const order = await orderRequest;
+        if (generation !== categoryGeneration.current) return;
+        if (order) {
+          setSharedOrder(current => ({ ...current, [brandId]: order }));
+          setOrderErrors(current => current.filter(id => id !== brandId));
+        } else {
           fetchedRef.current.delete(brandId);
-          setCategoryError(brandId);
+          setSharedOrder(current => current[brandId] ? { ...current, [brandId]: { ...current[brandId], can_reorder: false } } : current);
+          setOrderErrors(current => current.includes(brandId) ? current : [...current, brandId]);
         }
       }
     } catch (error: any) {
+      controller.abort();
       if (generation === categoryGeneration.current) {
         fetchedRef.current.delete(brandId); // allow a retry on next tap
         if (error?.name !== "AbortError") setCategoryError(brandId);
@@ -280,13 +289,14 @@ export function BrandRail({ collapsed = false, onToggleCollapsed, compact = fals
               </Pressable>
 
               {!collapsed && isOpen ? (
-                loadingBrandId === br.id ? (
+                loadingBrandId === br.id && !catCache[br.id] ? (
                   <View style={{ paddingVertical: 10, alignItems: "center" }}>
                     <ActivityIndicator size="small" color={ds.brass} />
                   </View>
                 ) : (
                   <View style={styles.catGroup} testID={`rail-cats-${br.name}`}>
                     {categoryError === br.id ? <Pressable accessibilityRole="button" accessibilityLabel={`Retry ${br.name} categories`} testID={`rail-categories-retry-${br.id}`} onPress={() => ensureCategories(br.id)} style={styles.catItem}><Text style={styles.catLabel}>Could not load categories · Retry</Text></Pressable> : null}
+                    {categoryError !== br.id && orderErrors.includes(br.id) ? <Pressable accessibilityRole="button" accessibilityLabel={`Retry ${br.name} category order`} testID={`rail-category-order-retry-${br.id}`} onPress={() => ensureCategories(br.id)} style={styles.catItem}><Text style={styles.catLabel}>Could not load category order · Retry</Text></Pressable> : null}
                     <Pressable
                       accessibilityRole="button"
                       accessibilityState={{ selected: on && !b.selectedCategoryId }}

@@ -10,7 +10,9 @@ from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_vali
 from pymongo.errors import DuplicateKeyError
 
 from models import CustomerPublic, Quotation, now_iso
-from services.canonical_customers import LIVE_CUSTOMER, normalized_name, normalized_phone
+from services.canonical_customers import (
+    LIVE_CUSTOMER, authorize_customer_floor_reuse, normalized_name, normalized_phone, reuse_customer_for_floor,
+)
 from services.floor_data_reset import QUOTE_REFERENCE_FIELDS, VISIBLE_CUSTOMER
 from services.quotation_shares import whatsapp_phone
 from services.sequence import next_number
@@ -40,6 +42,7 @@ class ChangeQuotationCustomer(BaseModel):
     model_config = ConfigDict(extra="forbid")
     action: Literal["replace", "copy"]
     customer_id: str | None = Field(default=None, min_length=1, max_length=128)
+    customer_floor_id: str | None = Field(default=None, min_length=1, max_length=128)
     new_customer: NewQuotationCustomer | None = None
     phone_mode: Literal["keep", "different"]
     phone: Annotated[str, StringConstraints(strip_whitespace=True, max_length=48)] | None = None
@@ -50,6 +53,8 @@ class ChangeQuotationCustomer(BaseModel):
     def validate_target(self):
         if bool(self.customer_id) == bool(self.new_customer):
             raise ValueError("Choose one existing customer or enter a new customer")
+        if self.customer_floor_id and not self.customer_id:
+            raise ValueError("Select an existing customer to specify their department")
         if self.phone_mode == "different" and not whatsapp_phone(self.phone):
             raise ValueError("Enter a valid mobile number")
         if self.phone_mode == "keep" and self.phone is not None:
@@ -117,10 +122,13 @@ async def _replace(database, source, customer_patch, stamp, session):
 
 
 async def change_quotation_customer(database, client, quotation_id, body, user):
+    source_floor = body.customer_floor_id or SANITARY_FLOOR
+    cross_floor = source_floor != SANITARY_FLOOR
     receipt_id = "quotation-customer-change:" + str(uuid5(
         NAMESPACE_URL, f"{user.id}:{quotation_id}:{body.request_key}",
     ))
-    fingerprint = sha256(body.model_dump_json(exclude={"request_key"}).encode()).hexdigest()
+    receipt_exclusions = {"request_key"} if cross_floor else {"request_key", "customer_floor_id"}
+    fingerprint = sha256(body.model_dump_json(exclude=receipt_exclusions).encode()).hexdigest()
 
     async def replay(session=None):
         receipt = await database.settings.find_one({"_id": receipt_id}, session=session)
@@ -128,6 +136,8 @@ async def change_quotation_customer(database, client, quotation_id, body, user):
             return None
         if receipt["fingerprint"] != fingerprint:
             raise HTTPException(409, "This request was already used with different details.")
+        if cross_floor:
+            await authorize_customer_floor_reuse(user, source_floor, SANITARY_FLOOR)
         result = await database.quotations.find_one({
             **LIVE_QUOTATION, "id": receipt["result_id"], "customer_id": receipt["customer_id"],
         }, {"_id": 0}, session=session)
@@ -177,14 +187,18 @@ async def change_quotation_customer(database, client, quotation_id, body, user):
                 address=body.new_customer.address or None, phone=phone,
             ).model_dump(exclude_none=True)
             await database.customers.insert_one(dict(customer), session=session)
+        elif cross_floor:
+            customer, _ = await reuse_customer_for_floor(
+                database, user, body.customer_id, source_floor, SANITARY_FLOOR, session=session,
+            )
         else:
-            if body.customer_id == source["customer_id"]:
-                raise HTTPException(422, "Choose a different customer profile.")
             customer = await database.customers.find_one(
                 {"id": body.customer_id, **LIVE_SANITARY_CUSTOMER}, {"_id": 0}, session=session,
             )
             if not customer:
                 raise HTTPException(404, "Customer not found")
+        if customer["id"] == source["customer_id"]:
+            raise HTTPException(422, "Choose a different customer profile.")
 
         stamp = now_iso()
         customer_patch = {
@@ -211,13 +225,17 @@ async def change_quotation_customer(database, client, quotation_id, body, user):
         }, session=session)
         return result, True
 
-    try:
-        async with await client.start_session() as session:
-            return await session.with_transaction(operation)
-    except DuplicateKeyError:
-        if previous := await replay():
-            return previous
-        raise
+    for attempt in range(2):
+        try:
+            async with await client.start_session() as session:
+                return await session.with_transaction(operation)
+        except DuplicateKeyError as exc:
+            if previous := await replay():
+                return previous
+            if not cross_floor:
+                raise
+            if attempt:
+                raise HTTPException(409, "The customer link changed. Reopen the quotation and try again.") from exc
 
 
 def portal_revisions(doc):

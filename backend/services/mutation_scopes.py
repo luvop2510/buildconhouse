@@ -31,6 +31,10 @@ CUSTOMER_WRITES = {("PATCH", ()), ("POST", ("send-invite",)), ("POST", ("reset-p
 WALKIN_SCOPE_WRITES = {("PATCH", ()), ("PATCH", ("reassign",)), ("POST", ("visit-showroom",))}
 
 
+def customer_record_scope(identity):
+    return _record("customers", identity)
+
+
 def quotation_deletion_scope(identity):
     return _record("quotations", identity, *QUOTATION_GRAPH_RELATED)
 
@@ -115,10 +119,11 @@ def classify_http_mutation(scope):
             return True, quotation_deletion_scope(identity)
         if method == "GET" and subpath == ("pdf",):
             return False, _record("quotations", identity)
-        if method == "PATCH" and subpath == ("change-customer",):
-            # Place Order and stock allocations must settle before we verify
-            # that this quotation can safely move to another customer.
-            return True, _record("quotations", identity)
+        if method in {"PATCH", "POST"} and subpath == ("change-customer",):
+            # Replacement fences orders, stock, shares and follow-ups through
+            # their quotation scope. An explicit cross-floor selection also
+            # reserves its exact source customer inside the handler.
+            return method == "PATCH", _record("quotations", identity)
         if method == "PATCH" and not subpath:
             # The PATCH body can add products. Category/product deletion must
             # fence that validation, while deleting another quote needn't.

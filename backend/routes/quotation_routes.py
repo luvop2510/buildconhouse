@@ -9,7 +9,7 @@ from urllib.parse import quote
 from uuid import UUID, NAMESPACE_URL, uuid4, uuid5
 
 from fastapi import APIRouter, Depends, HTTPException, Query
-from fastapi.responses import StreamingResponse
+from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 from pymongo import ReturnDocument, UpdateOne
 from pymongo.errors import DuplicateKeyError
@@ -50,7 +50,7 @@ from services.domain_outbox import (
 )
 from services.followup_engine import quotation_send_schedule, reconcile_followups
 from services.mutation_admission import AdmissionBusy, admission, admission_busy_response
-from services.mutation_scopes import quotation_deletion_scope
+from services.mutation_scopes import customer_record_scope, quotation_deletion_scope
 from services.pricing import _resolve_line_rows, chemical_base_rate, net_amount_list, normalize_tile_line_item, per_line_net_amounts, saved_tile_unit_price, stamp_net_amounts
 from services.pagination import normalize_pagination
 from services.multi_filters import filter_values
@@ -1663,7 +1663,7 @@ async def delete_quotation(
 
 async def _change_quotation_customer(
     quotation_id: str, body: ChangeQuotationCustomer, user: UserPublic, *, action: Literal["replace", "copy"],
-) -> Quotation:
+) -> Quotation | JSONResponse:
     from db import client
 
     if body.action != action:
@@ -1672,11 +1672,18 @@ async def _change_quotation_customer(
         raise HTTPException(404, "Quotation not found")
     if action == "copy":
         await authorize_staff_resource(user, method="GET", path=f"/api/quotations/{quotation_id}", floor_id=SANITARY_FLOOR)
-    if body.new_customer:
-        await authorize_staff_resource(user, method="POST", path="/api/customers", floor_id=SANITARY_FLOOR)
+    cross_floor = body.customer_floor_id is not None and body.customer_floor_id != SANITARY_FLOOR
+    contact_method = "POST" if body.new_customer or cross_floor else "GET"
+    await authorize_staff_resource(user, method=contact_method, path="/api/customers", floor_id=SANITARY_FLOOR)
+    if cross_floor:
+        operation = "quotation-cross-floor-customer-link"
+        try:
+            async with admission(db, exclusive=True, operation=operation, scope=customer_record_scope(body.customer_id)):
+                result, changed = await change_quotation_customer(db, client, quotation_id, body, user)
+        except AdmissionBusy as error:
+            return await admission_busy_response(db, error, operation=operation, exclusive=True)
     else:
-        await authorize_staff_resource(user, method="GET", path="/api/customers", floor_id=SANITARY_FLOOR)
-    result, changed = await change_quotation_customer(db, client, quotation_id, body, user)
+        result, changed = await change_quotation_customer(db, client, quotation_id, body, user)
     if changed:
         event_type = "quotation.duplicated" if action == "copy" else "quotation.customer_changed"
         summary = "Quotation copied" if action == "copy" else "Quotation customer replaced"

@@ -263,3 +263,122 @@ def test_replace_sent_quote_guards_stale_edits_and_reschedules_for_new_recipient
             assert {event["customer_id"] for event in send_events} == {original_customer, target_customer}
 
     asyncio.run(exercise())
+
+
+def test_cross_floor_selection_links_customer_in_quotation_transaction(monkeypatch):
+    async def exercise():
+        import db as connection
+        from fastapi import HTTPException
+        from routes import quotation_routes
+        from services import quotation_customer_change, sequence
+        from services.access_grants import build_grant
+        from services.canonical_customers import linked_customer_ids
+        from services.mutation_admission import MutationAdmissionMiddleware, admission
+        from services.mutation_scopes import classify_http_mutation, customer_record_scope
+
+        async with environment() as fixture:
+            database, app, api = fixture["db"], fixture["app"], fixture["api"]
+            for module in (quotation_routes, sequence):
+                monkeypatch.setattr(module, "db", database)
+            monkeypatch.setattr(connection, "client", database.client)
+            for name in ("settings", "activity_events", "followups", "quotation_shares"):
+                await database.create_collection(name)
+            app.add_middleware(MutationAdmissionMiddleware)
+            app.include_router(quotation_routes.router, prefix="/api")
+
+            owner_id = fixture["ids"]["owner"]
+            original_customer = fixture["ids"]["other_customer"]
+            kitchen_customer = fixture["ids"]["customer"]
+            kitchen = await database.customers.find_one({"id": kitchen_customer})
+            quote_id = str(uuid4())
+            stamp = "2026-12-15T00:00:00+00:00"
+            source = {
+                "id": quote_id, "floor_id": "first-floor", "number": "FQ-2026-0010", "status": "draft",
+                "customer_id": original_customer, "customer_name": "First customer", "phone_snapshot": "9900000032",
+                "created_at": stamp, "updated_at": stamp, "created_by": owner_id, "created_by_name": "Owner",
+                "items": [{"id": "line", "product_id": "historical", "sku": "ABC", "name": "Basin",
+                           "qty": 2, "unit_price": 500, "image": "https://cdn.example.test/saved.jpg", "finish": "Chrome"}],
+                "grand_total": 1000,
+            }
+            await database.quotations.insert_one(dict(source))
+            await database.quotations.create_index("number", unique=True)
+            staff = fixture["ids"]["manager"]
+            grants = [build_grant(user_id=staff, resource=resource, actions=actions, floor_id=floor,
+                                  expires_at=None, actor_id=owner_id, actor_name="Owner")
+                      for resource, actions, floor in (
+                          ("quotations", ["view", "create"], "first-floor"),
+                          ("customers", ["view", "create"], "first-floor"),
+                      )]
+            await database.users.update_one({"id": staff}, {"$set": {
+                "floor_ids": ["first-floor", "second-floor"], "delegation_grants": grants,
+            }})
+            auth = headers(fixture, floor="first-floor")
+            path = f"/api/quotations/{quote_id}/change-customer"
+            body = {"action": "copy", "customer_id": kitchen_customer, "customer_floor_id": "second-floor",
+                    "phone_mode": "different", "phone": "9988776655", "expected_updated_at": stamp,
+                    "request_key": "link-and-copy"}
+            link_query = {"floor_id": "first-floor", "identity_source_customer_id": kitchen_customer}
+
+            staff_headers = headers(fixture, actor="manager", floor="first-floor")
+            forbidden = await api.post(path, json=body, headers=staff_headers)
+            assert forbidden.status_code == 403, forbidden.text
+            stale = await api.post(path, json={**body, "expected_updated_at": "stale"}, headers=auth)
+            assert stale.status_code == 409, stale.text
+            assert await database.customers.count_documents(link_query) == 0
+            exclusive, deletion_scope = classify_http_mutation({
+                "method": "DELETE", "path": f"/api/kitchen-customer-deletion/{kitchen_customer}",
+            })
+            async with admission(database, exclusive=exclusive, scope=deletion_scope):
+                blocked = await api.post(path, json=body, headers=auth)
+                assert blocked.status_code == 409 and blocked.json()["code"] == "mutation_admission_busy"
+            await database.customers.update_one({"id": kitchen_customer}, {"$set": {"floor_reset_id": "archived"}})
+            archived = await api.post(path, json=body, headers=auth)
+            assert archived.status_code == 404, archived.text
+            await database.customers.update_one({"id": kitchen_customer}, {"$unset": {"floor_reset_id": ""}})
+            assert await database.activity_events.count_documents({"event_type": "customer.identity_linked"}) == 0
+
+            # A conflict after the target and audit inserts rolls both back.
+            original_replace = quotation_customer_change._replace
+
+            async def conflict(*args, **kwargs):
+                assert await database.customers.count_documents(link_query, session=args[-1]) == 1
+                raise HTTPException(409, "Simulated concurrent quote edit")
+
+            monkeypatch.setattr(quotation_customer_change, "_replace", conflict)
+            replace = {**body, "action": "replace", "request_key": "link-conflict"}
+            failed = await api.patch(path, json=replace, headers=auth)
+            assert failed.status_code == 409 and failed.json()["detail"] == "Simulated concurrent quote edit"
+            assert await database.customers.count_documents(link_query) == 0
+            assert await database.activity_events.count_documents({"event_type": "customer.identity_linked"}) == 0
+            monkeypatch.setattr(quotation_customer_change, "_replace", original_replace)
+
+            async with admission(database, scope=customer_record_scope("unrelated-customer")):
+                copied = await api.post(path, json=body, headers=auth)
+                assert copied.status_code == 200, copied.text
+            replayed = await api.post(path, json=body, headers=auth)
+            copy = copied.json()
+            assert copy["id"] == replayed.json()["id"] != quote_id
+            assert copy["customer_id"] != kitchen_customer and copy["phone_snapshot"] == body["phone"]
+            assert copy["grand_total"] == source["grand_total"]
+            for field in ("sku", "finish", "image", "unit_price", "qty"):
+                assert copy["items"][0][field] == source["items"][0][field]
+            linked = await database.customers.find_one(link_query)
+            assert linked["id"] == copy["customer_id"] and linked["phone"] == kitchen["phone"]
+            assert kitchen_customer in await linked_customer_ids(database, linked["id"])
+            assert await database.customers.find_one({"id": kitchen_customer}) == kitchen
+            assert await database.quotations.find_one({"id": quote_id}, {"_id": 0}) == source
+            assert await database.customers.count_documents(link_query) == 1
+            assert await database.activity_events.count_documents({
+                "event_type": "customer.identity_linked", "customer_id": linked["id"],
+            }) == 1
+
+            moved = await api.patch(path, json=replace, headers=auth)
+            assert moved.status_code == 200, moved.text
+            assert moved.json()["customer_id"] == linked["id"]
+            assert moved.json()["id"] == quote_id
+            same = await api.patch(path, json={**replace, "expected_updated_at": moved.json()["updated_at"],
+                                              "request_key": "same-link"}, headers=auth)
+            assert same.status_code == 422, same.text
+            assert await database.customers.count_documents(link_query) == 1
+
+    asyncio.run(exercise())

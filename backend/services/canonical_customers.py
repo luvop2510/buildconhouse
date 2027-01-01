@@ -107,8 +107,8 @@ async def canonical_customer_ids(db, customer_ids):
     return {identity: mapping.get(identity, identity) for identity in ids}
 
 
-async def linked_customer_scope(db, identity):
-    documents, decisions = await identity_documents(db, [identity])
+async def linked_customer_scope(db, identity, *, session=None):
+    documents, decisions = await identity_documents(db, [identity], session=session)
     identities = canonical_mapping(documents, decisions)
     group = identities.get(identity, identity)
     return group, sorted({identity, *(member for member, canonical in identities.items() if canonical == group)})
@@ -211,25 +211,31 @@ async def save_identity_decision(db, user, ids, decision, note, expected_revisio
             raise HTTPException(409, "Customer identity review changed. Refresh and try again.") from exc
     return event
 
-async def reuse_customer_for_floor(database, user, source_id, source_floor, target_floor):
-    """Keep operational IDs local. A verified user selection supplies the identity edge."""
+async def authorize_customer_floor_reuse(user, source_floor, target_floor):
     from auth import authorize_staff_resource, require_floor_access
-    from models import CustomerPublic
-    from services.activity_log import log_event
     from services.customer_search import account_scope
-    from uuid import NAMESPACE_URL, uuid5
 
     actor = account_scope(user)
     require_floor_access(source_floor, actor)
     require_floor_access(target_floor, actor)
     await authorize_staff_resource(actor, method="GET", path="/api/customers", floor_id=source_floor)
+
+
+async def reuse_customer_for_floor(database, user, source_id, source_floor, target_floor, *, session=None):
+    """Keep operational IDs local. A verified user selection supplies the identity edge."""
+    from models import CustomerPublic
+    from services.activity_log import log_event
+    from uuid import NAMESPACE_URL, uuid5
+
+    await authorize_customer_floor_reuse(user, source_floor, target_floor)
+    options = {"session": session} if session is not None else {}
     source = await database.customers.find_one({"id": source_id, "floor_id": source_floor, **LIVE_CUSTOMER},
-        {"_id": 0, "password_hash": 0})
+        {"_id": 0, "password_hash": 0}, **options)
     if not source:
         raise HTTPException(404, "Selected customer is unavailable")
+    if "floor_reset_id" in source:
+        raise HTTPException(404, "Select a customer with an active association on this floor")
     if source_floor == target_floor:
-        if source.get("floor_reset_id"):
-            raise HTTPException(404, "Select a customer with an active association on this floor")
         return source, False
 
     async def use_existing(target):
@@ -238,14 +244,14 @@ async def reuse_customer_for_floor(database, user, source_id, source_floor, targ
         if marker := target.pop("floor_reset_id", None):
             restored = await database.customers.update_one(
                 {"id": target["id"], "floor_id": target_floor, **LIVE_CUSTOMER,
-                 "floor_reset_id": {"$in": [None, marker]}}, {"$unset": {"floor_reset_id": ""}})
+                 "floor_reset_id": {"$in": [None, marker]}}, {"$unset": {"floor_reset_id": ""}}, **options)
             if not restored.matched_count:
                 raise HTTPException(409, "This customer link changed. Refresh and try again.")
         return target, False
 
-    canonical, linked = await linked_customer_scope(database, source_id)
+    canonical, linked = await linked_customer_scope(database, source_id, **options)
     query = {"id": {"$in": linked}, "floor_id": target_floor, **LIVE_CUSTOMER}
-    target = await database.customers.find_one(query, {"_id": 0, "password_hash": 0}, sort=[("created_at", 1), ("id", 1)])
+    target = await database.customers.find_one(query, {"_id": 0, "password_hash": 0}, sort=[("created_at", 1), ("id", 1)], **options)
     if target:
         return await use_existing(target)
 
@@ -254,8 +260,12 @@ async def reuse_customer_for_floor(database, user, source_id, source_floor, targ
     target = CustomerPublic(id=target_id, floor_id=target_floor, **copied).model_dump(exclude={"email"})
     target.update(identity_source_customer_id=source_id, identity_linked_by=user.id, identity_linked_at=now_iso())
     try:
-        await database.customers.insert_one({"_id": target_id, **target})
+        await database.customers.insert_one({"_id": target_id, **target}, **options)
     except DuplicateKeyError:
+        if session is not None:
+            # A write conflict aborts the transaction. The owning command
+            # must replay its receipt or retry with a fresh snapshot.
+            raise
         existing = await database.customers.find_one({"_id": target_id, "floor_id": target_floor, **LIVE_CUSTOMER},
             {"_id": 0, "password_hash": 0})
         if existing and target_id in await linked_customer_ids(database, source_id):
@@ -266,6 +276,7 @@ async def reuse_customer_for_floor(database, user, source_id, source_floor, targ
         customer_id=target_id, actor=user, floor_id=target_floor,
         summary="Linked the selected customer to this department",
         payload={"source_customer_id": source_id},
+        **({"database": database, **options} if session is not None else {}),
     )
     return target, True
 

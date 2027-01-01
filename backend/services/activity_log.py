@@ -4,7 +4,7 @@ Timelines (per-quotation, per-purchase, per-customer, global) are read models
 over the `activity_events` collection. Never write events from the client —
 routes call `log_event` to record them.
 
-Events are best-effort: a logging failure MUST NOT block the business op.
+Events are best-effort unless written in the owning business transaction.
 """
 from __future__ import annotations
 import asyncio
@@ -74,8 +74,10 @@ async def log_event(
     floor_id: Optional[str] = None,
     created_at: Optional[str] = None,
     latest: bool = False,
+    database=None,
+    session=None,
 ) -> Optional[ActivityEvent]:
-    """Best-effort insert into activity_events. Returns the event or None.
+    """Record the event, joining the caller's transaction when supplied.
 
     `floor_id` is what makes timelines and the activity feed obey business-unit
     isolation. Prefer passing it explicitly from the source document
@@ -99,20 +101,27 @@ async def log_event(
             floor_id=floor_id or (actor.active_floor_id if actor else None),
             created_at=created_at or now_iso(),
         )
+        events = (db if database is None else database).activity_events
+        options = {"session": session} if session is not None else {}
         # A single latest autosave per customer and quotation keeps the
         # timeline readable. Out-of-order deliveries preserve the newer edit.
         if latest:
             ev.id = str(uuid5(NAMESPACE_URL, f"activity:{event_type}:{entity_id}:{customer_id}"))
-            write = db.activity_events.update_one({"_id": ev.id}, [{"$replaceWith": {"$cond": [
+            write = events.update_one({"_id": ev.id}, [{"$replaceWith": {"$cond": [
                 {"$gte": ["$created_at", ev.created_at]}, "$$ROOT",
                 {"$literal": {"_id": ev.id, **ev.model_dump()}},
-            ]}}], upsert=True)
+            ]}}], upsert=True, **options)
         else:
-            write = db.activity_events.insert_one(ev.model_dump())
-        # Timeline delivery is best-effort; a stalled write cannot hold a saved edit.
-        await asyncio.wait_for(write, _INSERT_TIMEOUT_SECONDS)
+            write = events.insert_one(ev.model_dump(), **options)
+        if session is not None:
+            await write
+        else:
+            # A stalled best-effort timeline write cannot hold a saved edit.
+            await asyncio.wait_for(write, _INSERT_TIMEOUT_SECONDS)
         return ev
     except Exception as e:  # noqa: BLE001
+        if session is not None:
+            raise
         logger.warning("activity log failed (%s): %s", event_type, type(e).__name__)
         return None
 
