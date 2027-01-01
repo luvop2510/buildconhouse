@@ -34,7 +34,7 @@ from services.catalogue_changes import (
 )
 from services.catalogue_permissions import OPERATION_PERMISSIONS, require_capabilities
 from services.mutation_admission import AdmissionBusy, AdmissionUnavailable, admission, finish_on_cancel
-from services.mutation_scopes import CATALOG
+from services.mutation_scopes import CATALOG, catalogue_brand_scope
 
 logger = logging.getLogger("forge.catalogue_management")
 PART_BYTES = 512 * 1024
@@ -407,8 +407,19 @@ async def _grohe_entries(floor, brand, row, old, append, session):
     return entries
 
 
-async def _apply_row(job: dict, selector: dict, row: dict, brand: dict, session):
-    await _fence(selector, session)
+async def _apply_row(job: dict, selector: dict, row: dict, brand: dict, session, *, concurrent=False):
+    if concurrent:
+        if not await db.catalogue_imports.find_one(selector, {"_id": 1}, session=session):
+            raise RuntimeError("Catalogue job claim is no longer current.")
+        # Competing attempts for an article write the same journal document
+        # in the same transaction as the product. A retry reads this guard
+        # again and never applies an already-recorded outcome.
+        if not await db.catalogue_import_rows.find_one(
+            {"_id": row["_id"], "outcome": {"$exists": False}}, {"_id": 1}, session=session,
+        ):
+            return False
+    else:
+        await _fence(selector, session)
     floor = job["floor_id"]
     identity = {"floor_id": floor, "brand_id": brand["id"], "sku": row["sku"]}
     is_price = row["action"] == "price"
@@ -493,6 +504,7 @@ async def _apply_row(job: dict, selector: dict, row: dict, brand: dict, session)
         "outcome": "applied", "applied_product_id": product["id"], "applied_at": changed_at, "applied_version": version,
         "previous": previous, "absent_before": absent, "created_media": ids,
     }}, session=session)
+    return True
 
 
 async def _undo_row(job: dict, selector: dict, row: dict, session):
@@ -567,13 +579,37 @@ async def _apply(job: dict, selector: dict, *, undo: bool) -> dict:
         async with media_slots:
             return await _publish_media(row["assets"])
 
+    async def write_row(row, assets, *, concurrent=False):
+        try:
+            if undo:
+                await finish_on_cancel(_with_transaction(lambda session: _undo_row(job, selector, row, session)))
+                return False
+            if isinstance(assets, BaseException):
+                raise assets
+            return await finish_on_cancel(_with_transaction(lambda session: _apply_row(
+                job, selector, {**row, "assets": assets}, brand, session, concurrent=concurrent,
+            )))
+        except (HTTPException, DuplicateKeyError, ValueError) as exc:
+            message = exc.detail if isinstance(exc, HTTPException) else "The change conflicts with current catalogue data."
+            target = {"_id": row["_id"]}
+            if not undo:
+                target["outcome"] = {"$exists": False}
+            await db.catalogue_import_rows.update_one(target, {"$set": {
+                "outcome": "rejected", "error": message,
+            }})
+            return False
+
     index = -1
     while True:
         rows = await db.catalogue_import_rows.find({**pending, "index": {"$gt": index}}).sort("index", 1).limit(20).to_list(20)
         if not rows:
             break
         grants = await require_capabilities(db, actor, job["floor_id"], *required)
-        async with admission(db, operation="catalogue-management", scope=CATALOG):
+        independent_articles = not undo and all(
+            row.get("reviewed_grohe") and not row["delta"].get("accessory_skus") for row in rows
+        )
+        scope = catalogue_brand_scope(brand["id"]) if independent_articles else CATALOG
+        async with admission(db, operation="catalogue-management", scope=scope):
             if not undo and not await db.brands.find_one({
                 "id": brand["id"], "floor_id": job["floor_id"], "catalog_archived_at": None,
             }, {"_id": 1}):
@@ -581,20 +617,34 @@ async def _apply(job: dict, selector: dict, *, undo: bool) -> dict:
             assets_by_row = ([None] * len(rows) if undo else await asyncio.gather(
                 *(prepare_assets(row) for row in rows), return_exceptions=True,
             ))
-            for row, assets in zip(rows, assets_by_row, strict=True):
-                try:
-                    if undo:
-                        await finish_on_cancel(_with_transaction(lambda session: _undo_row(job, selector, row, session)))
+            work = list(zip(rows, assets_by_row, strict=True))
+            if independent_articles:
+                await _fence(selector, None)
+                categories = await applicable_categories(db, job["floor_id"], brand["id"])
+                known = set(categories)
+                independent = []
+                for row, assets in work:
+                    creates = {category["name"].casefold() for category in _preview_categories(row)
+                               if not category.get("id")} - known
+                    if creates:
+                        # Let the first article create a new category before
+                        # running other transactions that use that category.
+                        if await write_row(row, assets):
+                            known.update(creates)
                     else:
-                        if isinstance(assets, BaseException):
-                            raise assets
-                        await finish_on_cancel(_with_transaction(lambda session: _apply_row(job, selector, {**row, "assets": assets}, brand, session)))
-                except (HTTPException, DuplicateKeyError, ValueError) as exc:
-                    message = exc.detail if isinstance(exc, HTTPException) else "The change conflicts with current catalogue data."
-                    await db.catalogue_import_rows.update_one({"_id": row["_id"]}, {"$set": {
-                        "outcome": "rejected", "error": message,
-                    }})
-                index = row["index"]
+                        independent.append((row, assets))
+                for start in range(0, len(independent), MEDIA_CONCURRENCY):
+                    outcomes = await asyncio.gather(*(
+                        write_row(row, assets, concurrent=True)
+                        for row, assets in independent[start:start + MEDIA_CONCURRENCY]
+                    ), return_exceptions=True)
+                    for outcome in outcomes:
+                        if isinstance(outcome, BaseException):
+                            raise outcome
+            else:
+                for row, assets in work:
+                    await write_row(row, assets)
+            index = rows[-1]["index"]
         await db.catalogue_imports.update_one(selector, {"$set": {"processed_through": index, "lease_until": now() + LEASE}})
     if (job["floor_id"] == "first-floor" and brand["slug"] == "grohe" and job["operation"] in {"add", "sync"}
             and job["filename"].casefold().endswith((".xlsx", ".csv"))):

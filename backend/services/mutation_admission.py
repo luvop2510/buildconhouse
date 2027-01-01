@@ -61,7 +61,7 @@ def http_operation(scope):
     resource = resource[0] if resource else "other"
     if resource not in {"kitchen-projects", "kitchen-customer-deletion", "customers", "quotations", "payments",
                         "walkins", "purchase-orders", "godown-stock", "tile-orders", "settings", "auth",
-                        "products", "categories", "followups", "referrers", "uploads"}:
+                        "products", "brands", "categories", "followups", "referrers", "uploads"}:
         resource = "other"
     method = scope.get("method", "")
     method = method if method in {"GET", "POST", "PUT", "PATCH", "DELETE"} else "other"
@@ -241,12 +241,14 @@ async def _reserve(database, *, exclusive, operation, scope):
     query["cancelled_claims"] = {"$ne": token}
     needs_release = False
     uncertain_claim = False
+    catalogue_delete = exclusive and operation in {"http:DELETE:brands", "http:DELETE:categories"}
+    attempts = 61 if catalogue_delete else 41 if exclusive and scope is None else 1
     try:
         # The driver may finish the reservation after caller cancellation.
         # Let that write settle before attempting exact-token cleanup.
-        for attempt in range(41 if exclusive and scope is None else 1):
+        for attempt in range(attempts):
             if attempt:
-                await asyncio.sleep(0.1)
+                await asyncio.sleep(0.2 if catalogue_delete else 0.1)
             needs_release = True
             try:
                 result = await finish_on_cancel(gate.update_one(query, update))

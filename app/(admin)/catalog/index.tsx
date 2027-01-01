@@ -143,6 +143,7 @@ export default function Catalog() {
   const [seriesList, setSeriesList] = useState<string[]>([]);
   const [brandCounts, setBrandCounts] = useState<Record<string, number>>({});
   const [categoriesForBrand, setCategoriesForBrand] = useState<Category[] | null>(null);
+  const [groheCategories, setGroheCategories] = useState<{ brandId: string; categories: Category[] } | null>(null);
   const [hierarchyTree, setHierarchyTree] = useState<any[]>([]);
   const [families, setFamilies] = useState<Family[] | null>(null);
   const [products, setProducts] = useState<Product[] | null>(null);
@@ -170,6 +171,27 @@ export default function Catalog() {
   const setCat = (value: string | null) => setCatValues(current => value === null ? [] : current.includes(value) ? current.filter(item => item !== value) : [...current, value]);
   const [brandId, setBrandIdValues] = useState<string[]>([]);
   const setBrandId = (value: string | null) => setBrandIdValues(current => value === null ? [] : current.includes(value) ? current.filter(item => item !== value) : [...current, value]);
+  const selectedGroheId = selectedFloorId === "first-floor" && brandId.length === 1
+    ? brands.find(brand => brand.id === brandId[0] && brand.name.toLowerCase() === "grohe")?.id : undefined;
+  const visibleCategories = selectedGroheId && groheCategories?.brandId === selectedGroheId
+    ? groheCategories.categories : categoriesForBrand ?? categories;
+  useEffect(() => {
+    if (!selectedGroheId) return;
+    const controller = new AbortController();
+    const refresh = () => {
+      void api.get<Category[]>(`/categories?brand_id=${encodeURIComponent(selectedGroheId)}`, {
+        floorId: selectedFloorId, cacheMs: 0, signal: controller.signal,
+      }).then(items => {
+        if (!controller.signal.aborted) setGroheCategories({ brandId: selectedGroheId, categories: items });
+      }).catch(() => {});
+    };
+    refresh();
+    if (Platform.OS === "web") window.addEventListener("focus", refresh);
+    return () => {
+      controller.abort();
+      if (Platform.OS === "web") window.removeEventListener("focus", refresh);
+    };
+  }, [selectedGroheId, selectedFloorId, filterRevision]);
   const [subcat, setSubcatValues] = useState<string[]>([]);
   const setSubcat = (value: string | null) => setSubcatValues(current => value === null ? [] : current.includes(value) ? current.filter(item => item !== value) : [...current, value]);
   const [series, setSeriesValues] = useState<string[]>([]);
@@ -192,7 +214,7 @@ export default function Catalog() {
   useEffect(() => {
     setBrands([]); setCategories([]); setHierarchyTree([]);
     setBrandId(null); setCat(null); setSubcat(null); setSeries(null); setFinishes([]); setColours([]); setSizes([]); setFacets({});
-    setCategoriesForBrand(null); setBrandCounts({});
+    setCategoriesForBrand(null); setGroheCategories(null); setBrandCounts({});
     setProducts(null); setFamilies(null); setTotal(null); setHasMore(false);
     setReferenceError(null); setHierarchyError(null);
   }, [selectedFloorId]);
@@ -404,6 +426,7 @@ export default function Catalog() {
       } else {
         setCategories(current => current.filter(category => category.id !== id));
         setCategoriesForBrand(current => current?.filter(category => category.id !== id) ?? null);
+        setGroheCategories(current => current && { ...current, categories: current.categories.filter(category => category.id !== id) });
         setCatValues(current => current.includes(id) ? current.filter(value => value !== id) : current);
       }
       toast.success(`Deleted ${name}`);
@@ -554,7 +577,7 @@ export default function Catalog() {
         style={{ marginHorizontal: -gridPadding, paddingHorizontal: gridPadding }}
       >
         <CategoryPill label="All categories" icon="grid" active={!cat.length} onPress={() => { setCat(null); setSubcat(null); setSeries(null); }} testID="cat-all" />
-        {(categoriesForBrand ?? categories).map((c) => <View key={c.id} style={{ flexDirection: "row", alignItems: "center", gap: 2 }}>
+        {visibleCategories.map((c) => <View key={c.id} style={{ flexDirection: "row", alignItems: "center", gap: 2 }}>
           <CategoryPill
             label={c.name}
             icon={iconFor(c.name)}
@@ -579,7 +602,7 @@ export default function Catalog() {
       </> : hasActiveFilters ? (
         <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 6, paddingRight: 8 }}>
           {brandId.length ? <ActiveChip label={brandId.map(id => brandById[id] || "Brand").join(", ")} onClose={() => { setBrandId(null); setCat(null); }} /> : null}
-          {cat.length ? <ActiveChip label={cat.map(id => (categoriesForBrand ?? categories).find(item => item.id === id)?.name || "Category").join(", ")} onClose={() => setCat(null)} /> : null}
+          {cat.length ? <ActiveChip label={cat.map(id => visibleCategories.find(item => item.id === id)?.name || "Category").join(", ")} onClose={() => setCat(null)} /> : null}
           <Pressable accessibilityRole="button" accessibilityLabel="Clear all catalog filters" onPress={clearAll} style={styles.clearAll}><Text style={styles.clearAllText}>Clear</Text></Pressable>
         </ScrollView>
       ) : null}
@@ -706,7 +729,7 @@ export default function Catalog() {
         onClose={() => setFiltersOpen(false)}
         filterError={filterError} filtersLoading={filtersLoading} onRetryFilters={retryFilters}
         brands={brands}
-        categories={categoriesForBrand ?? categories}
+        categories={visibleCategories}
         subcategories={subcategories}
         seriesList={seriesList}
         brandId={brandId} setBrandId={setBrandId}

@@ -12,6 +12,7 @@ from pymongo.errors import AutoReconnect
 
 from routes import quotation_routes
 from services.mutation_admission import KEY, SCOPED_EXCLUSIVE, AdmissionUnavailable, MutationAdmissionMiddleware, admission, admission_status
+from services.mutation_scopes import catalogue_brand_scope
 from tests.integration.test_tile_release_godown_mongo import tile_replica
 
 
@@ -126,6 +127,28 @@ async def test_scope_wildcards_protect_a_customer_graph_from_related_child_write
     async with admission(database, scope={"customers": "unrelated"}):
         async with admission(database, exclusive=True, scope={"customers": "target", "quotations": None}):
             pass
+
+
+@pytest.mark.asyncio
+async def test_catalogue_deletes_protect_the_active_brand_and_wait_for_category_writes(database):
+    app = FastAPI()
+    app.add_middleware(MutationAdmissionMiddleware)
+    applied = set()
+
+    @app.delete("/api/{resource}/{identity}")
+    async def remove(resource: str, identity: str):
+        applied.add((resource, identity))
+        return {"ok": True}
+
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://qa") as api:
+        async with admission(database, operation="catalogue-management", scope=catalogue_brand_scope("grohe")):
+            assert (await api.delete("/api/brands/other")).status_code == 200
+            brand = asyncio.create_task(api.delete("/api/brands/grohe"))
+            category = asyncio.create_task(api.delete("/api/categories/showers"))
+            await asyncio.sleep(0.3)
+            assert applied == {("brands", "other")}
+            assert not brand.done() and not category.done()
+        assert (await brand).status_code == (await category).status_code == 200
 
 
 @pytest.mark.asyncio
