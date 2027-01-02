@@ -12,10 +12,10 @@ const compiled = ts.transpileModule(source.replace(marker,
   compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX },
 }).outputText;
 
-function fixture() {
+function fixture(brandName = 'Fixture Brand') {
   const hooks = [], effects = [], requests = [], updates = [], notices = [];
   let index = 0, dirty = false, state, floor = 'first-floor', actor = 'actor-a';
-  let product = { id: 'p1', name: 'Basin', sku: 'SKU', variant_label: 'Chrome', price: 100, mrp: 120 };
+  let product = { id: 'p1', name: 'Basin', sku: 'SKU', brand_id: 'fixture-brand', variant_label: 'Chrome', price: 100, mrp: 120 };
   const same = (a, b) => a && b && a.length === b.length && a.every((value, i) => Object.is(value, b[i]));
   const react = {
     useState(initial) { const slot = index++; hooks[slot] ||= { value: initial }; return [hooks[slot].value, next => { hooks[slot].value = typeof next === 'function' ? next(hooks[slot].value) : next; dirty = true; }]; },
@@ -33,7 +33,8 @@ function fixture() {
     '@/src/theme/tokens': { colors: {}, radius: {}, shadow: {}, spacing: {} },
     '@/src/design/tokens': { color: {} },
     '../helpers/media': { productImageList: () => [] },
-    '../context/BuilderContext': { useBuilder: () => ({ productModal: product, patchProduct(id, patch) { updates.push({ id, ...patch }); if (product?.id === id) product = { ...product, ...patch }; dirty = true; } }) },
+    '../helpers/pricing': { variantDescriptor: variant => variant.variant_label || variant.finish || '' },
+    '../context/BuilderContext': { useBuilder: () => ({ productModal: product, brands: [{ id: 'fixture-brand', name: brandName }], patchProduct(id, patch) { updates.push({ id, ...patch }); if (product?.id === id) product = { ...product, ...patch }; dirty = true; } }) },
     '@/src/components/useDeletionConfirmation': { useDeletionConfirmation: () => ({}) },
     '@/src/components/Toast': { toast: { success: text => notices.push(text), error: text => notices.push(text) } },
     '@/src/services/catalogService': { clearCatalogCache() {} },
@@ -129,5 +130,19 @@ test('a sibling selected during a rename keeps its own edit draft after the ackn
   assert.equal(view.updates.at(-1).id, 'p1');
   assert.equal(view.updates.at(-1).variant_label, 'Matte Black');
   assert.deepEqual(view.notices, []);
+  view.unmount();
+});
+
+test('Grohe keeps the named finish visible until the server resolves an entered code', async () => {
+  const view = fixture('Grohe'); await view.settle();
+  view.state.setVariantName('AL0'); await view.settle();
+  const pending = view.state.saveVariantName();
+  await view.settle();
+  assert.deepEqual(view.updates, []);
+  assert.equal(view.requests.length, 1);
+  view.requests[0].resolve({ variant_label: 'Hard Graphite Matte' });
+  await pending; await view.settle();
+  assert.equal(view.updates.at(-1).variant_label, 'Hard Graphite Matte');
+  assert.equal(view.state.variantNameBusy, false);
   view.unmount();
 });
