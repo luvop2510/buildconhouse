@@ -277,10 +277,13 @@ def test_update_product_allows_new_sku_that_collides_only_under_a_different_bran
     ("Showroom graphite", "Showroom graphite"),
 ])
 def test_update_grohe_finish_refreshes_derived_labels_and_rank(monkeypatch, previous_label, expected_label):
+    from services.grohe_finishes import grohe_finish_rank
+
+    previous_rank = grohe_finish_rank("Hard Graphite Glossy")
     product = {
         "id": "p1", "sku": "23456A00", "name": "Basin mixer", "floor_id": "first-floor", "brand_id": "brand-A",
         "category_id": "cat-1", "mrp": 100, "price": 90, "finish": "Hard Graphite Glossy", "finish_code": "A00",
-        "variant_label": previous_label, "colour": "A00", "grohe_finish_order": 1,
+        "variant_label": previous_label, "colour": "A00", "grohe_finish_order": previous_rank,
     }
     fake_db = _patch_setup(monkeypatch, [product])
     fake_db.brands.docs[-2].update(name="Grohe", slug="grohe")
@@ -292,7 +295,8 @@ def test_update_grohe_finish_refreshes_derived_labels_and_rank(monkeypatch, prev
     saved = fake_db.products.docs[0]
     assert saved["finish"] == saved["colour"] == "Rose Gold Glossy"
     assert saved["variant_label"] == expected_label
-    assert saved["grohe_finish_order"] == 4
+    assert saved["grohe_finish_order"] == grohe_finish_rank("Rose Gold Glossy")
+    assert saved["grohe_finish_order"] != previous_rank
     assert saved["sku"] == "23456A00" and saved["finish_code"] == "A00"
 
 
