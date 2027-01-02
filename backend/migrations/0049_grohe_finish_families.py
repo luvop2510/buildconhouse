@@ -23,12 +23,13 @@ async def up(db):
         ]}
         products = []
         groups = defaultdict(list)
-        async for row in db.products.find(scope, {
+        catalogue = db.products.find(scope, {
             "id": 1, "sku": 1, "category_id": 1, "name": 1, "finish": 1, "finish_code": 1, "variant_label": 1,
             "family_key": 1, "family_name": 1, "updated_at": 1, "catalog_version": 1,
             "grohe_source_order": 1, "grohe_group_order": 1, "grohe_finish_order": 1,
             "grohe_chrome_group": 1, "catalog_entries": 1, "specs.availability": 1,
-        }):
+        }).batch_size(80)
+        async for row in catalogue:
             entries = [dict(entry) for entry in row.get("catalog_entries") or ()]
             reviewed = any(entry.get("source_catalog") == GROHE_PRICE_LIST for entry in entries)
             fields = grohe_variant_fields(row.get("sku"), reviewed_source=reviewed, **{
