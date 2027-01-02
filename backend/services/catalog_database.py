@@ -466,8 +466,17 @@ async def families(arguments):
     response = await run_in_memory("list_family_groups", page_snapshot, {**arguments, "skip": 0})
     # Mongo applies sort before paging. Hydration may see a different (page
     # only) mix of source products and usage rows, so keep that selected order.
-    positions = {(row["sample"]["id"], row["sample"].get("listing_id")): index for index, row in enumerate(selected)}
-    response["items"].sort(key=lambda row: positions[(row["sample_product_id"], row.get("listing_id"))])
+    # The card may open on a different finish than the member used to place
+    # its family on the page.
+    identity_fields = ("key", "floor", "brand", "category", "price_kind", "listing_variant")
+    positions = {tuple(key.get(field) for field in identity_fields): index for index, key in enumerate(keys)}
+    def position(row):
+        return positions[(
+            row.get("family_key") or f"solo:{row['sample_product_id']}", row.get("floor_id"),
+            row.get("brand_id"), row.get("category_id"), row.get("price_kind"),
+            (row.get("catalog_entry") or {}).get("listing_variant"),
+        )]
+    response["items"].sort(key=position)
     response["total"] = result["total"][0]["value"] if result.get("total") else 0
     return response
 

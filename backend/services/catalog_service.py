@@ -26,6 +26,7 @@ from time import monotonic
 from typing import Optional
 
 from db import db
+from services.grohe_finishes import grohe_finish_rank
 from catalog_policy import STAFF_CATALOG_SOURCES, removed_brand_document
 from models import ProductMedia
 
@@ -593,9 +594,9 @@ def _family_siblings(snapshot: CatalogSnapshot, product: dict) -> list[dict]:
         and _is_catalog_product(sibling, snapshot)
         and matches_category(sibling)
     ]
-    if product.get("grohe_source_order") is not None:
+    if grohe:
         siblings.sort(key=lambda sibling: (
-            sibling.get("grohe_finish_order") if sibling.get("grohe_finish_order") is not None else 999,
+            grohe_finish_rank(sibling.get("finish") or sibling.get("variant_label")),
             sibling.get("grohe_source_order") or 0,
         ))
     elif product.get("catalog_entries"):
@@ -912,7 +913,7 @@ def _family_variants(product: dict, snapshot: CatalogSnapshot, summaries: dict[s
         rows = [product]
     return [
         summaries.get(row["id"]) or _variant_summary(row, snapshot)
-        for row in (rows if product.get("catalog_entries") or product.get("grohe_source_order") is not None
+        for row in (rows if product.get("catalog_entries") or _has_grohe_family(product)
                     else sorted(rows, key=lambda item: (item.get("sku") or "", item.get("id") or "")))
     ]
 
@@ -1525,6 +1526,22 @@ def order_card(product: dict, name: str, snapshot: CatalogSnapshot) -> dict:
     }
 
 
+def _family_sample_fields(product: dict) -> dict:
+    return {
+        "listing_id": product.get("listing_id"),
+        "catalog_entry": product.get("catalog_entry"),
+        "catalog_entries": product.get("catalog_entries"),
+        "price_unknown": product.get("price_status") == "unspecified",
+        "source_price_unspecified": product.get("source_price_unspecified", False),
+        "price_source": product.get("price_source"),
+        "family_name": product.get("name") if product.get("catalog_entry") else product.get("family_name") or product.get("name"),
+        "sample_product_id": product["id"],
+        "subcategory": product.get("subcategory"),
+        "series": product.get("series"),
+        "sample_image_quality": product.get("image_quality"),
+    }
+
+
 async def list_family_groups(
     *, brand_id: Optional[str], category_id: Optional[str], subcategory: Optional[str],
     series: Optional[str], q: Optional[str], limit: int, skip: int,
@@ -1555,25 +1572,15 @@ async def list_family_groups(
         # keep all-floor views from merging styles across business units.
         key = _family_card_key(product)
         group = groups.setdefault(key, {
-            "listing_id": product.get("listing_id"),
-            "catalog_entry": product.get("catalog_entry"),
-            "catalog_entries": product.get("catalog_entries"),
-            "price_unknown": product.get("price_status") == "unspecified",
-            "source_price_unspecified": product.get("source_price_unspecified", False),
-            "price_source": product.get("price_source"),
+            **_family_sample_fields(product),
             "family_key": product.get("family_key"),
             "price_kind": tile_family_price_kind(product) if product.get("floor_id") == "ground-floor" else "",
-            "family_name": product.get("name") if product.get("catalog_entry") else product.get("family_name") or product.get("name"),
-            "sample_product_id": product["id"],
             "brand_id": product.get("brand_id"),
             "category_id": product.get("category_id"),
-            "subcategory": product.get("subcategory"),
-            "series": product.get("series"),
             "floor_id": product.get("floor_id"),
             "min_price": float(product.get("price") or 0),
             "max_price": float(product.get("price") or 0),
             "product_count": 0,
-            "sample_image_quality": product.get("image_quality"),
             "variants": [],
         })
         price = float(product.get("price") or 0)
@@ -1616,18 +1623,27 @@ async def list_family_groups(
             for group in ordered
         ]}
     page = []
+    exact_sku = (q or "").strip().casefold()
     for raw_group in ordered[skip:skip + limit]:
-        group = copy.deepcopy({**raw_group, "variants": [
-            {**_variant_summary(product, snapshot), "image_quality": product.get("image_quality")}
-            for product in raw_group["variants"]
-        ]})
+        members = raw_group["variants"]
+        sample = members[0]
+        if _has_grohe_family(sample):
+            # The source-selected member places the card in the catalogue.
+            # Pick the opening finish only after ordering and pagination.
+            sample = min(members, key=lambda product: (
+                (product.get("sku") or "").casefold() != exact_sku,
+                grohe_finish_rank(product.get("finish") or product.get("variant_label")),
+            ))
+        summary = {**_variant_summary(sample, snapshot), "image_quality": sample.get("image_quality")}
+        group = copy.deepcopy({**raw_group, **_family_sample_fields(sample), "variants": [summary]})
         sample_product = snapshot.product_by_id.get(group["sample_product_id"]) if hasattr(snapshot, "product_by_id") else next(
             (product for product in products if product.get("id") == group["sample_product_id"]), None,
         )
         if sample_product and group.get("catalog_entry"):
             sample_product = {**sample_product, "category_id": group["category_id"], "catalog_entry": group["catalog_entry"]}
         group["sample_image"] = (
-            group["variants"][0]["image"] if group.get("floor_id") == _TILE_FLOOR_ID or (group.get("catalog_entry") or {}).get("image_url")
+            group["variants"][0]["image"] if _has_grohe_family(sample) or group.get("floor_id") == _TILE_FLOOR_ID
+            or (group.get("catalog_entry") or {}).get("image_url")
             else _primary_product_image(snapshot, group["sample_product_id"])
         )
         group["configuration_options"] = _configuration_options(sample_product, snapshot) if sample_product else []
@@ -1797,6 +1813,8 @@ async def search_catalog(
         if sample and family.get("catalog_entry"):
             sample = _product_listing(sample, family["catalog_entry"])
         family_products = _family_listing_siblings(snapshot, sample) if sample else []
+        if sample and _has_grohe_family(sample):
+            family_products = [sample, *(row for row in family_products if row["id"] != sample["id"])]
         family["variants"] = [_variant_summary(p, snapshot) for p in (family_products or family["variants"])]
         family["product_count"] = len(family["variants"])
         family.update(_size_metadata_for_products(family_products))

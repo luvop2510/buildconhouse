@@ -5,6 +5,7 @@ import re
 
 
 GROHE_FINISHES = ("Chrome", "Hard Graphite Glossy", "Hard Graphite Matte", "Rose Gold Matte", "Rose Gold Glossy")
+_GLOSSY_FINISHES = ("Hard Graphite Glossy", "Rose Gold Glossy", "Glossy Gold")
 
 # Grohe's eight-digit articles have a five-digit model plus three suffix
 # characters. The 24xx black articles of the same models use four suffix
@@ -72,7 +73,12 @@ def is_sanitary_grohe(floor_id: str, brand: dict) -> bool:
 
 
 def grohe_finish_rank(finish: str | None) -> int:
-    return GROHE_FINISHES.index(finish) if finish in GROHE_FINISHES else len(GROHE_FINISHES)
+    if finish in _GLOSSY_FINISHES:
+        return _GLOSSY_FINISHES.index(finish)
+    if re.search(r"\bglossy\b", finish or "", re.IGNORECASE):
+        return len(_GLOSSY_FINISHES)
+    rank = GROHE_FINISHES.index(finish) if finish in GROHE_FINISHES else len(GROHE_FINISHES)
+    return len(_GLOSSY_FINISHES) + 1 + rank
 
 
 def order_grohe_family(members: list[tuple[dict, dict]]) -> None:
@@ -128,6 +134,10 @@ def grohe_variant_fields(sku: str, *, finish: str | None = None, finish_code: st
     supplied_code = _code_value(supplied, article_code) or ""
     label_code = _code_value((variant_label or "").strip(), article_code)
     code = (finish_code or supplied_code or label_code or article_code).strip().upper()
+    # Older imports always took four characters, including the last model
+    # digit of eight-character articles (e.g. 30274000 became Code 4000).
+    if article_code and code == normalized[-4:] and code != article_code:
+        code = article_code
     if code:
         result["finish_code"] = code
 

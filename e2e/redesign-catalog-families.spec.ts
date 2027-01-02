@@ -205,7 +205,7 @@ test('critical Grohe catalog keeps one card and switches named finishes on the e
   };
   const chrome = { ...common, id: 'nova-chrome', listing_id: 'chrome-plate', sku: '37601000', finish: 'Chrome', finish_code: '000', price: 100, mrp: 100 };
   const graphite = { ...common, id: 'nova-graphite', listing_id: 'graphite-plate', sku: '37601AL0', finish: 'Hard Graphite Matte', finish_code: 'AL0', price: 150, mrp: 150 };
-  const gold = { ...common, id: 'nova-gold', sku: '37601GN0', finish: 'Matte Gold', price: 175, mrp: 175, active: true };
+  const gold = { ...common, id: 'nova-gold', sku: '37601GL0', finish: 'Glossy Gold', price: 175, mrp: 175, active: true, grohe_source_order: undefined };
   const inspected: string[] = [];
   let savedGold = false;
   await page.route('**/api/products/catalog-custom', route => {
@@ -218,19 +218,19 @@ test('critical Grohe catalog keeps one card and switches named finishes on the e
   await page.route('**/api/catalog/hierarchy**', route => route.fulfill({ json: { tree: [{ brand, product_count: 2, categories: [{ category, subcategories: [] }] }] } }));
   await page.route('**/api/products?**', route => route.fulfill({ json: { items: [chrome, graphite], total: 2 } }));
   await page.route('**/api/products/families?**', route => {
-    const url = new URL(route.request().url());
-    const matchesNewSku = savedGold && url.searchParams.get('q') === gold.sku;
-    const variants = matchesNewSku ? [gold, chrome, graphite] : [chrome, graphite];
+    const variants = savedGold ? [gold, chrome, graphite] : [chrome, graphite];
+    const representative = variants[0];
     return route.fulfill({ json: { total: 1, items: [{
-      ...common, family_name: common.name, listing_id: matchesNewSku ? null : chrome.listing_id, sample_product_id: variants[0].id,
-      min_price: 100, max_price: matchesNewSku ? gold.price : graphite.price, product_count: variants.length, variants,
+      ...common, family_name: common.name, listing_id: 'listing_id' in representative ? representative.listing_id : null,
+      sample_product_id: representative.id, min_price: 100, max_price: savedGold ? gold.price : graphite.price,
+      product_count: variants.length, variants,
     }] } });
   });
   await page.route(/\/api\/products\/(nova-chrome|nova-graphite|nova-gold)(\?.*)?$/, route => {
     const url = new URL(route.request().url());
     const product = [chrome, graphite, gold].find(item => url.pathname.endsWith(item.id))!;
     inspected.push(url.searchParams.get('catalog_entry_id') || '');
-    return route.fulfill({ json: { ...product, family_variants: savedGold ? [chrome, graphite, gold] : [chrome, graphite] } });
+    return route.fulfill({ json: { ...product, family_variants: savedGold ? [gold, chrome, graphite] : [chrome, graphite] } });
   });
 
   await page.goto('/catalog');
@@ -272,7 +272,9 @@ test('critical Grohe catalog keeps one card and switches named finishes on the e
   const matched = page.getByTestId('family-grohe:sku:37601');
   await expect(matched).toHaveCount(1);
   await expect(matched).toContainText('3 finishes');
+  await page.goto('/catalog');
+  await expect(matched).toContainText('Glossy Gold');
   await matched.click();
-  await expect(page.getByRole('button', { name: 'Select Matte Gold variant' })).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.getByRole('button', { name: 'Select Glossy Gold variant' })).toHaveAttribute('aria-pressed', 'true');
   await expect(page.getByRole('button', { name: 'Select Hard Graphite Matte variant' })).toBeEnabled();
 });

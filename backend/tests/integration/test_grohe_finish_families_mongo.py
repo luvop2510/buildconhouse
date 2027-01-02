@@ -46,6 +46,10 @@ async def test_grohe_migration_groups_old_articles_and_preserves_exact_listing_s
             product(8, **{**scope, "category_id": "separate"}, sku="1046440001", finish="Chrome", catalog_entries=[
                 placement("chrome-separate", "separate", "Chrome in separate", 5, 140),
             ]),
+            product(9, **{**scope, "category_id": "other"}, sku="104644A000", finish="Glossy Hard Graphite", catalog_entries=[
+                placement("glossy-other", "other", "Glossy in other", 6, 300),
+            ]),
+            product(10, **scope, sku="104644LS00", finish="Midnight Blue Glossy"),
         ])
         await db.product_media.insert_one({
             "id": "graphite-photo", "brand_id": "grohe", "floor_id": "first-floor", "product_id": "p2",
@@ -66,25 +70,36 @@ async def test_grohe_migration_groups_old_articles_and_preserves_exact_listing_s
             monkeypatch.setattr(catalog, "_SNAPSHOT_ROW_LIMITS", {**catalog._SNAPSHOT_ROW_LIMITS, "products": cutoff})
             snapshot = await catalog.refresh_catalog_snapshot()
             assert snapshot.database_backed == (cutoff == 1)
+            primary = await catalog.list_family_groups(
+                brand_id="grohe", category_id="primary", subcategory=None, series=None, q=None,
+                limit=10, skip=0, floor_ids=["first-floor"], sort="source",
+            )
+            assert primary["items"][0]["sample_product_id"] == "p10"
+            assert primary["items"][0]["variants"][0]["finish"] == "Midnight Blue Glossy"
             groups = await catalog.list_family_groups(
                 brand_id="grohe", category_id="other", subcategory=None, series=None, q=None,
                 limit=10, skip=0, floor_ids=["first-floor"], sort="source",
             )
             assert groups["total"] == 2
             normal, alternate = groups["items"]
-            assert normal["listing_id"] == "chrome-other"
-            assert normal["product_count"] == 3
+            assert normal["listing_id"] == "glossy-other"
+            assert normal["product_count"] == 4
             assert alternate["listing_id"] == "chrome-special"
             assert [item["id"] for item in alternate["variants"]] == ["p1"]
             selected = await catalog.product_by_id("p1", ["first-floor"], "chrome-other")
             siblings = {row["id"]: row for row in selected["family_variants"]}
-            assert set(siblings) == {"p1", "p2", "p3"}
+            assert set(siblings) == {"p1", "p2", "p3", "p9"}
             graphite = siblings["p2"]
             assert (graphite["name"], graphite["listing_id"], graphite["price"], graphite["image"]) == (
                 "Graphite in other", "graphite-other", 350, "https://example.test/graphite-other.webp",
             )
             manual = await catalog.product_by_id("p3", ["first-floor"])
-            assert {row["id"] for row in manual["family_variants"]} == {"p1", "p2", "p3"}
+            assert {row["id"] for row in manual["family_variants"]} == {"p1", "p2", "p3", "p9"}
+            exact = await catalog.list_family_groups(
+                brand_id="grohe", category_id="other", subcategory=None, series=None, q="1046440000",
+                limit=10, skip=0, floor_ids=["first-floor"], sort="source",
+            )
+            assert exact["items"][0]["listing_id"] == "chrome-other"
     finally:
         await client.drop_database(db)
         client.close()

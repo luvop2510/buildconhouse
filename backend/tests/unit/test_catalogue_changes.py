@@ -282,3 +282,26 @@ def test_grohe_variant_fields_keep_known_model_revisions_and_explicit_families_s
     assert grohe_variant_fields("104644AU00", finish="Matte Hard Graphite")["finish"] == "Hard Graphite Matte"
     assert grohe_variant_fields("107061KI00", finish="Accessories")["finish"] == "Chrome / Black"
     assert grohe_variant_fields("38845MF0", finish="Flushing System")["finish"] == "Mirror Glass"
+
+
+@pytest.mark.parametrize(("sku", "source_finish", "legacy_label", "finish_code"), [
+    ("28628001", "Accessories", "Code 8001", "001"),
+    ("30274000", "Kitchen", "Code 4000", "000"),
+    ("31375000", "Kitchen", "Code 5000", "000"),
+    ("31615000", "Kitchen", "Code 5000", "000"),
+])
+def test_grohe_repairs_legacy_four_character_codes(sku, source_finish, legacy_label, finish_code):
+    from services.grohe_finishes import grohe_variant_fields
+
+    fields = grohe_variant_fields(sku, finish=source_finish, variant_label=legacy_label)
+    assert fields["finish"] == fields["variant_label"] == "Chrome"
+    assert fields["finish_code"] == finish_code
+
+
+def test_grohe_glossy_labels_appear_before_chrome_and_matte():
+    from services.grohe_finishes import grohe_finish_rank
+
+    labels = ["Hard Graphite Matte", "Chrome", "Glossy Gold", "Midnight Blue Glossy", "Rose Gold Glossy"]
+    assert sorted(labels, key=grohe_finish_rank) == [
+        "Rose Gold Glossy", "Glossy Gold", "Midnight Blue Glossy", "Chrome", "Hard Graphite Matte",
+    ]
