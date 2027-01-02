@@ -41,6 +41,8 @@ export function CustomProductSheet() {
   const [saveToCatalog, setSaveToCatalog] = useState(true);
   const [busy, setBusy] = useState(false);
   const [photo, setPhoto] = useState<UploadImage | null>(null);
+  const groheCatalogue = saveToCatalog && b.activeFloorId === "first-floor" &&
+    b.brands.some(brand => brand.id === brandId && brand.name.trim().toLowerCase() === "grohe");
 
   useEffect(() => {
     const controller = new AbortController();
@@ -83,6 +85,7 @@ export function CustomProductSheet() {
     if (committing.current) return;
     if (!name.trim()) { toast.error("Name is required"); return; }
     if (saveToCatalog && (!brandId || !categoryId)) { toast.error("Pick a brand and category, or turn off Keep in catalogue for a one-off item"); return; }
+    if (groheCatalogue && !sku.trim()) { toast.error("Enter the Grohe article number"); return; }
     const p = Number(price);
     if (!Number.isFinite(p) || p <= 0) { toast.error("Enter a valid price"); return; }
     const catalogueMrp = mrp.trim() ? Number(mrp) : p;
@@ -146,8 +149,9 @@ export function CustomProductSheet() {
             <Field label="Product name *">
               <TextInput value={name} onChangeText={setName} placeholder="e.g. Custom stone-cladding sink" style={styles.input} testID="cp-name" accessibilityLabel="Custom product name" />
             </Field>
-            <Field label="SKU (optional — auto if blank)">
-              <TextInput value={sku} onChangeText={setSku} placeholder="e.g. CUSTOM-STONE-SINK" style={styles.input} autoCapitalize="characters" accessibilityLabel="Custom product SKU" />
+            <Field label={groheCatalogue ? "Grohe article number" : "SKU (optional — auto if blank)"}>
+              <TextInput value={sku} onChangeText={setSku} placeholder={groheCatalogue ? undefined : "e.g. CUSTOM-STONE-SINK"} style={styles.input} autoCapitalize="characters"
+                accessibilityLabel={groheCatalogue ? "Grohe article number" : "Custom product SKU"} />
             </Field>
 
             <View style={[styles.grid, isPhone && styles.phoneGrid]}>

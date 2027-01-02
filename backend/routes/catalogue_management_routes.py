@@ -28,6 +28,7 @@ from models import ChemicalPackaging, TILES_CHEMICALS, UserPublic, now_iso
 from services import catalog_service, catalogue_jobs as jobs, media_service
 from services.catalogue_changes import applicable_categories, effective_mrp, get_or_create_brand, get_or_create_category, new_product, scoped_brand
 from services.catalogue_permissions import OPERATION_PERMISSIONS, capabilities, require_capabilities
+from services.grohe_finishes import grohe_variant_fields, is_sanitary_grohe
 
 router = APIRouter(prefix="/catalog/management", tags=["catalogue-management"])
 Floor = Literal["ground-floor", "first-floor", "second-floor", "third-floor"]
@@ -188,6 +189,9 @@ async def add_product(floor_id: Floor, body: NewProduct, user: UserPublic = Depe
             sku = f"VAR-{uuid5(NAMESPACE_URL, product_identity).hex.upper()}"
     elif not sku or body.mrp is None:
         raise HTTPException(422, "Enter an article number and MRP.")
+    if is_sanitary_grohe(floor_id, brand):
+        sku = sku.upper()
+        fields.update(grohe_variant_fields(sku, finish=body.finish, name=body.name))
     errors = new_product_issues({**fields, "category": category["name"]}, floor_id)
     if errors:
         raise HTTPException(422, " ".join(errors))

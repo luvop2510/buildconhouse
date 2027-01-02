@@ -83,6 +83,8 @@ export function ProductModal() {
   const deletingProduct = useRef(false);
   const open = !!b.productModal;
   const product = b.productModal;
+  const brandName = product?.brand_name || b.brands.find(brand => brand.id === product?.brand_id)?.name;
+  const isGrohe = activeFloorId === "first-floor" && brandName?.trim().toLowerCase() === "grohe";
   const { isPhone } = useBp();
   const isCompactFooter = isPhone;
   const [editorOpen, setEditorOpen] = useState(false);
@@ -107,7 +109,8 @@ export function ProductModal() {
   }, []);
 
   const [chosenVariant, setSelectedVariant] = useState<ProductVariant | null>(null);
-  const selectedVariant = chosenVariant ? product?.variants?.find(variant => variant.id === chosenVariant.id
+  const liveVariants = isGrohe && product?.family_variants?.length ? product.family_variants : product?.variants;
+  const selectedVariant = chosenVariant ? liveVariants?.find(variant => variant.id === chosenVariant.id
     && variant.sku === chosenVariant.sku && variant.listing_id === chosenVariant.listing_id) ?? chosenVariant : null;
   const embeddedVariant = selectedVariant && selectedVariant.sku !== product?.sku && (!selectedVariant.id || selectedVariant.id === product?.id) ? selectedVariant : null;
   const [qty, setQty] = useState(1);
@@ -129,18 +132,22 @@ export function ProductModal() {
       ? variants
       : [productAsVariant(product), ...variants];
   }, [product]);
+  const variantLabels = selectableVariants.map(variant => isGrohe
+    ? variant.variant_label || variant.finish || variant.colour || variant.color || "Finish unspecified"
+    : variantDescriptor(variant) || variant.sku);
   const selectedProduct = useMemo(() => {
     if (!product || !selectedVariant) return product;
     const variant = selectedVariant;
-    const variantColour = variant.colour ?? variant.color ?? product.colour;
+    const inheritsFinish = !isGrohe || variant.sku === product.sku;
+    const variantColour = variant.colour ?? variant.color ?? (inheritsFinish ? product.colour : null);
     return {
       ...product,
       id: variant.id ?? product.id,
       name: variant.name ?? product.name,
       sku: variant.sku,
-      finish: variant.finish ?? product.finish,
-      finish_code: variant.finish_code ?? product.finish_code,
-      variant_label: variant.variant_label ?? product.variant_label,
+      finish: variant.finish ?? (inheritsFinish ? product.finish : null),
+      finish_code: variant.finish_code ?? (inheritsFinish ? product.finish_code : null),
+      variant_label: variant.variant_label ?? (inheritsFinish ? product.variant_label : null),
       colour: variantColour,
       size: variant.size ?? product.size,
       price: variant.price ?? product.price,
@@ -162,7 +169,7 @@ export function ProductModal() {
       series: variant.series ?? product.series,
       configuration_options: variant.configuration_options ?? product.configuration_options,
     };
-  }, [product, selectedVariant]);
+  }, [product, selectedVariant, isGrohe]);
 
   const deleteProduct = async () => {
     if (!selectedProduct || !product || !mayDeleteProduct || deletingProduct.current) return false;
@@ -205,18 +212,18 @@ export function ProductModal() {
     const pending = {};
     pendingVariantSave.current = pending;
     setVariantNameBusy(true);
-    b.patchProduct(id, { variant_label: label });
+    if (!isGrohe) b.patchProduct(id, { variant_label: label });
     setVariantNameEditing(false);
     try {
       const updated = await api.patch<Product>(`/products/${encodeURIComponent(id)}`, { variant_label: label }, { floorId: activeFloorId });
       clearCatalogCache();
       if (!mounted.current || currentVariantWorkspace.current !== variantWorkspace) return;
-      b.patchProduct(id, { variant_label: updated.variant_label ?? label });
+      b.patchProduct(id, { variant_label: isGrohe ? updated.variant_label ?? null : updated.variant_label ?? label });
       if (activeSelectionRef.current !== identity) return;
       toast.success("Color variant name saved");
     } catch (error: any) {
       if (!mounted.current || currentVariantWorkspace.current !== variantWorkspace) return;
-      b.patchProduct(id, { variant_label: previousLabel });
+      if (!isGrohe) b.patchProduct(id, { variant_label: previousLabel });
       if (activeSelectionRef.current === identity) {
         setVariantName(label);
         setVariantNameEditing(true);
@@ -505,14 +512,16 @@ export function ProductModal() {
                       )}
                     </View> : null}
                     <View style={styles.variantRow}>
-                      {selectableVariants.map((v) => {
+                      {selectableVariants.map((v, index) => {
                         const on = selectedProduct.sku === v.sku && (!v.listing_id || v.listing_id === selectedProduct.listing_id);
+                        const label = variantLabels[index];
+                        const showArticle = isGrohe && variantLabels.indexOf(label) !== variantLabels.lastIndexOf(label);
                         return (
                           <Pressable
                             key={v.listing_id ?? v.sku}
                             accessibilityRole="button"
                             accessibilityState={{ selected: on }}
-                            accessibilityLabel={`${variantDescriptor(v) || v.sku}${on ? ", selected" : ""}`}
+                            accessibilityLabel={`${label}${showArticle ? ` · ${v.sku}` : ""}${on ? ", selected" : ""}`}
                             onPress={() => {
                               if (on) return;
                               const isBase = v.sku === product.sku && (!v.listing_id || v.listing_id === product.listing_id);
@@ -524,7 +533,10 @@ export function ProductModal() {
                             testID={`pm-variant-${v.sku}`}
                           >
                             <View style={[styles.swatch, { backgroundColor: colourHex(v.colour ?? v.color ?? v.finish) }]} />
-                            <Text style={[styles.variantLabel, on && { color: colors.onBrand }]}>{variantDescriptor(v) || v.sku}</Text>
+                            <View>
+                              <Text style={[styles.variantLabel, on && { color: colors.onBrand }]}>{label}</Text>
+                              {showArticle ? <Text style={[styles.variantDelta, on && { color: colors.onBrand }]}>{v.sku}</Text> : null}
+                            </View>
                             {v.price !== product.price ? (
                               <Text style={[styles.variantDelta, on && { color: colors.onBrand }]}>
                                 {v.price > product.price ? "+" : ""}{money(v.price - product.price)}

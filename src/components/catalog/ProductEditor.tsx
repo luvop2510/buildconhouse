@@ -245,7 +245,8 @@ export function ProductEditor({
     const controller = lifecycle.current!;
     const submitted = form;
     const before = original;
-    const preview = target || variantSku ? {} : Object.fromEntries(Object.entries(dirty).filter(([key]) => PREVIEW_FIELDS.has(key)));
+    const preview = target || variantSku ? {} : Object.fromEntries(Object.entries(dirty).filter(([key]) =>
+      PREVIEW_FIELDS.has(key) && (!isGrohe || !["finish", "colour", "variant_label"].includes(key))));
     const rollback = Object.fromEntries(Object.keys(preview).map(key => [key, before[key as keyof EditableProduct]]));
     const pending = { rollback: () => {
       if (Object.keys(preview).length) onSaved?.({ id: editId, ...rollback });
@@ -299,6 +300,7 @@ export function ProductEditor({
     setForm((cur) => (cur ? { ...cur, [k]: v } : cur));
 
   const brandName = brands.find((b) => b.id === form?.brand_id)?.name || "Select brand";
+  const isGrohe = selectedFloorId === "first-floor" && brandName.trim().toLowerCase() === "grohe";
   const categoryName = categories.find((c) => c.id === form?.category_id)?.name || "Select category";
   const addDiagramPhoto = async (kind: "dimension" | "seat_cover") => {
     if (!editId || !form || pendingSave.current) return;
@@ -471,7 +473,7 @@ export function ProductEditor({
               {isTile && !form.isChemical ? <TextField label="Size" value={form.size} onChangeText={(v) => set("size", v)} testID="edit-size" /> : null}
               {!form.isChemical ? <View style={{ flexDirection: isPhone ? "column" : "row", gap: spacing.md }}>
                 <View style={{ flex: 1 }}>
-                  <TextField label="Finish" value={form.finish} onChangeText={(v) => set("finish", v)} testID="edit-finish" />
+                  <TextField label={isGrohe ? "Finish name" : "Finish"} value={form.finish} onChangeText={(v) => set("finish", v)} testID="edit-finish" />
                 </View>
                 <View style={{ flex: 1 }}>
                   <TextField label="Color variant name" value={form.variant_label} onChangeText={(v) => set("variant_label", v)} testID="edit-variant-label" />

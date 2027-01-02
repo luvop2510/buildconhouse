@@ -107,7 +107,10 @@ def test_invalid_color_name_rejected_before_database_write(monkeypatch, label):
 def test_color_name_edit_persists_exact_sku_and_immediately_updates_family_cache(monkeypatch, snapshot):
     from models import UserPublic
     write = AsyncMock()
-    monkeypatch.setattr(catalog_routes, "db", SimpleNamespace(products=SimpleNamespace(update_one=write)))
+    monkeypatch.setattr(catalog_routes, "db", SimpleNamespace(
+        products=SimpleNamespace(update_one=write),
+        brands=SimpleNamespace(find_one=AsyncMock(return_value={"name": "Vitra"})),
+    ))
     monkeypatch.setattr(catalog_routes, "log_event", AsyncMock())
     monkeypatch.setattr(catalog, "_snapshot", snapshot)
     async def current_snapshot():
@@ -127,3 +130,21 @@ def test_color_name_edit_persists_exact_sku_and_immediately_updates_family_cache
     assert next(v for v in variants if v["id"] == "black")["variant_label"] == "Midnight Black"
     assert next(v for v in variants if v["id"] == "silver")["variant_label"] is None
     assert historical_line == {"sku": "SKU-black", "name": "Basin black", "finish": "Black", "unit_price": 150}
+
+
+def test_warm_catalog_reindexes_grohe_family_after_edit(monkeypatch):
+    def article(id_, family_key, sku):
+        return {"id": id_, "family_key": family_key, "sku": sku, "floor_id": "first-floor",
+                "brand_id": "grohe", "category_id": "basins", "name": "Basin mixer", "price": 100}
+
+    edited = article("edited", "grohe:sku:23456", "23456A00")
+    old_sibling = article("old-sibling", "grohe:sku:23456", "23456000")
+    new_sibling = article("new-sibling", "grohe:sku:34567", "34567000")
+    current = catalog._build_snapshot([edited, old_sibling, new_sibling], [], [{"id": "grohe", "name": "Grohe"}], [], [])
+    monkeypatch.setattr(catalog, "_snapshot", current)
+    monkeypatch.setattr(catalog, "schedule_catalog_refresh", lambda: None)
+
+    catalog.patch_product_in_snapshot("edited", {"family_key": "grohe:sku:34567", "sku": "34567AL0"})
+
+    assert {row["sku"] for row in catalog._family_siblings(current, edited)} == {"34567AL0", "34567000"}
+    assert catalog._family_siblings(current, old_sibling) == [old_sibling]

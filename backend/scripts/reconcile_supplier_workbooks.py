@@ -122,6 +122,16 @@ def product_payload(rows: list[dict], categories: dict, old: dict) -> dict:
     }
 
 
+def new_supplier_product(brand_id: str, payload: dict) -> dict:
+    from models import Product
+
+    product = Product(floor_id=FLOOR_ID, brand_id=brand_id, **payload)
+    stored = product.model_dump(exclude={"catalog_entries"})
+    # Post-write verification compares each entry to the exact source fields.
+    stored["catalog_entries"] = [entry.model_dump(exclude_unset=True) for entry in product.catalog_entries]
+    return stored
+
+
 def validate_manifest(manifest: dict) -> list[dict]:
     rows = manifest["ordered_occurrences"]
     if not rows or len({row["occurrence_id"] for row in rows}) != len(rows):
@@ -188,7 +198,7 @@ async def apply_product_media_family_updates(db, changes: list[dict], *, session
 
 async def reconcile(manifest: dict, *, execute: bool, backup_dir: Path | None) -> dict:
     from db import client, db
-    from models import Category, Product
+    from models import Category
     from pymongo import UpdateOne
 
     rows = validate_manifest(manifest)
@@ -231,8 +241,7 @@ async def reconcile(manifest: dict, *, execute: bool, backup_dir: Path | None) -
         if old:
             updates.append((old, payload))
         else:
-            product = Product(floor_id=FLOOR_ID, brand_id=brand["id"], **payload).model_dump()
-            additions.append(product)
+            additions.append(new_supplier_product(brand["id"], payload))
         summary.append({"brand": brand_name, "sku": sku, "action": "update" if old else "add",
                         "source_occurrences": len(occurrences), "price_status": payload["price_status"],
                         "old_mrp": old.get("mrp"), "new_mrp": payload["mrp"]})

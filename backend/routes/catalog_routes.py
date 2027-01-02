@@ -25,6 +25,7 @@ from services import catalog_product_order as product_order
 from services.activity_log import log_event
 from services.catalogue_changes import get_or_create_category, new_product
 from services.catalogue_permissions import require_capabilities
+from services.grohe_finishes import grohe_finish_rank, grohe_variant_fields, is_sanitary_grohe
 from services.pagination import MAX_PAGE_LIMIT, normalize_pagination
 
 router = APIRouter(tags=["catalog"])
@@ -78,7 +79,7 @@ async def _validate_diagram_media_urls(product_id: str, updates: dict) -> None:
             raise HTTPException(status_code=422, detail=f"{field} must reference images uploaded for this product")
 
 
-async def _require_product_relations_on_floor(brand_id: str, category_id: str, floor_id: str, *, chemical: bool = False) -> None:
+async def _require_product_relations_on_floor(brand_id: str, category_id: str, floor_id: str, *, chemical: bool = False) -> dict:
     """Keep a product's denormalized catalog hierarchy within one floor."""
     brand, category = await asyncio.gather(
         db.brands.find_one({"id": brand_id, "floor_id": floor_id, "catalog_archived_at": None}, {"_id": 0, "id": 1, "name": 1, "slug": 1}),
@@ -95,6 +96,7 @@ async def _require_product_relations_on_floor(brand_id: str, category_id: str, f
         raise HTTPException(status_code=400, detail="This category belongs to a different brand.")
     if chemical and str(category.get("name", "")).upper() != TILES_CHEMICALS:
         raise HTTPException(422, "Choose the Tiles Chemicals category.")
+    return brand
 
 
 # ---------- Brands ----------
@@ -968,8 +970,11 @@ async def _create_custom_record(body: ProductCreate, user: UserPublic, *, keep_i
     simultaneous retries without requiring a production index migration.
     """
     floor_id = floor_for_write(user)
+    brand = None
     if keep_in_catalog or (body.brand_id and body.category_id):
-        await _require_product_relations_on_floor(body.brand_id, body.category_id, floor_id, chemical=body.chemical_packaging is not None)
+        brand = await _require_product_relations_on_floor(
+            body.brand_id, body.category_id, floor_id, chemical=body.chemical_packaging is not None,
+        )
     else:
         for collection, relation_id in ((db.brands, body.brand_id), (db.categories, body.category_id)):
             if relation_id and not await collection.find_one({"id": relation_id, "floor_id": floor_id}, {"_id": 0, "id": 1}):
@@ -988,8 +993,15 @@ async def _create_custom_record(body: ProductCreate, user: UserPublic, *, keep_i
             if not existing.get("is_custom") or existing.get("custom_request_fingerprint") != fingerprint:
                 raise HTTPException(status_code=409, detail="This addition has changed. Start a new custom product.")
             return existing
-    sku = body.sku or f"CUSTOM-{datetime.now(timezone.utc).strftime('%y%m%d%H%M%S')}"
-    if body.is_custom:
+    grohe = keep_in_catalog and is_sanitary_grohe(floor_id, brand or {})
+    sku = body.sku
+    if grohe:
+        sku = sku.strip().upper()
+        if not sku:
+            raise HTTPException(422, "Enter the Grohe article number.")
+    elif not sku:
+        sku = f"CUSTOM-{datetime.now(timezone.utc).strftime('%y%m%d%H%M%S')}"
+    if body.is_custom and not grohe:
         # Auto-uniquify — never fail because the user typed the same SKU twice.
         base = sku
         n = 1
@@ -999,6 +1011,11 @@ async def _create_custom_record(body: ProductCreate, user: UserPublic, *, keep_i
     elif await db.products.find_one({"sku": sku, "floor_id": floor_id, "brand_id": body.brand_id}):
         raise HTTPException(status_code=409, detail="SKU already exists")
 
+    if grohe:
+        payload.update(grohe_variant_fields(
+            sku, finish=body.finish, finish_code=body.finish_code, name=body.name,
+            family_key=body.family_key, family_name=body.family_name, variant_label=body.variant_label,
+        ))
     payload["sku"] = sku
     payload["tags"] = list(set([*(payload.get("tags") or []), "custom"]))
     payload["floor_id"] = floor_id
@@ -1030,12 +1047,23 @@ async def create_product(
 ):
     floor_id = floor_for_write(user)
     await _require_product_write(user, floor_id, "catalogue_products_add")
-    await _require_product_relations_on_floor(body.brand_id, body.category_id, floor_id, chemical=body.chemical_packaging is not None)
-    if await db.products.find_one({"sku": body.sku, "floor_id": floor_id, "brand_id": body.brand_id}):
+    brand = await _require_product_relations_on_floor(
+        body.brand_id, body.category_id, floor_id, chemical=body.chemical_packaging is not None,
+    )
+    grohe = is_sanitary_grohe(floor_id, brand)
+    sku = body.sku.strip().upper() if grohe else body.sku
+    if grohe and not sku:
+        raise HTTPException(422, "Enter the Grohe article number.")
+    if await db.products.find_one({"sku": sku, "floor_id": floor_id, "brand_id": body.brand_id}):
         raise HTTPException(status_code=409, detail="SKU already exists")
     payload = body.model_dump(exclude={"sku", "brand_id", "category_id", "request_id", "keep_in_catalog"})
     _set_new_tile_unit(payload, floor_id)
-    record = new_product(floor_id, body.brand_id, body.category_id, body.sku, payload)
+    if grohe:
+        payload.update(grohe_variant_fields(
+            sku, finish=body.finish, finish_code=body.finish_code, name=body.name,
+            family_key=body.family_key, family_name=body.family_name, variant_label=body.variant_label,
+        ))
+    record = new_product(floor_id, body.brand_id, body.category_id, sku, payload)
     try:
         await db.products.insert_one(dict(record))
     except DuplicateKeyError:
@@ -1213,6 +1241,45 @@ def _keep_tile_finish_label(existing: dict, updates: dict) -> None:
         updates["variant_label"] = updates["finish"] or None
 
 
+def _keep_grohe_finish_labels(existing: dict, updates: dict) -> None:
+    sku = updates.get("sku", existing["sku"])
+    if sku != existing["sku"]:
+        previous_article = grohe_variant_fields(existing["sku"], variant_label=existing.get("finish"))
+        article = grohe_variant_fields(sku)
+        saved_family = existing.get("family_key")
+        # Older Grohe imports assumed a three-character suffix on every article.
+        legacy_family = f"grohe:sku:{existing['sku'].strip()[:-3].lower()}"
+        if "family_key" not in updates and saved_family in (None, "", previous_article.get("family_key"), legacy_family):
+            updates["family_key"] = article.get("family_key")
+        updates["finish_code"] = article.get("finish_code")
+        if "finish" not in updates and (not existing.get("finish") or "variant_label" in previous_article):
+            updates["finish"] = article.get("finish")
+
+    previous_finish = grohe_variant_fields(
+        existing["sku"], finish=existing.get("finish"), finish_code=existing.get("finish_code"), name=existing.get("name"),
+    ).get("finish")
+    finish = previous_finish
+    if "finish" in updates:
+        submitted = (updates["finish"] or "").strip() or None
+        original_name = existing.get("name") if sku == existing["sku"] else None
+        finish = grohe_variant_fields(
+            sku, finish=submitted, finish_code=None if submitted else updates.get("finish_code", existing.get("finish_code")),
+            name=None if submitted else updates.get("name", original_name),
+        ).get("finish")
+        updates.update(finish=finish, grohe_finish_order=grohe_finish_rank(finish))
+
+    for field in ("variant_label", "colour"):
+        if field not in updates and "finish" not in updates:
+            continue
+        label = updates.get(field, existing.get(field))
+        if not label:
+            continue
+        named = grohe_variant_fields(sku, finish=finish, variant_label=label)
+        matches_previous_finish = field not in updates and previous_finish and label.strip().casefold() == previous_finish.casefold()
+        if "variant_label" in named or matches_previous_finish:
+            updates[field] = finish
+
+
 def _tile_product_specs(existing: dict, price_unit: Optional[TilePriceUnit], packaging: Optional[TilePackaging],
                         updates: dict, floor_id: str) -> tuple[Optional[dict], list[str]]:
     if price_unit is not None:
@@ -1336,24 +1403,33 @@ async def _apply_product_updates(product_id: str, body: ProductPatch, user: User
         }
         updates["concealed_part"] = concealed
 
-    new_sku = updates.get("sku", existing.get("sku"))
+    floor_id = existing.get("floor_id")
     new_brand_id = updates.get("brand_id", existing.get("brand_id"))
     new_category_id = updates.get("category_id", existing.get("category_id"))
+    brand = None
+    if "brand_id" in updates or "category_id" in updates:
+        brand = await _require_product_relations_on_floor(new_brand_id, new_category_id, floor_id, chemical=is_chemical)
+    if floor_id == "first-floor" and updates.keys() & {"sku", "finish", "variant_label", "colour"}:
+        if brand is None:
+            brand = await db.brands.find_one({"id": new_brand_id, "floor_id": floor_id}, {"_id": 0, "name": 1, "slug": 1})
+        if is_sanitary_grohe(floor_id, brand or {}):
+            if "sku" in updates:
+                updates["sku"] = updates["sku"].strip().upper()
+                if not updates["sku"]:
+                    raise HTTPException(422, "Enter the Grohe article number.")
+            _keep_grohe_finish_labels(existing, updates)
+
+    new_sku = updates.get("sku", existing.get("sku"))
     sku_changing = "sku" in updates and new_sku != existing.get("sku")
     brand_changing = "brand_id" in updates and new_brand_id != existing.get("brand_id")
     if sku_changing or brand_changing:
         if await db.products.find_one({
             "sku": new_sku,
-            "floor_id": existing.get("floor_id"),
+            "floor_id": floor_id,
             "brand_id": new_brand_id,
             "id": {"$ne": product_id},
         }):
             raise HTTPException(status_code=409, detail="SKU already exists")
-
-    if "brand_id" in updates or "category_id" in updates:
-        await _require_product_relations_on_floor(
-            new_brand_id, new_category_id, existing.get("floor_id"), chemical=is_chemical,
-        )
 
     # Validate the complete candidate before either durable storage or the
     # shared catalog snapshot changes. Response validation is too late: an
@@ -1377,9 +1453,14 @@ async def _apply_product_updates(product_id: str, body: ProductPatch, user: User
         unset_specs = {f"specs.{key}": "" for key in removed_specs if key not in new_specs}
         if verify_price:
             stored_updates["specs.needs_pricing"] = False
-    await db.products.update_one(floor_query(user, {"id": product_id}), {
-        "$set": stored_updates, **({"$unset": unset_specs} if unset_specs else {}),
-    })
+    try:
+        await db.products.update_one(floor_query(user, {"id": product_id}), {
+            "$set": stored_updates, **({"$unset": unset_specs} if unset_specs else {}),
+        })
+    except DuplicateKeyError:
+        if sku_changing or brand_changing:
+            raise HTTPException(409, "SKU already exists") from None
+        raise
 
     catalog_service.patch_product_in_snapshot(product_id, updates)
 

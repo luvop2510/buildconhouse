@@ -32,6 +32,7 @@ export function CreateCatalogProduct({ visible, floorId, brands, categories, onC
   const [photo, setPhoto] = useState<UploadImage | null>(null);
   const [brand, setBrand] = useState("");
   const [category, setCategory] = useState("");
+  const grohe = floorId === "first-floor" && brands.some(item => item.id === brand && item.name.trim().toLowerCase() === "grohe");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const pending = useRef<number | null>(null);
@@ -71,6 +72,9 @@ export function CreateCatalogProduct({ visible, floorId, brands, categories, onC
     if (!name.trim() || !price.trim() || !Number.isFinite(amount) || amount < 0 ||
         retail !== null && (!Number.isFinite(retail) || retail < 0)) {
       setError("Enter a product name and valid non-negative prices."); return;
+    }
+    if (grohe && (!sku.trim() || !category)) {
+      setError("Enter the Grohe article number and choose its category."); return;
     }
     let chemicalPackaging;
     try {
@@ -115,7 +119,7 @@ export function CreateCatalogProduct({ visible, floorId, brands, categories, onC
     footer={<><Button label="Cancel" variant="secondary" disabled={busy} onPress={onClose} /><View style={{flex:1}} /><Button label="Add product" loading={busy} onPress={() => { void create(); }} testID="save-catalog-custom-product" /></>}>
     <View style={{ padding: spacing.lg, gap: spacing.md }}>
       <TextField label="Product name" value={name} onChangeText={setName} testID="custom-catalog-name" />
-      <TextField label="SKU (optional)" value={sku} onChangeText={setSku} />
+      <TextField label={grohe ? "Grohe article number" : "SKU (optional)"} value={sku} onChangeText={setSku} />
       {floorId === TILES_FLOOR_ID ? <View style={{ flexDirection: "row", gap: spacing.sm }}>
         <Chip label="Tiles" active={!chemical} onPress={() => { setChemical(false); setCategory(""); }} />
         <Chip label="Tiles Chemicals" active={chemical} onPress={() => { setChemical(true); setCategory(""); }} />
@@ -128,13 +132,14 @@ export function CreateCatalogProduct({ visible, floorId, brands, categories, onC
         <ChemicalFields value={packageDraft} onChange={setPackageDraft} />
       </> : <>
         <TextField label="Size (optional)" value={size} onChangeText={setSize} />
-        <TextField label="Finish (optional)" value={finish} onChangeText={setFinish} />
+        <TextField label={grohe ? "Finish name (optional)" : "Finish (optional)"} value={finish} onChangeText={setFinish} />
       </>}
       <Text style={type.label}>Brand</Text>
       <ScrollView horizontal contentContainerStyle={{ gap: spacing.sm }}>{!chemical ? <Chip label="Custom" active={!brand} onPress={() => selectBrand("")} /> : null}{brands.map(item => <Chip key={item.id} label={item.name} active={brand === item.id} onPress={() => selectBrand(item.id)} />)}</ScrollView>
       {!chemical ? <>
         <Text style={type.label}>Category</Text>
-        <ScrollView horizontal contentContainerStyle={{ gap: spacing.sm }}><Chip label="Custom" active={!category} onPress={() => setCategory("")} />{categories.filter(item => item.name.toUpperCase() !== CHEMICAL_CATEGORY && (!item.brand_id || item.brand_id === brand)).map(item => <Chip key={item.id} label={item.name} active={category === item.id} onPress={() => setCategory(item.id)} />)}</ScrollView>
+        {grohe ? <Text style={type.caption}>Use the same category as the other finishes for this product.</Text> : null}
+        <ScrollView horizontal contentContainerStyle={{ gap: spacing.sm }}>{!grohe ? <Chip label="Custom" active={!category} onPress={() => setCategory("")} /> : null}{categories.filter(item => item.name.toUpperCase() !== CHEMICAL_CATEGORY && (!item.brand_id || item.brand_id === brand)).map(item => <Chip key={item.id} label={item.name} active={category === item.id} onPress={() => setCategory(item.id)} />)}</ScrollView>
       </> : null}
       {photo ? <ProductImage source={photo.uri} style={{ width: "100%", height: 140 }} contentFit="contain" fallbackLabel={name} /> : null}
       <Button label={photo ? "Change product photo" : "Add product photo"} variant="secondary" disabled={busy} onPress={() => { void pickPhoto(); }} />

@@ -368,11 +368,9 @@ def patch_product_in_snapshot(product_id: str, updates: dict) -> None:
     detail, quotation builder picker) without waiting on the background
     refresh below.
 
-    Safe by construction: `product_by_id[id]` and the matching entries inside
-    `products` / `products_by_family` are the SAME dict object (built via a
-    single comprehension in `_build_snapshot`), so mutating the dict in place
-    is instantly visible through every one of those views — there is nothing
-    else to keep in sync.
+    The snapshot indexes reference the same product dict, so a field edit is
+    visible immediately. If the family key itself changes, move the row to
+    its new family index bucket as part of the same update.
 
     `schedule_catalog_refresh()` still runs alongside this as a durability
     backstop (matches the existing media-mutation pattern), in case the
@@ -387,7 +385,17 @@ def patch_product_in_snapshot(product_id: str, updates: dict) -> None:
         return
     row = _snapshot.product_by_id.get(product_id)
     if row is not None:
+        old_family = row.get("family_key")
         row.update(updates)
+        new_family = row.get("family_key")
+        if new_family != old_family:
+            families = _snapshot.products_by_family
+            if old_family:
+                remaining = tuple(sibling for sibling in families.pop(old_family, ()) if sibling["id"] != product_id)
+                if remaining:
+                    families[old_family] = remaining
+            if new_family:
+                families[new_family] = (*families.get(new_family, ()), row)
         # A product edit can change its SKU or configuration group. Rebuild on
         # the next read so the immediate edit path remains authoritative.
         _snapshot.hydration_by_sku = None
@@ -551,6 +559,12 @@ def tile_family_price_kind(product: dict) -> str:
     return product.get("tile_family_price_kind", _tile_price_kind(product))
 
 
+def _has_grohe_family(product: dict) -> bool:
+    return product.get("floor_id") == "first-floor" and (
+        (product.get("family_key") or "").startswith("grohe:") or product.get("grohe_source_order") is not None
+    )
+
+
 def _family_siblings(snapshot: CatalogSnapshot, product: dict) -> list[dict]:
     """Return the actual family of one catalog product.
 
@@ -562,6 +576,14 @@ def _family_siblings(snapshot: CatalogSnapshot, product: dict) -> list[dict]:
     family_key = product.get("family_key")
     if not family_key:
         return [product]
+    grohe = _has_grohe_family(product)
+
+    def matches_category(sibling):
+        entries = sibling.get("catalog_entries") or []
+        if (grohe and entries) or (not grohe and product.get("catalog_entries")):
+            return any(entry.get("category_id") == product.get("category_id") for entry in entries)
+        return sibling.get("category_id") == product.get("category_id")
+
     siblings = [
         sibling for sibling in getattr(snapshot, "products_by_family", {}).get(family_key, ())
         if sibling.get("floor_id") == product.get("floor_id")
@@ -569,10 +591,7 @@ def _family_siblings(snapshot: CatalogSnapshot, product: dict) -> list[dict]:
         and (product.get("floor_id") != "ground-floor" or tile_family_price_kind(product) == tile_family_price_kind(sibling))
         and sibling.get("active") is not False
         and _is_catalog_product(sibling, snapshot)
-        and (
-            any(e.get("category_id") == product.get("category_id") for e in sibling.get("catalog_entries") or [])
-            if product.get("catalog_entries") else sibling.get("category_id") == product.get("category_id")
-        )
+        and matches_category(sibling)
     ]
     if product.get("grohe_source_order") is not None:
         siblings.sort(key=lambda sibling: (
@@ -580,10 +599,10 @@ def _family_siblings(snapshot: CatalogSnapshot, product: dict) -> list[dict]:
             sibling.get("grohe_source_order") or 0,
         ))
     elif product.get("catalog_entries"):
-        siblings.sort(key=lambda sibling: min(
-            e.get("source_order", 0) for e in sibling["catalog_entries"]
+        siblings.sort(key=lambda sibling: min((
+            e.get("source_order", 0) for e in sibling.get("catalog_entries") or ()
             if e.get("category_id") == product.get("category_id")
-        ))
+        ), default=float("inf")))
     return siblings
 
 
@@ -827,7 +846,9 @@ def _hydrate_variants(product: dict, snapshot: CatalogSnapshot) -> dict[str, dic
     ):
         return {}
     variants = []
-    for sibling in _family_siblings(snapshot, product):
+    siblings = (_family_listing_siblings(snapshot, product) if _has_grohe_family(product)
+                else _family_siblings(snapshot, product))
+    for sibling in siblings:
         if sibling["id"] == product["id"]:
             continue
         variants.append(_variant_summary(sibling, snapshot))
@@ -885,7 +906,8 @@ def _family_variants(product: dict, snapshot: CatalogSnapshot, summaries: dict[s
     family without having to reconstruct that membership themselves.
     """
     if product.get("family_key"):
-        rows = _family_listing_siblings(snapshot, product) if product.get("catalog_entry") else _family_siblings(snapshot, product)
+        rows = (_family_listing_siblings(snapshot, product) if product.get("catalog_entry") or _has_grohe_family(product)
+                else _family_siblings(snapshot, product))
     else:
         rows = [product]
     return [
@@ -1058,9 +1080,11 @@ def _product_listing(product: dict, entry: dict) -> dict:
     for field in ("category_id", "subcategory", "name", "description"):
         if field in entry and (field == "subcategory" or entry[field] is not None):
             row[field] = entry[field]
-    for field in ("grohe_source_order", "grohe_category_order", "grohe_group_order", "grohe_finish_order", "grohe_chrome_group"):
+    for field in ("grohe_source_order", "grohe_category_order", "grohe_group_order", "grohe_chrome_group"):
         if entry.get(field) is not None:
             row[field] = entry[field]
+    if product.get("grohe_finish_order") is None and entry.get("grohe_finish_order") is not None:
+        row["grohe_finish_order"] = entry["grohe_finish_order"]
     row["source_price_unspecified"] = entry.get("mrp") is None
     if not product.get("catalog_mrp_override") and entry.get("mrp") is not None:
         row.update(price=entry["mrp"], mrp=entry["mrp"], price_status="known", price_source="supplier")
@@ -1099,14 +1123,16 @@ def _listing_products(snapshot: CatalogSnapshot, products: tuple[dict, ...] | No
 def _family_listing_siblings(snapshot: CatalogSnapshot, product: dict) -> list[dict]:
     siblings = []
     variant = (product.get("catalog_entry") or {}).get("listing_variant")
+    grohe = _has_grohe_family(product)
     for sibling in _family_siblings(snapshot, product):
         if sibling["id"] == product["id"]:
             siblings.append(product)
             continue
-        entry = next((entry for entry in sibling.get("catalog_entries") or []
+        entries = sibling.get("catalog_entries") or []
+        entry = next((entry for entry in entries
                       if entry.get("category_id") == product.get("category_id")
-                      and (variant is None or entry.get("listing_variant") == variant)), None)
-        if variant is not None and entry is None:
+                      and ((not grohe and variant is None) or entry.get("listing_variant") == variant)), None)
+        if entry is None and (variant is not None or (grohe and entries)):
             continue
         siblings.append(_product_listing(sibling, entry) if entry else sibling)
     return siblings
