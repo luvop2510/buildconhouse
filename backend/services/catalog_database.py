@@ -113,8 +113,9 @@ def listing_pipeline(filters=None, *, floor_ids=None, q=None, per_category=False
         {"$unwind": "$_placement"},
         {"$set": {**{key: {"$ifNull": [f"$_placement.{key}", f"${key}"]} for key in ("category_id", "name", "description")},
             **{key: {"$ifNull": [f"$_placement.{key}", f"${key}"]} for key in (
-                "grohe_source_order", "grohe_category_order", "grohe_group_order", "grohe_finish_order", "grohe_chrome_group",
+                "grohe_source_order", "grohe_category_order", "grohe_group_order", "grohe_chrome_group",
             )},
+            "grohe_finish_order": {"$ifNull": ["$grohe_finish_order", "$_placement.grohe_finish_order"]},
             "subcategory": {"$cond": [{"$ne": [{"$type": "$_placement.subcategory"}, "missing"]}, "$_placement.subcategory", "$subcategory"]},
             "listing_id": {"$ifNull": ["$_placement.entry_id", "$$REMOVE"]},
             "catalog_entry": {"$ifNull": ["$_placement", "$$REMOVE"]},
@@ -134,7 +135,7 @@ def listing_pipeline(filters=None, *, floor_ids=None, q=None, per_category=False
             "_source_category_order": {"$ifNull": ["$_placement.grohe_category_order", "$grohe_category_order", 0]},
             "_source_chrome_rank": {"$cond": [{"$eq": [{"$ifNull": ["$_placement.grohe_chrome_group", "$grohe_chrome_group"]}, True]}, 0, 1]},
             "_source_order": {"$ifNull": ["$_placement.grohe_group_order", "$grohe_group_order", "$_placement.source_order", 0]},
-            "_source_finish_order": {"$ifNull": ["$_placement.grohe_finish_order", "$grohe_finish_order", 0]},
+            "_source_finish_order": {"$ifNull": ["$grohe_finish_order", "$_placement.grohe_finish_order", 0]},
             "_source_row": {"$ifNull": ["$_placement.grohe_source_order", "$grohe_source_order", 0]},
             "_brand_order": {"$ifNull": ["$_brand.catalog_order", 999]},
             "_sort_price": {"$ifNull": [listing_price, 0]},
@@ -155,7 +156,8 @@ def listing_pipeline(filters=None, *, floor_ids=None, q=None, per_category=False
         "size", "dimensions", "material", "price", "mrp", "price_status",
         "source_price_unspecified", "price_source", "listing_id", "image_quality",
         "catalog_search_text", "_catalog_database_listing", "_source_rank",
-        "_brand_order", "_sort_price", "grohe_source_order", *source_sort(), *catalog._SEARCH_FIELDS,
+        "_brand_order", "_sort_price", "grohe_source_order", "grohe_category_order", "grohe_group_order",
+        "grohe_finish_order", "grohe_chrome_group", *source_sort(), *catalog._SEARCH_FIELDS,
     }
     pipeline.append({"$project": {
         "_id": 0, **{field: 1 for field in listing_fields},
@@ -464,8 +466,17 @@ async def families(arguments):
     response = await run_in_memory("list_family_groups", page_snapshot, {**arguments, "skip": 0})
     # Mongo applies sort before paging. Hydration may see a different (page
     # only) mix of source products and usage rows, so keep that selected order.
-    positions = {(row["sample"]["id"], row["sample"].get("listing_id")): index for index, row in enumerate(selected)}
-    response["items"].sort(key=lambda row: positions[(row["sample_product_id"], row.get("listing_id"))])
+    # The card may open on a different finish than the member used to place
+    # its family on the page.
+    identity_fields = ("key", "floor", "brand", "category", "price_kind", "listing_variant")
+    positions = {tuple(key.get(field) for field in identity_fields): index for index, key in enumerate(keys)}
+    def position(row):
+        return positions[(
+            row.get("family_key") or f"solo:{row['sample_product_id']}", row.get("floor_id"),
+            row.get("brand_id"), row.get("category_id"), row.get("price_kind"),
+            (row.get("catalog_entry") or {}).get("listing_variant"),
+        )]
+    response["items"].sort(key=position)
     response["total"] = result["total"][0]["value"] if result.get("total") else 0
     return response
 
@@ -531,7 +542,10 @@ async def related(name, arguments):
         candidates = await bounded(db.products.find({"id": {"$ne": source["id"]}, "category_id": {"$ne": source.get("category_id")}, "active": True, **filters, "$or": matches or [{"id": None}]}, {"_id": 0}).limit(arguments["limit"]), MAX_CONTEXT_PRODUCTS, "Complete set candidates")
     else:
         candidates = []
-    snapshot = await context([source, *candidates])
+    entry = next((entry for entry in source.get("catalog_entries") or ()
+                  if entry.get("entry_id") == arguments.get("catalog_entry_id")), None)
+    listing_rows = [{**source, "category_id": entry["category_id"]}] if entry else None
+    snapshot = await context([source, *candidates], listing_rows=listing_rows)
     if name in {"alternate_products", "complete_set_products"}:
         snapshot = replace(snapshot, products=tuple([source, *candidates]))
     if arguments.get("user_id"):

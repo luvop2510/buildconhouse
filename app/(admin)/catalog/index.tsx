@@ -206,7 +206,8 @@ export default function Catalog() {
     void catalogReferences.facets<Record<string, { value: string }[]>>({ floorId: selectedFloorId }).then(value => { if (active) setFacets(value); }).catch(() => {});
     return () => { active = false; };
   }, [selectedFloorId, filterRevision]);
-  const [mode, setMode] = useState<ViewMode>("families");
+  const [viewPreference, setMode] = useState<ViewMode>("families");
+  const mode: ViewMode = selectedGroheId ? "families" : viewPreference;
 
   // A Catalog response is scoped by the selected floor. Never issue an
   // unscoped reference request during floor hydration, and reset all derived
@@ -617,13 +618,13 @@ export default function Catalog() {
             </ScrollView>
           ) : null}
         </View>
-        <SegmentedControl<ViewMode>
+        {!selectedGroheId ? <SegmentedControl<ViewMode>
           testID="mode-toggle"
           size="sm"
           value={mode}
           options={[{ value: "families", label: "Families", icon: "layers" }, { value: "products", label: "Variants", icon: "grid" }]}
           onChange={setMode}
-        />
+        /> : null}
       </View>
     </View>
   );
@@ -843,6 +844,8 @@ function ActiveChip({ label, onClose }: { label: string; onClose: () => void }) 
 function FamilyCard({ family: f, brandName, onPress }: { family: Family; brandName: string; onPress: () => void }) {
   const representative = f.variants[0];
   const isTile = f.floor_id === "ground-floor";
+  const isGrohe = f.floor_id === "first-floor" && brandName.toLowerCase() === "grohe";
+  const finishName = representative?.variant_label || representative?.finish || representative?.colour;
   const name = isTile ? tileProductName(f.family_name, representative?.size) : f.family_name;
   return (
     <Pressable
@@ -865,7 +868,7 @@ function FamilyCard({ family: f, brandName, onPress }: { family: Family; brandNa
         </View>
         {f.product_count > 1 ? (
           <View style={styles.variantsPill}>
-            <Text style={styles.variantsPillText}>{f.product_count} variants</Text>
+            <Text style={styles.variantsPillText}>{f.product_count} {isGrohe ? "finishes" : "variants"}</Text>
           </View>
         ) : null}
       </View>
@@ -876,11 +879,11 @@ function FamilyCard({ family: f, brandName, onPress }: { family: Family; brandNa
           ) : null}
         </View>
         <Text numberOfLines={2} style={styles.title}>{name}</Text>
-        {(isTile || f.catalog_entry) && representative ? (
+        {(isTile || f.catalog_entry || isGrohe) && representative ? (
           <Text style={type.caption} numberOfLines={2}>
             {[f.catalog_entry?.source_sku || representative.sku, ...(isTileChemical(representative.specs)
               ? [representative.specs?.package_weight_kg ? `${representative.specs.package_weight_kg} kg` : null]
-              : [representative.size, representative.finish])].filter(Boolean).join(" · ")}
+              : [representative.size, isGrohe ? finishName : representative.finish])].filter(Boolean).join(" · ")}
           </Text>
         ) : null}
         {f.variants.length > 0 && f.variants.every(variant => variant.specs?.availability === "Coming Soon")

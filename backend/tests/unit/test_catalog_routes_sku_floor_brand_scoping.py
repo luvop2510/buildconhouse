@@ -18,6 +18,7 @@ import pytest
 from fastapi import HTTPException
 
 import routes.catalog_routes as catalog_routes
+import routes.catalogue_management_routes as catalogue_management_routes
 from models import ConcealedPart, ProductCreate, ProductPatch, UserPublic
 
 
@@ -110,6 +111,63 @@ def _product_body(**overrides) -> ProductCreate:
 
 
 # ---------- create_product ----------
+
+@pytest.mark.parametrize("entry", ["catalogue-management", "catalog-custom", "products"])
+@pytest.mark.parametrize("finish, label", [("A00", "Hard Graphite Glossy"), ("Polished Graphite", "Polished Graphite")])
+def test_manual_grohe_creation_keeps_exact_article_and_named_finish(monkeypatch, entry, finish, label):
+    floor = "first-floor"
+    brand = {"id": "grohe-brand", "name": "Grohe", "slug": "grohe", "floor_id": floor}
+    fake_db = _FakeDb()
+    fake_db.brands.docs.append(brand)
+    fake_db.categories.docs[-1]["name"] = "Basin mixers"
+    monkeypatch.setattr(catalog_routes, "db", fake_db)
+    monkeypatch.setattr(catalogue_management_routes, "db", fake_db)
+    monkeypatch.setattr(catalogue_management_routes, "require_capabilities", AsyncMock())
+    monkeypatch.setattr(catalog_routes.catalog_service, "refresh_after_product_creation", AsyncMock())
+    user = _user("purchase", floor)
+    common = {"name": "Basin mixer", "sku": "23456a00", "brand_id": brand["id"],
+              "category_id": "cat-1", "mrp": 100, "price": 80, "finish": finish}
+
+    async def create():
+        if entry == "catalogue-management":
+            return await catalogue_management_routes.add_product(floor, catalogue_management_routes.NewProduct(**common), user)
+        if entry == "catalog-custom":
+            return await catalog_routes.create_catalog_custom_product(
+                catalog_routes.CatalogCustomProductInput(**common, request_id="grohe-new-article"), user,
+            )
+        return await catalog_routes.create_product(ProductCreate(**common, variant_label="A00"), user)
+
+    asyncio.run(create())
+
+    [saved] = fake_db.products.inserted
+    assert saved["sku"] == "23456A00"
+    assert saved["family_key"] == "grohe:sku:23456"
+    assert saved["finish"] == label
+    assert saved["variant_label"] == (label if entry == "products" else None)
+    assert saved["price"] == 80 and saved["category_id"] == common["category_id"]
+
+
+@pytest.mark.parametrize("sku, status, message", [
+    ("26659gn0", 409, "already exists"),
+    ("", 422, "Enter the Grohe article number"),
+])
+def test_catalog_custom_grohe_create_does_not_fabricate_article(monkeypatch, sku, status, message):
+    floor = "first-floor"
+    brand = {"id": "grohe-brand", "name": "Grohe", "slug": "grohe", "floor_id": floor}
+    fake_db = _FakeDb([{"id": "existing", "sku": "26659GN0", "floor_id": floor, "brand_id": brand["id"]}])
+    fake_db.brands.docs.append(brand)
+    monkeypatch.setattr(catalog_routes, "db", fake_db)
+    monkeypatch.setattr(catalog_routes.catalog_service, "refresh_after_product_creation", AsyncMock())
+    body = catalog_routes.CatalogCustomProductInput(
+        name="Basin mixer", sku=sku, price=80, mrp=100, brand_id=brand["id"],
+        category_id="cat-1", request_id="grohe-duplicate-article",
+    )
+
+    with pytest.raises(HTTPException, match=message) as exc:
+        asyncio.run(catalog_routes.create_catalog_custom_product(body, _user("purchase", floor)))
+
+    assert exc.value.status_code == status
+    assert not fake_db.products.inserted
 
 def test_create_product_allows_same_sku_under_different_floor_brand(monkeypatch):
     existing = {"id": "p-existing", "sku": "SKU1", "floor_id": "first-floor", "brand_id": "brand-sanitary"}
@@ -211,6 +269,93 @@ def test_update_product_allows_new_sku_that_collides_only_under_a_different_bran
     assert filt["$and"][0] == {"floor_id": {"$in": ["first-floor"]}}
     assert filt["$and"][1] == {"id": "p1"}
     assert update["$set"]["sku"] == "SKU-X"
+
+
+@pytest.mark.parametrize("previous_label, expected_label", [
+    ("A00", "Rose Gold Glossy"),
+    ("Hard Graphite Glossy", "Rose Gold Glossy"),
+    ("Showroom graphite", "Showroom graphite"),
+])
+def test_update_grohe_finish_refreshes_derived_labels_and_rank(monkeypatch, previous_label, expected_label):
+    from services.grohe_finishes import grohe_finish_rank
+
+    previous_rank = grohe_finish_rank("Hard Graphite Glossy")
+    product = {
+        "id": "p1", "sku": "23456A00", "name": "Basin mixer", "floor_id": "first-floor", "brand_id": "brand-A",
+        "category_id": "cat-1", "mrp": 100, "price": 90, "finish": "Hard Graphite Glossy", "finish_code": "A00",
+        "variant_label": previous_label, "colour": "A00", "grohe_finish_order": previous_rank,
+    }
+    fake_db = _patch_setup(monkeypatch, [product])
+    fake_db.brands.docs[-2].update(name="Grohe", slug="grohe")
+
+    asyncio.run(catalog_routes.update_product(
+        "p1", ProductPatch(finish="Glossy Rose Gold"), user=_user("purchase", "first-floor"),
+    ))
+
+    saved = fake_db.products.docs[0]
+    assert saved["finish"] == saved["colour"] == "Rose Gold Glossy"
+    assert saved["variant_label"] == expected_label
+    assert saved["grohe_finish_order"] == grohe_finish_rank("Rose Gold Glossy")
+    assert saved["grohe_finish_order"] != previous_rank
+    assert saved["sku"] == "23456A00" and saved["finish_code"] == "A00"
+
+
+@pytest.mark.parametrize("label, expected", [("A00", "Hard Graphite Glossy"), ("Deep Graphite", "Deep Graphite")])
+def test_update_grohe_variant_label_does_not_store_a_finish_code(monkeypatch, label, expected):
+    product = {
+        "id": "p1", "sku": "23456A00", "name": "Basin mixer", "floor_id": "first-floor", "brand_id": "brand-A",
+        "category_id": "cat-1", "mrp": 100, "price": 90, "finish": "Hard Graphite Glossy", "finish_code": "A00",
+    }
+    fake_db = _patch_setup(monkeypatch, [product])
+    fake_db.brands.docs[-2].update(name="Grohe", slug="grohe")
+
+    asyncio.run(catalog_routes.update_product(
+        "p1", ProductPatch(variant_label=label), user=_user("purchase", "first-floor"),
+    ))
+
+    assert fake_db.products.docs[0]["variant_label"] == expected
+
+
+@pytest.mark.parametrize("old_sku, stored_family, old_finish, expected_family, expected_finish", [
+    ("23456A00", "grohe:sku:23456", "Polished Graphite", "grohe:sku:34567", "Polished Graphite"),
+    ("23456A00", "showroom-basin-series", "Polished Graphite", "showroom-basin-series", "Polished Graphite"),
+    ("234562430", "grohe:sku:234562", "2430", "grohe:sku:34567", "Hard Graphite Matte"),
+])
+def test_edit_grohe_article_refreshes_inferred_identity_only(monkeypatch, old_sku, stored_family, old_finish, expected_family, expected_finish):
+    entry = {
+        "entry_id": "existing-listing", "source_sku": old_sku, "category_id": "cat-1", "category_name": "Basins",
+        "source_catalog": "grohe_mrp_2026_27", "sheet_name": "BASINS", "sheet_order": 3, "row_number": 12, "source_order": 33,
+    }
+    fake_db = _patch_setup(monkeypatch, [{
+        "id": "p1", "sku": old_sku, "floor_id": "first-floor", "brand_id": "brand-A",
+        "family_key": stored_family, "finish": old_finish, "finish_code": old_sku[5:], "catalog_entries": [entry],
+    }])
+    fake_db.brands.docs[-2].update(name="Grohe", slug="grohe")
+
+    asyncio.run(catalog_routes.update_product(
+        "p1", ProductPatch(sku=" 34567al0 "), user=_user("purchase", "first-floor"),
+    ))
+
+    saved = fake_db.products.docs[0]
+    assert (saved["sku"], saved["family_key"], saved["finish_code"]) == ("34567AL0", expected_family, "AL0")
+    assert saved["finish"] == expected_finish
+    assert saved["catalog_entries"] == [entry]
+
+
+def test_edit_grohe_article_checks_uniqueness_after_canonicalization(monkeypatch):
+    fake_db = _patch_setup(monkeypatch, [
+        {"id": "p1", "sku": "23456A00", "floor_id": "first-floor", "brand_id": "brand-A"},
+        {"id": "p2", "sku": "34567AL0", "floor_id": "first-floor", "brand_id": "brand-A"},
+    ])
+    fake_db.brands.docs[-2].update(name="Grohe", slug="grohe")
+
+    with pytest.raises(HTTPException, match="SKU already exists") as exc:
+        asyncio.run(catalog_routes.update_product(
+            "p1", ProductPatch(sku=" 34567al0 "), user=_user("purchase", "first-floor"),
+        ))
+
+    assert exc.value.status_code == 409
+    assert fake_db.products.updated is None
 
 
 def test_update_product_rejects_new_sku_that_collides_under_the_same_floor_and_brand(monkeypatch):

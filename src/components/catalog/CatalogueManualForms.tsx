@@ -64,6 +64,7 @@ export function CatalogueManualForms({ options, floorId, request, refresh, signa
   const categories = options.categories.filter(category => !category.brand_id || category.brand_id === brandId);
   const brand = options.brands.find(brand => brand.id === brandId);
   const category = categories.find(category => category.id === categoryId);
+  const grohe = floorId === "first-floor" && brand?.name.trim().toLowerCase() === "grohe";
   const chemical = floorId === TILES_FLOOR_ID && category?.name.toUpperCase() === CHEMICAL_CATEGORY;
   const title = { brand: "Add brand", category: "Add category", product: "Add single product" };
   if (!["catalogue_brands", "catalogue_categories", "catalogue_products_add"].some(can)) return null;
@@ -146,12 +147,14 @@ export function CatalogueManualForms({ options, floorId, request, refresh, signa
       {action === "product" ? <>
         <Dropdown label={category?.name || "Choose a category"} testID="catalogue-manual-category"
           items={categories.map(category => ({ label: category.name, disabled: busy || !brandId, onPress: () => setCategoryId(category.id) }))} />
+        {grohe ? <Text style={type.caption}>Use the supplier’s article number and the same category as the other finishes for this product.</Text> : null}
         {floorId === TILES_FLOOR_ID && !chemical ? <TilePricingUnitField value={fields.price_unit || ""}
           testID="catalogue-tile-price-unit" disabled={busy} onChange={unit => set("price_unit", unit)} /> : null}
         {[...PRODUCT_FIELDS, ...(floorId === TILES_FLOOR_ID && !chemical ? TILE_FIELDS : [])]
           .filter(field => !chemical || !["size", "finish"].includes(field.key)).map(field =>
           <TextField key={field.key} label={chemical ? ({ sku: "Article number (optional)", price: "Base rate per package (₹)", mrp: "MRP (optional)" } as Record<string, string>)[field.key] ?? field.label
-            : field.key === "size" && floorId === TILES_FLOOR_ID ? "Size" : field.label} value={fields[field.key] || ""} editable={!busy}
+            : field.key === "size" && floorId === TILES_FLOOR_ID ? "Size"
+            : field.key === "finish" && grohe ? "Finish name (optional)" : field.label} value={fields[field.key] || ""} editable={!busy}
             autoCapitalize={field.key === "sku" ? "none" : undefined} maxLength={200}
             keyboardType={"numeric" in field && field.numeric ? "decimal-pad" : "default"} onChangeText={value => set(field.key, value)} />)}
         {chemical ? <>

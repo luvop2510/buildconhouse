@@ -231,3 +231,77 @@ def test_reviewed_grohe_add_extends_existing_sku_with_new_placement_and_leaves_c
     assert plan["action"] == "update"
     assert plan["delta"] == {}
     assert plan["placements"][0]["category"]["id"] == "wall"
+
+
+def test_grohe_import_groups_article_formats_and_prefers_named_chrome():
+    from services.catalogue_changes import prepare_grohe_rows
+
+    rows = prepare_grohe_rows([
+        source("104644AL00", {"name": "Square Flush Plate", "category": "TANK & PLATE", "finish": "AL00"}),
+        source("1046440000", {"name": "Square SilkMotion Flush Plate", "category": "TANK & PLATE", "finish": "Chrome"}),
+        source("104645AL00", {"name": "Round Flush Plate", "category": "TANK & PLATE", "finish": "Matte Hard Graphite"}),
+        source("194502433", {"name": "Bath/Shower Mixer", "category": "SINGLE LEVER", "finish": "2433"}),
+        source("19450003", {"name": "Bath/Shower Mixer", "category": "SINGLE LEVER", "finish": "Chrome"}),
+    ])
+    graphite, chrome, round_plate, black, mixer = [row["fields"] for row in rows]
+    assert graphite["family_key"] == chrome["family_key"] == "grohe:sku:104644"
+    assert graphite["grohe_group_order"] == chrome["grohe_group_order"]
+    assert graphite["grohe_finish_order"] > chrome["grohe_finish_order"]
+    assert chrome["grohe_chrome_group"] == graphite["grohe_chrome_group"] is True
+    assert graphite["finish"] == "Hard Graphite Matte"
+    assert graphite["finish_code"] == "AL00"
+    assert round_plate["family_key"] == "grohe:sku:104645"
+    assert black["family_key"] == mixer["family_key"] == "grohe:sku:19450"
+    assert black["finish"] == "Matte Black"
+
+
+def test_grohe_finish_preserves_source_name_for_a_shared_code():
+    from services.catalogue_changes import prepare_grohe_rows
+
+    rows = prepare_grohe_rows([
+        source("24260DA0", {"name": "Grandera mixer", "finish": "Matte Rose Gold"}),
+        source("24261DA0", {"name": "Different mixer", "finish": "DA0"}),
+        source("24262IG0", {"name": "Another mixer", "finish": "IG0"}),
+        source("24263ZZ0", {"name": "Unknown finish mixer", "finish": "ZZ0"}),
+    ])
+    assert [row["fields"].get("finish") for row in rows] == [
+        "Rose Gold Matte", "Rose Gold Glossy", "Chrome / Gold", None,
+    ]
+
+
+def test_grohe_variant_fields_keep_known_model_revisions_and_explicit_families_separate():
+    from services.grohe_finishes import grohe_variant_fields
+
+    old = grohe_variant_fields("27922000", finish="Chrome")
+    new = grohe_variant_fields("27922001", finish="Chrome")
+    assert old["family_key"] != new["family_key"]
+    assert grohe_variant_fields("194502433", family_key="reviewed")["family_key"] == "reviewed"
+    assert grohe_variant_fields("104644AL00", finish="AL")["finish"] == "Hard Graphite Matte"
+    assert grohe_variant_fields("104644SD00", finish="Flushing System")["finish"] == "Stainless Steel"
+    assert grohe_variant_fields("104644AU00", finish="Matte Hard Graphite", reviewed_source=True)["finish"] == "Vanilla Noir Caesarstone"
+    assert grohe_variant_fields("104644AU00", finish="Matte Hard Graphite")["finish"] == "Hard Graphite Matte"
+    assert grohe_variant_fields("107061KI00", finish="Accessories")["finish"] == "Chrome / Black"
+    assert grohe_variant_fields("38845MF0", finish="Flushing System")["finish"] == "Mirror Glass"
+
+
+@pytest.mark.parametrize(("sku", "source_finish", "legacy_label", "finish_code"), [
+    ("28628001", "Accessories", "Code 8001", "001"),
+    ("30274000", "Kitchen", "Code 4000", "000"),
+    ("31375000", "Kitchen", "Code 5000", "000"),
+    ("31615000", "Kitchen", "Code 5000", "000"),
+])
+def test_grohe_repairs_legacy_four_character_codes(sku, source_finish, legacy_label, finish_code):
+    from services.grohe_finishes import grohe_variant_fields
+
+    fields = grohe_variant_fields(sku, finish=source_finish, variant_label=legacy_label)
+    assert fields["finish"] == fields["variant_label"] == "Chrome"
+    assert fields["finish_code"] == finish_code
+
+
+def test_grohe_glossy_labels_appear_before_chrome_and_matte():
+    from services.grohe_finishes import grohe_finish_rank
+
+    labels = ["Hard Graphite Matte", "Chrome", "Glossy Gold", "Midnight Blue Glossy", "Rose Gold Glossy"]
+    assert sorted(labels, key=grohe_finish_rank) == [
+        "Rose Gold Glossy", "Glossy Gold", "Midnight Blue Glossy", "Chrome", "Hard Graphite Matte",
+    ]

@@ -5,10 +5,9 @@ import json
 
 import pytest
 
-from models import Product
 from scripts.reconcile_supplier_workbooks import (
     DEFAULT_MANIFEST, canonical_article, category_slug, entry_for,
-    product_payload, product_media_family_updates, validate_manifest,
+    new_supplier_product, product_payload, product_media_family_updates, validate_manifest,
 )
 
 
@@ -193,7 +192,7 @@ def test_product_model_roundtrip_preserves_every_manifest_entry_before_insert(so
     categories = categories_for(source["ordered_occurrences"])
     for rows in grouped.values():
         payload = product_payload(rows, categories, {})
-        stored = Product(floor_id="first-floor", brand_id="brand-id", **payload).model_dump()
+        stored = new_supplier_product("brand-id", payload)
         assert stored["catalog_entries"] == payload["catalog_entries"], rows[0]["occurrence_id"]
         assert stored["catalog_search_text"] == payload["catalog_search_text"]
 

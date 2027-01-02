@@ -337,8 +337,8 @@ function ProductDetailWorkspace({ floorId }: { floorId: string }) {
 
       // These secondary panels must not delay the selected variant's hero.
       // Fetch independently, then apply only if this is still the selection.
-      const orderedGrohe = prod.grohe_source_order != null;
-      const siblingsRequest = prod.family_key && !orderedGrohe
+      const hasGroheChoices = usesGroheFamily(prod) && !!prod.family_variants?.length;
+      const siblingsRequest = prod.family_key && !hasGroheChoices
         ? api.get<{ items: Product[] }>(`/products?family_key=${encodeURIComponent(prod.family_key)}&brand_id=${encodeURIComponent(prod.brand_id)}&category_id=${encodeURIComponent(prod.category_id)}&limit=100&sort=source`, { floorId })
         : Promise.resolve<{ items: Product[] }>({ items: [] });
       const [siblingsResult, alternatesResult, brandsResult, categoriesResult] = await Promise.allSettled([
@@ -349,7 +349,7 @@ function ProductDetailWorkspace({ floorId }: { floorId: string }) {
       ]);
       if (requestId !== loadRequestRef.current) return;
       const siblingIds = new Set([prod.id]);
-      const hydratedVariants = prod.floor_id === TILES_FLOOR_ID || orderedGrohe ? (prod.family_variants ?? prod.variants ?? []).flatMap(variant => {
+      const hydratedVariants = prod.floor_id === TILES_FLOOR_ID ? (prod.family_variants ?? prod.variants ?? []).flatMap(variant => {
         if (!variant.id || variant.id === prod.id) return [];
         const images = [variant.image, ...(variant.image_candidates || [])].filter((url): url is string => !!url);
         return [{
@@ -416,6 +416,18 @@ function ProductDetailWorkspace({ floorId }: { floorId: string }) {
     router.replace(`/(admin)/catalog/${variant.id}${variant.listing_id ? `?catalogEntryId=${encodeURIComponent(variant.listing_id)}` : ""}` as any);
   };
 
+  const groheChoices = useMemo(() => p && usesGroheFamily(p) ? (p.family_variants ?? []).flatMap(variant => {
+    if (!variant.id) return [];
+    if (variant.id === p.id) return [p];
+    const images = [variant.image, ...(variant.image_candidates || [])].filter((url): url is string => !!url);
+    return [{
+      ...p, ...variant, id: variant.id, name: variant.name || p.name, stock: variant.stock ?? 0,
+      price_unknown: variant.price_unknown, listing_id: variant.listing_id,
+      specs: variant.specs ?? {}, catalog_entries: undefined, hero_image_url: variant.image ?? null,
+      images, gallery: [], product_image_urls: undefined, product_image_is_fallback: undefined,
+    }];
+  }) : [], [p]);
+
   const ownImageUrls = (item: Product): string[] => {
     return productImageList(item);
   };
@@ -432,13 +444,14 @@ function ProductDetailWorkspace({ floorId }: { floorId: string }) {
     const own = ownImageUrls(p);
     if (Array.isArray(p.product_image_urls)) return { urls: own, isFallbackGallery: !!p.product_image_is_fallback };
     if (own.length > 0) return { urls: own, isFallbackGallery: false };
-    const familySiblings = siblings.filter((s) => s.family_key === p.family_key);
+    const familySiblings = (groheChoices.length ? groheChoices : siblings)
+      .filter(sibling => sibling.id !== p.id && sibling.family_key === p.family_key);
     for (const s of familySiblings) {
       const sOwn = ownImageUrls(s);
       if (sOwn.length > 0) return { urls: sOwn, isFallbackGallery: true };
     }
     return { urls: [], isFallbackGallery: false };
-  }, [p, siblings]);
+  }, [groheChoices, p, siblings]);
 
   if (!p) {
     return (
@@ -454,12 +467,9 @@ function ProductDetailWorkspace({ floorId }: { floorId: string }) {
       </View>
     );
   }
-  const finishChoices = p.grohe_source_order != null && p.family_variants?.length
-    ? p.family_variants.flatMap(variant => {
-      const choice = variant.id === p.id ? p : siblings.find(sibling => sibling.id === variant.id);
-      return choice ? [choice] : [];
-    })
-    : [p, ...siblings];
+  const isGrohe = usesGroheFamily(p) || (p.floor_id === "first-floor" && brandName.toLowerCase() === "grohe");
+  const finishChoices = groheChoices.length ? groheChoices : [p, ...siblings];
+  const finishName = isGrohe ? groheFinishName(p) : p.colour || p.finish;
 
   const chemical = isTileChemical(p.specs);
   const packageName = p.specs?.packaging_unit || "Bag";
@@ -637,27 +647,28 @@ function ProductDetailWorkspace({ floorId }: { floorId: string }) {
       </View>
 
       {/* Variant / finish selector */}
-      {siblings.length > 0 ? (
+      {finishChoices.length > 1 ? (
         <View style={{ gap: spacing.sm }}>
           <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "baseline" }}>
             <Text style={type.overline}>{chemical ? "Package" : isTile ? "Size & finish" : "Finish"}</Text>
-            <Text style={type.caption}>{siblings.length + 1} variants</Text>
+            <Text style={type.caption}>{finishChoices.length} {isGrohe ? "finishes" : "variants"}</Text>
           </View>
           <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
             {finishChoices.map((s) => (
-              <VariantSwatch key={s.id} product={s} active={s.id === p.id} showSize={isTile}
+              <VariantSwatch key={s.id} product={s} active={s.id === p.id} showSize={isTile} grohe={isGrohe}
                 onPress={s.id === p.id ? undefined : () => selectVariant(s)}
-                showSku={isTile && finishChoices.some(other => other.id !== s.id && sameTileCombination(s, other))} />
+                showSku={(isTile || isGrohe) && finishChoices.some(other => other.id !== s.id
+                  && (isTile ? sameTileCombination(s, other) : groheFinishName(s) === groheFinishName(other)))} />
             ))}
           </View>
         </View>
-      ) : p.colour || p.finish ? (
+      ) : finishName ? (
         <View style={{ flexDirection: "row", alignItems: "center", gap: 10 }}>
-          <View style={[styles.swatchLg, { backgroundColor: swatchColor(p.colour || p.finish) }]} />
+          <View style={[styles.swatchLg, { backgroundColor: swatchColor(finishName) }]} />
           <View>
             <Text style={type.overline}>Finish</Text>
             <Text style={{ fontSize: 14, fontWeight: "600", color: colors.onSurface, marginTop: 2 }}>
-              {p.colour || p.finish}{p.finish_code ? ` · ${p.finish_code}` : ""}
+              {finishName}{!isGrohe && p.finish_code ? ` · ${p.finish_code}` : ""}
             </Text>
           </View>
         </View>
@@ -786,8 +797,8 @@ function ProductDetailWorkspace({ floorId }: { floorId: string }) {
             [
               ["Series", p.series],
               ["Subcategory", p.subcategory],
-              ["Colour / Finish", [p.colour, p.finish].filter(Boolean).join(" · ")],
-              ["Finish code", p.finish_code],
+              ["Colour / Finish", isGrohe ? finishName : [p.colour, p.finish].filter(Boolean).join(" · ")],
+              ["Finish code", isGrohe ? null : p.finish_code],
               ["Material", p.material],
               ["Size", p.floor_id === "ground-floor" ? p.size : null],
               ["Dimensions", p.dimensions],
@@ -980,12 +991,20 @@ function ProductDetailWorkspace({ floorId }: { floorId: string }) {
           onSaved={(updated) => { setP((cur) => (cur?.id === updated.id ? ({ ...cur, ...updated } as Product) : cur)); }}
           onVariantsChanged={isTile ? () => void loadProduct(p.id) : undefined}
           onDelete={isTile && canDeleteProduct ? () => deleteProduct(p.id) : undefined}
-          deletesVariant={siblings.some(sibling => sibling.id !== p.id)}
+          deletesVariant={finishChoices.length > 1}
           deleteError={deleteError}
         />
       ) : null}
     </View>
   );
+}
+
+function usesGroheFamily(product: Product) {
+  return product.floor_id === "first-floor" && (product.grohe_source_order != null || product.family_key?.startsWith("grohe:"));
+}
+
+function groheFinishName(product: Product) {
+  return product.variant_label || product.finish || product.colour || null;
 }
 
 function sameTileCombination(a: Product, b: Product) {
@@ -995,8 +1014,8 @@ function sameTileCombination(a: Product, b: Product) {
   return a.finish === b.finish && (a.size || a.dimensions) === (b.size || b.dimensions);
 }
 
-function VariantSwatch({ product, active, showSize, showSku, onPress }: { product: Product; active?: boolean; showSize?: boolean; showSku?: boolean; onPress?: () => void }) {
-  const preferredLabel = product.variant_label || product.colour || product.finish;
+function VariantSwatch({ product, active, showSize, showSku, grohe, onPress }: { product: Product; active?: boolean; showSize?: boolean; showSku?: boolean; grohe?: boolean; onPress?: () => void }) {
+  const preferredLabel = grohe ? groheFinishName(product) : product.variant_label || product.colour || product.finish;
   const finish = showSize ? product.finish || preferredLabel : preferredLabel;
   const size = product.size || product.dimensions;
   const label = [finish, showSize && size !== finish ? size : null, showSku ? product.sku : null].filter(Boolean).join(" · ") || "Variant";
@@ -1007,6 +1026,7 @@ function VariantSwatch({ product, active, showSize, showSku, onPress }: { produc
       disabled={active}
       accessibilityRole="button"
       accessibilityLabel={`Select ${label} variant`}
+      aria-pressed={Boolean(active)}
       accessibilityState={{ selected: Boolean(active), disabled: Boolean(active) }}
       style={{
         flexDirection: "row", alignItems: "center", gap: 8,
@@ -1016,7 +1036,7 @@ function VariantSwatch({ product, active, showSize, showSku, onPress }: { produc
       }}
     >
       <View style={{ width: 26, height: 26, borderRadius: 13, borderWidth: 1, borderColor: colors.border, backgroundColor: c }} />
-      <Text style={{ fontSize: 12, fontWeight: active ? "700" : "600", color: colors.onSurface, maxWidth: 140 }} numberOfLines={1}>{label}</Text>
+      <Text style={{ fontSize: 12, fontWeight: active ? "700" : "600", color: colors.onSurface, maxWidth: grohe ? 165 : 140 }} numberOfLines={grohe ? 2 : 1}>{label}</Text>
     </Pressable>
   );
 }

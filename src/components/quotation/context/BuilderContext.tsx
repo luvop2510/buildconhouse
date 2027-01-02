@@ -1198,6 +1198,8 @@ export function BuilderProvider({ onFinalize, onStartNew, onReturnToQuotations, 
       ...(product.id === id ? { ...product, ...updates } : product),
       variants: product.id === id && Array.isArray(updates.variants) ? updates.variants
         : product.variants?.map((variant) => variant.id === id ? { ...variant, ...updates } : variant),
+      family_variants: product.id === id && Array.isArray(updates.family_variants) ? updates.family_variants
+        : product.family_variants?.map((variant) => variant.id === id ? { ...variant, ...updates } : variant),
     } as Product);
     setProductModal((cur) => cur ? patch(cur) : cur);
     setProducts((cur) => cur.map(patch));

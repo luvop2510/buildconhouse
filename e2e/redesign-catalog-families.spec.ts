@@ -194,3 +194,87 @@ test('critical sanitary family pagination preserves reused supplier keys across 
   await last.click();
   await expect(page).toHaveURL(/\/catalog\/namespace-product-2$/);
 });
+
+test('critical Grohe catalog keeps one card and switches named finishes on the exact listing', async ({ page }) => {
+  await mockSession(page, '/catalog', false, { floorId: 'first-floor' });
+  const brand = { id: 'grohe', name: 'Grohe', product_count: 2 };
+  const category = { id: 'plates', name: 'Flush Plates', product_count: 2 };
+  const common = {
+    name: 'Nova plate', family_key: 'grohe:sku:37601', floor_id: 'first-floor',
+    brand_id: brand.id, category_id: category.id, images: [], tags: [], stock: 0, grohe_source_order: 1,
+  };
+  const chrome = { ...common, id: 'nova-chrome', listing_id: 'chrome-plate', sku: '37601000', finish: 'Chrome', finish_code: '000', price: 100, mrp: 100 };
+  const graphite = { ...common, id: 'nova-graphite', listing_id: 'graphite-plate', sku: '37601AL0', finish: 'Hard Graphite Matte', finish_code: 'AL0', price: 150, mrp: 150 };
+  const gold = { ...common, id: 'nova-gold', sku: '37601GL0', finish: 'Glossy Gold', price: 175, mrp: 175, active: true, grohe_source_order: undefined };
+  const inspected: string[] = [];
+  let savedGold = false;
+  await page.route('**/api/products/catalog-custom', route => {
+    expect(route.request().postDataJSON()).toMatchObject({ sku: gold.sku, brand_id: brand.id, category_id: category.id, finish: gold.finish });
+    savedGold = true;
+    return route.fulfill({ json: gold });
+  });
+  await page.route('**/api/brands**', route => route.fulfill({ json: [brand] }));
+  await page.route('**/api/categories**', route => route.fulfill({ json: [category] }));
+  await page.route('**/api/catalog/hierarchy**', route => route.fulfill({ json: { tree: [{ brand, product_count: 2, categories: [{ category, subcategories: [] }] }] } }));
+  await page.route('**/api/products?**', route => route.fulfill({ json: { items: [chrome, graphite], total: 2 } }));
+  await page.route('**/api/products/families?**', route => {
+    const variants = savedGold ? [gold, chrome, graphite] : [chrome, graphite];
+    const representative = variants[0];
+    return route.fulfill({ json: { total: 1, items: [{
+      ...common, family_name: common.name, listing_id: 'listing_id' in representative ? representative.listing_id : null,
+      sample_product_id: representative.id, min_price: 100, max_price: savedGold ? gold.price : graphite.price,
+      product_count: variants.length, variants,
+    }] } });
+  });
+  await page.route(/\/api\/products\/(nova-chrome|nova-graphite|nova-gold)(\?.*)?$/, route => {
+    const url = new URL(route.request().url());
+    const product = [chrome, graphite, gold].find(item => url.pathname.endsWith(item.id))!;
+    inspected.push(url.searchParams.get('catalog_entry_id') || '');
+    return route.fulfill({ json: { ...product, family_variants: savedGold ? [gold, chrome, graphite] : [chrome, graphite] } });
+  });
+
+  await page.goto('/catalog');
+  await page.getByTestId('mode-toggle').getByText('Variants', { exact: true }).click();
+  await page.getByRole('button', { name: 'Catalog filters', exact: true }).click();
+  const filters = page.getByTestId('catalog-filters');
+  await filters.getByRole('button', { name: 'Grohe', exact: true }).click();
+  await filters.getByRole('button', { name: 'Show results', exact: true }).click();
+  const card = page.getByTestId('family-chrome-plate');
+  await expect(card).toHaveCount(1);
+  await expect(card).toContainText('2 finishes');
+  await expect(card).toContainText('Chrome');
+  await expect(page.getByTestId('mode-toggle')).toHaveCount(0);
+  await card.click();
+  const chromeChoice = page.getByRole('button', { name: 'Select Chrome variant' });
+  const graphiteChoice = page.getByRole('button', { name: 'Select Hard Graphite Matte variant' });
+  await expect(chromeChoice).toHaveAttribute('aria-pressed', 'true');
+  await graphiteChoice.click();
+  await expect(graphiteChoice).toHaveAttribute('aria-pressed', 'true');
+  await expect(chromeChoice).toBeEnabled();
+  await expect(page).toHaveURL(/nova-graphite\?catalogEntryId=graphite-plate/);
+  await expect.poll(() => inspected).toEqual(['chrome-plate', 'graphite-plate']);
+  await expect(page.getByText('37601AL0', { exact: true }).first()).toBeVisible();
+  await expect(page.getByText('AL0', { exact: true })).toHaveCount(0);
+  await chromeChoice.click();
+  await expect(chromeChoice).toHaveAttribute('aria-pressed', 'true');
+
+  await page.goto('/catalog');
+  await page.getByTestId('add-catalog-product').click();
+  const form = page.getByRole('dialog', { name: 'Add custom product' });
+  await form.getByRole('button', { name: 'Grohe', exact: true }).click();
+  await form.getByRole('button', { name: 'Flush Plates', exact: true }).click();
+  await form.getByTestId('custom-catalog-name').fill(gold.name);
+  await form.getByRole('textbox', { name: 'Grohe article number', exact: true }).fill(gold.sku);
+  await form.getByRole('textbox', { name: 'Finish name (optional)', exact: true }).fill(gold.finish);
+  await form.getByTestId('custom-catalog-price').fill(String(gold.price));
+  await form.getByTestId('save-catalog-custom-product').click();
+  await expect(page.getByTestId('catalog-search')).toHaveValue(gold.sku);
+  const matched = page.getByTestId('family-grohe:sku:37601');
+  await expect(matched).toHaveCount(1);
+  await expect(matched).toContainText('3 finishes');
+  await page.goto('/catalog');
+  await expect(matched).toContainText('Glossy Gold');
+  await matched.click();
+  await expect(page.getByRole('button', { name: 'Select Glossy Gold variant' })).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.getByRole('button', { name: 'Select Hard Graphite Matte variant' })).toBeEnabled();
+});

@@ -13,6 +13,7 @@ from pymongo import ReturnDocument, UpdateOne
 from catalog_policy import MANUAL_CATALOG_SOURCE, removed_brand_document
 from catalog_pipeline.self_service_files import _normalized_unit, new_product_issues
 from models import Brand, Category, Product, now_iso
+from services.grohe_finishes import GROHE_PRICE_LIST, grohe_variant_fields, order_grohe_family
 
 TEXT_FIELDS = frozenset((
     "name", "subcategory", "series", "collection", "description", "finish", "finish_code",
@@ -21,8 +22,6 @@ TEXT_FIELDS = frozenset((
 GROHE_ORDER_FIELDS = {
     "grohe_source_order", "grohe_category_order", "grohe_group_order", "grohe_finish_order", "grohe_chrome_group",
 }
-GROHE_FINISHES = ("Chrome", "Hard Graphite Glossy", "Hard Graphite Matte", "Rose Gold Matte", "Rose Gold Glossy")
-GROHE_PRICE_LIST = "grohe_mrp_2026_27"
 GROHE_CATEGORIES = (
     "CONCEALED BODY", "SHOWERS", "SINGLE LEVER", "THM", "SMART CONTROL", "SPOUT", "B-SPOUT",
     "HAND SHOWER", "SHOWER HOSES", "UNION-HOLDER", "BODY JET", "WALL MOUNTED", "TANK & PLATE",
@@ -262,7 +261,11 @@ def preview_rows(job: dict, rows: list[dict], existing: dict, categories: dict, 
             placements = _reviewed_placements(row, product, categories, additive=additive, errors=errors,
                 create_categories=job.get("create_categories") and "catalogue_categories" in grants)
             if additive and placements:
-                if effective_mrp(product) != fields.get("mrp") or product.get("finish") not in (None, fields.get("finish")):
+                saved_finish = grohe_variant_fields(
+                    sku, finish=product.get("finish"), finish_code=product.get("finish_code"), name=product.get("name"),
+                    reviewed_source=any(entry.get("source_catalog") == GROHE_PRICE_LIST for entry in product.get("catalog_entries") or ()),
+                ).get("finish")
+                if effective_mrp(product) != fields.get("mrp") or saved_finish not in (None, fields.get("finish")):
                     errors.append("This article has a different saved MRP or finish. Review it before adding a placement.")
                 photos = list(dict.fromkeys(digest for placement in placements for digest in placement["image_hashes"]))
                 action = "update"
@@ -288,7 +291,7 @@ def preview_rows(job: dict, rows: list[dict], existing: dict, categories: dict, 
 
 
 def prepare_grohe_rows(rows: list[dict]) -> list[dict]:
-    """Keep source order and use only explicit workbook family relationships."""
+    """Keep source order and join finishes by the Grohe model article."""
     reviewed = all(row.get("reviewed_source") == GROHE_PRICE_LIST for row in rows)
     if reviewed:
         rank = {name.casefold(): index for index, name in enumerate(GROHE_CATEGORIES)}
@@ -299,22 +302,18 @@ def prepare_grohe_rows(rows: list[dict]) -> list[dict]:
         fields = row["fields"]
         if not row["sku"]:
             continue
+        fields.update(grohe_variant_fields(row["sku"], reviewed_source=row.get("reviewed_source") == GROHE_PRICE_LIST, **{
+            key: fields.get(key) for key in ("name", "family_key", "family_name", "finish", "finish_code", "variant_label")
+        }))
         fields["grohe_source_order"] = order
         family = fields.get("family_key")
         if not family:
             fields.update(family_key=None, family_name=None)
         category = (fields.get("category") or "").casefold()
         fields["grohe_category_order"] = category_order.setdefault(category, order)
-        families[(category, family or ("article", row["sku"]))].append(fields)
-    priorities = {finish.casefold(): index for index, finish in enumerate(GROHE_FINISHES)}
+        families[(category, family or ("article", row["sku"]))].append((fields, fields))
     for members in families.values():
-        has_chrome = any((fields.get("finish") or "").casefold() == "chrome"
-                         and (fields.get("specs") or {}).get("availability") != "Discontinued" for fields in members)
-        first = members[0]["grohe_source_order"]
-        for fields in members:
-            finish = (fields.get("finish") or "").casefold()
-            fields.update(grohe_group_order=first, grohe_chrome_group=has_chrome,
-                          grohe_finish_order=priorities.get(finish, len(priorities)))
+        order_grohe_family(members)
     if not reviewed:
         return rows
     groups = defaultdict(list)
